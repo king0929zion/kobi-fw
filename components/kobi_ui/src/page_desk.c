@@ -1,0 +1,317 @@
+/* 桌面：Kobi 触摸互动 + 行为调度 + 三方向手势（原型 pages-main.js desktop + kobi.js DeskKobi） */
+#include "kui.h"
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define TAU 6.28318530717958647692f
+static const float DESK_X = 160, DESK_Y = 118, AI_X = 58, AI_Y = 112;
+#define AI_S (.62f * 150.f / 136.f)
+
+typedef struct { float freq, spring, amp, hidden; } persona_t;
+static const persona_t PERSONA[4] = {{.8f, .7f, .75f, .06f}, {1.3f, 1.25f, 1.12f, .08f}, {.62f, .85f, .8f, .05f}, {1.1f, 1.1f, 1.05f, .13f}};
+static const persona_t *P(void) { int i = g_set.personality; return &PERSONA[i < 0 || i > 3 ? 1 : i]; }
+
+static lv_obj_t *s_root, *s_deco;
+static lv_timer_t *s_sched;
+static bool s_enabled;
+
+/* ---------- 行为调度状态 ---------- */
+typedef struct { const char *id; float min, max, w; bool major; } act_t;
+static const act_t ACTS[] = {
+    {"look", 8, 18, 3, false}, {"doubleBlink", 6, 14, 1.4f, false}, {"tilt", 20, 45, 1.2f, true},
+    {"wander", 25, 60, 1.6f, true}, {"stretch", 40, 90, .9f, true}, {"sleepy", 60, 120, .35f, true}, {"curious", 30, 70, .7f, true},
+};
+#define NACT (int)(sizeof ACTS / sizeof ACTS[0])
+static float s_last[NACT];
+static bool s_last_set[NACT];
+static int s_recent[5], s_nrecent;
+static float s_last_touch = -1e9f, s_last_hidden = -1e9f, s_last_major = -1e9f, s_check_at;
+static float s_taps[8]; static int s_ntaps;
+static float s_last_dir;
+static bool s_pressing;
+/* 进行中的动作（可被打断） */
+typedef struct { float at; int what; float a, b; } step_t;
+static step_t s_steps[8]; static int s_nsteps; static float s_busy_until;
+static bool s_wander_active;
+
+static void interrupt(void)
+{
+    kobi_phys_t p = kobi_phys(KOBI);
+    if (s_nsteps || s_busy_until > kui_now()) {
+        s_nsteps = 0; s_busy_until = 0;
+        if (s_wander_active) { p.ox->t = 0; p.oy->t = 0; p.ox->k = p.oy->k = 120; p.ox->z = p.oy->z = .95f; s_wander_active = false; }
+        p.sx->t = 1; p.sy->t = 1; *p.breath_rate = 1;
+    }
+    p.rot->t = 0;
+}
+static void plan(float delay_s, int what, float a, float b)
+{
+    if (s_nsteps < 8) s_steps[s_nsteps++] = (step_t){kui_now() + delay_s, what, a, b};
+}
+
+/* ---------- 轻点：按部位产生不同局部形变 ---------- */
+static void tap(float px, float py)
+{
+    kobi_t *k = KOBI;
+    float t = kui_now();
+    interrupt();
+    s_last_touch = t;
+    int n = 0;
+    for (int i = 0; i < s_ntaps; i++) if (t - s_taps[i] < 1.4f) s_taps[n++] = s_taps[i];
+    s_ntaps = n;
+    if (s_ntaps < 8) s_taps[s_ntaps++] = t;
+    float cx, cy; kobi_get_center(k, &cx, &cy);
+    float s = kobi_unit_scale(k), lx = (px - cx) / s, ly = (py - cy) / s, ang = atan2f(ly, lx), a = P()->amp;
+    kobi_look(k, LV_CLAMP(-1.f, lx / 90.f, 1.f), LV_CLAMP(-1.f, ly / 90.f, 1.f), 900, .2f);
+    kobi_phys_t p = kobi_phys(k);
+    if (kobi_near_eye(k, lx, ly, 26)) { kobi_blink(k); kobi_dent(k, ang, .07f); }
+    else if (ly < -45 && fabsf(lx) < 60) { kobi_dent(k, -TAU / 4, .17f * a); p.sy->v += -2.2f * a; p.sx->v += 1.2f * a; }   /* 顶部下压 */
+    else if (ly > 45) { kobi_dent(k, TAU / 4, .12f * a); p.sx->v += 1.8f * a; p.sy->v += -1.1f * a; }                       /* 底部挤压 */
+    else { float side = lx < 0 ? -1.f : 1.f; kobi_dent(k, ang, .15f * a); p.ox->v += -side * 70 * a; p.rot->v += -side * 40 * a; }  /* 左右侧偏移 */
+    if (s_ntaps >= 5 && kui_rnd(0, 1) < .45f && t - s_last_hidden > 6) { s_last_hidden = t; kobi_emote(k, "surprised", 1200); return; }
+    if (s_ntaps >= 3) { kobi_expr(k, "happy", 1100); p.rot->v += (kui_rnd(0, 1) < .5f ? -1 : 1) * 60 * a; return; }
+    /* 低概率隐藏动作 */
+    if (t - s_last_hidden < 18) return;
+    float pr = P()->hidden; if (s_ntaps >= 2) pr *= 1.6f;
+    if (kui_rnd(0, 1) > pr) return;
+    s_last_hidden = t;
+    int pick = rand() % 3;
+    if (pick == 0) { plan(.28f, 10, 0, 0); }               /* 偷偷开心 */
+    else if (pick == 1) { plan(.28f, 11, lx, ly); }        /* 疑惑歪头 */
+    else { plan(.28f, 12, kui_rnd(0, 1) < .5f ? -1 : 1, 0); }   /* 果冻摇摇 */
+}
+
+static void press_start(void)
+{
+    kobi_t *k = KOBI; kobi_phys_t p = kobi_phys(k);
+    interrupt(); s_pressing = true; s_last_touch = kui_now();
+    p.sy->t = .9f; p.sx->t = 1.05f;
+    kobi_press_expr(k, true);
+}
+static void press_end(void)
+{
+    if (!s_pressing) return;
+    kobi_t *k = KOBI; kobi_phys_t p = kobi_phys(k);
+    s_pressing = false;
+    p.sy->t = 1; p.sx->t = 1; p.sy->v += 1.6f;
+    kobi_press_expr(k, false);
+    float t = kui_now();
+    if (t - s_last_hidden > 18 && kui_rnd(0, 1) < P()->hidden * 1.4f) { s_last_hidden = t; kobi_expr(k, "sleepy", 1500); plan(1.3f, 20, 0, 0); }   /* 懒懒眯眼 */
+}
+
+/* ---------- 动作 ---------- */
+static void do_action(int id)
+{
+    kobi_t *k = KOBI; kobi_phys_t p = kobi_phys(k); float A = P()->amp;
+    const char *nm = ACTS[id].id;
+    if (!strcmp(nm, "look")) { float a = kui_rnd(0, TAU); kobi_look(k, cosf(a) * .8f, sinf(a) * .5f, (int)kui_rnd(500, 2000), .45f); }
+    else if (!strcmp(nm, "doubleBlink")) { kobi_blink(k); plan(.26f, 30, 0, 0); }
+    else if (!strcmp(nm, "tilt")) { float s = kui_rnd(0, 1) < .5f ? -1.f : 1.f; kobi_look(k, s * .4f, -.1f, 1400, .32f); plan(.3f, 31, s * 6 * A, 0); plan(1.9f, 32, 0, 0); s_busy_until = kui_now() + 1.9f; }
+    else if (!strcmp(nm, "stretch")) { p.sy->t = 1.07f; p.sx->t = .95f; kobi_expr(k, "happy", 900); plan(.8f, 33, 0, 0); s_busy_until = kui_now() + .8f; }
+    else if (!strcmp(nm, "sleepy")) { kobi_expr(k, "sleepy", 2600); *p.breath_rate = .6f; plan(2.7f, 34, 0, 0); s_busy_until = kui_now() + 2.7f; }
+    else if (!strcmp(nm, "curious")) { kobi_emote(k, "curious", 1700); s_busy_until = kui_now() + 1.8f; }
+    else if (!strcmp(nm, "wander")) {
+        /* 小范围游动：先看目标 → 轻微倾斜 → 柔软挪动 → 停留观察 → 回中央；越靠边越少继续外移 */
+        float bx = 0, by = 0, ba = 0; bool found = false;
+        for (int i = 0; i < 6; i++) {
+            float ang = kui_rnd(0, TAU);
+            if (fabsf(sinf((ang - s_last_dir) / 2)) < .3f && i < 4) continue;
+            float rx = kui_rnd(12, 22) * cosf(ang) * A, ry = kui_rnd(7, 14) * sinf(ang) * A;
+            float edge = (rx / 22) * (rx / 22) + (ry / 14) * (ry / 14);
+            if (kui_rnd(0, 1) < 1 - edge * .5f) { bx = rx; by = ry; ba = ang; found = true; break; }
+            if (!found && bx == 0 && by == 0) { bx = rx * .6f; by = ry * .6f; ba = ang; }
+        }
+        s_last_dir = ba;
+        float sg = bx < 0 ? -1.f : 1.f;
+        kobi_look(k, sg * .9f, by / 14 * .7f, 1600, .4f);
+        float stay = kui_rnd(1.8f, 4.2f);
+        s_wander_active = true;
+        plan(.35f, 40, sg * 4, 0);
+        plan(.65f, 41, bx, by);
+        plan(2.1f, 42, 0, 0);
+        plan(2.1f + stay, 43, sg, 0);
+        plan(2.1f + stay + 2.6f, 44, 0, 0);
+        s_busy_until = kui_now() + 2.1f + stay + 2.6f;
+    }
+}
+static void run_step(step_t *st)
+{
+    kobi_t *k = KOBI; kobi_phys_t p = kobi_phys(k);
+    switch (st->what) {
+    case 10: kobi_expr(k, "happy", 1300); plan(.2f, 13, 0, 0); break;
+    case 13: p.rot->v += 70; break;
+    case 11: kobi_look(k, st->a > 0 ? .6f : -.6f, st->b / 120, 1400, .32f); plan(.42f, 14, st->a, 0); break;
+    case 14: kobi_expr(k, "puzzled", 1400); p.rot->t = st->a > 0 ? 6 : -6; plan(1.3f, 32, 0, 0); break;
+    case 12: p.rot->t = st->a * 9; plan(.3f, 15, st->a, 0); break;
+    case 15: p.rot->t = 0; p.rot->v += -st->a * 90; break;
+    case 20: p.sy->v += 2.4f; p.sx->v += -1; break;
+    case 30: kobi_blink(k); break;
+    case 31: p.rot->t = st->a; break;
+    case 32: p.rot->t = 0; break;
+    case 33: p.sy->t = 1; p.sx->t = 1; break;
+    case 34: *p.breath_rate = 1; kobi_blink(k); break;
+    case 40: p.rot->t = st->a; break;
+    case 41: p.ox->k = p.oy->k = 38 * P()->spring; p.ox->z = p.oy->z = 1; p.ox->t = st->a; p.oy->t = st->b; p.sy->v += -.4f; break;
+    case 42: p.rot->t = 0; if (kui_rnd(0, 1) < .5f) kobi_look(k, kui_rnd(-1, 1), kui_rnd(-.5f, .5f), 900, .5f); break;
+    case 43: if (kui_rnd(0, 1) < .25f) kobi_look(k, -st->a * .7f, 0, 800, .32f); p.ox->t = 0; p.oy->t = 0; p.rot->t = -st->a * 2; break;
+    case 44: p.rot->t = 0; p.ox->k = p.oy->k = 120; p.ox->z = p.oy->z = .95f; s_wander_active = false; break;
+    }
+}
+
+static void sched_cb(lv_timer_t *tm)
+{
+    (void)tm;
+    float t = kui_now();
+    /* 执行到期的步骤 */
+    for (int i = 0; i < s_nsteps;) {
+        if (t >= s_steps[i].at) { step_t st = s_steps[i]; s_steps[i] = s_steps[--s_nsteps]; run_step(&st); }
+        else i++;
+    }
+    if (!s_enabled || !KOBI || s_pressing) return;
+    if (t < s_check_at) return;
+    s_check_at = t + kui_rnd(1, 2.6f);
+    if (s_busy_until > t || s_nsteps) return;
+    if (t - s_last_touch < 4) return;
+    float f = P()->freq, cool = kui_rnd(10, 20) / f;
+    int ids[NACT]; float ws[NACT]; int nc = 0; float tot = 0;
+    for (int i = 0; i < NACT; i++) {
+        const act_t *a = &ACTS[i];
+        float last = s_last_set[i] ? s_last[i] : -a->min / 2;
+        float since = t - last;
+        if (since < a->min / f) continue;
+        if (a->major && t - s_last_major < cool) continue;
+        float w = a->w * fminf(1, (since - a->min / f) / ((a->max - a->min) / f) + .25f);
+        for (int r = (s_nrecent > 2 ? s_nrecent - 2 : 0); r < s_nrecent; r++) if (s_recent[r] == i) { w *= .35f; break; }
+        if (i == 2 && g_set.personality == 3) w *= 1.6f;
+        ids[nc] = i; ws[nc] = w; nc++; tot += w;
+    }
+    if (!nc) return;
+    if (kui_rnd(0, 1) > fminf(.85f, tot / 5)) return;
+    float r = kui_rnd(0, tot); int pick = ids[0];
+    for (int i = 0; i < nc; i++) { r -= ws[i]; if (r <= 0) { pick = ids[i]; break; } }
+    s_last[pick] = t; s_last_set[pick] = true;
+    if (s_nrecent == 5) { memmove(s_recent, s_recent + 1, 4 * sizeof(int)); s_nrecent = 4; }
+    s_recent[s_nrecent++] = pick;
+    if (ACTS[pick].major) s_last_major = t;
+    do_action(pick);
+}
+
+void desk_kobi_set_enabled(bool on)
+{
+    s_enabled = on;
+    if (!on && KOBI) interrupt();
+}
+
+/* ---------- 桌面跟手过渡（Desk.apply 的 Kobi 与点缀部分） ---------- */
+static lv_obj_t *ai_right_obj(void);
+void desk_apply(const char *t, float p)
+{
+    if (!KOBI) return;
+    if (!strcmp(t, "ai")) {
+        if (s_deco) lv_obj_set_style_opa(s_deco, (lv_opa_t)(LV_CLAMP(0.f, 1 - p * 1.4f, 1.f) * 255), 0);
+        kobi_set_pos(KOBI, DESK_X + (AI_X - DESK_X) * p, DESK_Y + (AI_Y - DESK_Y) * p, 1 + (AI_S - 1) * p);
+        (void)ai_right_obj;
+        extern void ai_apply_progress(float p);
+        ai_apply_progress(p);
+    } else if (!strcmp(t, "apps")) kobi_set_pos(KOBI, DESK_X + p * 320, DESK_Y, 1);
+    else if (!strcmp(t, "control")) kobi_set_pos(KOBI, DESK_X, DESK_Y - p * 240, 1);
+}
+static lv_obj_t *ai_right_obj(void) { return NULL; }
+
+/* ---------- 触摸处理 ---------- */
+typedef struct { bool down, on_kobi, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
+static touch_t TS;
+static void touch_ev(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t pt; lv_indev_get_point(in, &pt);
+    uint32_t now = lv_tick_get();
+    kui_user_activity();
+    if (c == LV_EVENT_PRESSED) {
+        if (boot_running()) return;
+        memset(&TS, 0, sizeof TS);
+        TS.down = true; TS.start = pt; TS.last = pt; TS.t0 = now; TS.tl = now;
+        float cx, cy; kobi_get_center(KOBI, &cx, &cy);
+        TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 14;
+        if (!TS.on_kobi) kobi_look(KOBI, (pt.x - cx) / 140, (pt.y - cy) / 100, 1100, .35f);   /* 注意力：看向点按位置 */
+    } else if (c == LV_EVENT_PRESSING && TS.down) {
+        float dtv = (now - TS.tl) / 1000.f;
+        if (dtv > 0.004f) { TS.vx = TS.vx * .5f + .5f * (pt.x - TS.last.x) / dtv / 1000.f; TS.vy = TS.vy * .5f + .5f * (pt.y - TS.last.y) / dtv / 1000.f; TS.tl = now; TS.last = pt; }
+        float dx = pt.x - TS.start.x, dy = pt.y - TS.start.y;
+        if (!TS.moved && !TS.lp && TS.on_kobi && now - TS.t0 > 450 && hypotf(dx, dy) < 8) { TS.lp = true; press_start(); }
+        if (!TS.moved && hypotf(dx, dy) >= 12) {
+            TS.moved = true;
+            if (TS.lp) { press_end(); TS.lp = false; }
+            interrupt();
+            float ax = fabsf(dx), ay = fabsf(dy);
+            if (ay > ax && dy > 0 && TS.start.y < 24) { TS.down = false; nav_go(&PAGE_NOTIF, NULL, VIA_FADE); return; }   /* 顶部边缘下拉：通知中心 */
+            if (ay > ax && dy < 0) TS.tgt = "control";
+            else if (ax >= ay && dx < 0) TS.tgt = "ai";
+            else if (ax >= ay && dx > 0) TS.tgt = "apps";
+            else TS.tgt = NULL;
+            if (TS.tgt) nav_desk_begin(TS.tgt);
+        }
+        if (TS.moved) {
+            kobi_phys_t p = kobi_phys(KOBI);
+            if (!TS.tgt) { p.oy->t = fminf(18, dy * .25f); return; }
+            float raw = !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
+            float dist = !strcmp(TS.tgt, "ai") ? 150 : !strcmp(TS.tgt, "apps") ? 320 : 240;
+            float pp = LV_CLAMP(-.08f, raw / dist, 1.04f); if (pp < 0) pp *= .3f;
+            float st = fminf(1, fabsf(raw) / 90);
+            bool ctl = !strcmp(TS.tgt, "control");
+            *p.stretch_x = ctl ? 1 - .05f * st : 1 + .07f * st;
+            *p.stretch_y = ctl ? 1 + .08f * st : 1 - .05f * st;
+            *p.extra_rot = !strcmp(TS.tgt, "ai") ? -st * 4 : !strcmp(TS.tgt, "apps") ? st * 4 : 0;
+            nav_desk_drag(pp);
+        }
+    } else if ((c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) && TS.down) {
+        TS.down = false;
+        kobi_phys_t p = kobi_phys(KOBI);
+        if (TS.lp) { press_end(); TS.lp = false; return; }
+        if (!TS.moved) {
+            if (TS.on_kobi && now - TS.t0 < 450) tap(pt.x, pt.y);
+            return;
+        }
+        p.oy->t = 0; *p.stretch_x = 1; *p.stretch_y = 1; *p.extra_rot = 0; p.sx->v += .8f;
+        if (TS.tgt) {
+            float v = !strcmp(TS.tgt, "ai") ? -TS.vx : !strcmp(TS.tgt, "apps") ? TS.vx : -TS.vy;
+            nav_desk_release(0, v);
+        }
+    }
+}
+
+static void deco_shape(lv_obj_t *parent, const char *kind, int size, int x, int y, int rot10, lv_color_t c)
+{
+    lv_obj_t *img = lv_image_create(parent);
+    lv_image_set_src(img, m3_shape_img(kind, size));
+    lv_obj_set_pos(img, x, y);
+    lv_obj_set_style_image_recolor(img, c, 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    if (rot10) { lv_image_set_pivot(img, size / 2, size / 2); lv_image_set_rotation(img, rot10); }
+}
+
+static void create(lv_obj_t *root, void *param)
+{
+    (void)param;
+    s_root = root;
+    /* 方案 B：四角极淡 M3E 形状点缀（远离 Kobi，不是光晕） */
+    s_deco = kui_obj(root);
+    lv_obj_set_size(s_deco, KUI_W, KUI_H);
+    deco_shape(s_deco, "cookie9", 112, -44, -48, 120, T.dd_a);
+    deco_shape(s_deco, "flower", 96, 320 + 30 - 96, 240 + 34 - 96, -80, T.dd_b);
+    deco_shape(s_deco, "cookie12", 34, 320 - 28 - 34, 26, 0, T.dd_c);
+    lv_obj_t *dot = kui_obj(s_deco);
+    lv_obj_set_size(dot, 14, 14); lv_obj_set_pos(dot, 38, 240 - 44 - 14);
+    lv_obj_set_style_radius(dot, 7, 0); lv_obj_set_style_bg_color(dot, T.dd_b, 0); lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(root, touch_ev, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESS_LOST, NULL);
+    if (!s_sched) s_sched = lv_timer_create(sched_cb, 50, NULL);
+}
+static void destroy(void) { s_root = NULL; s_deco = NULL; }
+
+const kui_page_def_t PAGE_DESKTOP = {"desktop", create, destroy, false};

@@ -1,0 +1,484 @@
+/* M3E 控件（对应原型 style.css 的 .ib .btn .bar .sw .sld .row 等） */
+#include "kui.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+kobi_settings_t g_set;
+
+uint32_t kui_ms(void) { return lv_tick_get(); }
+float kui_now(void) { return lv_tick_get() / 1000.f; }
+float kui_rnd(float a, float b) { return a + (b - a) * (float)rand() / (float)RAND_MAX; }
+
+/* ---------- 共享样式：按压形变用弹簧近似的过渡 ---------- */
+static lv_style_transition_dsc_t s_tr_fast;
+static const lv_style_prop_t s_tr_props[] = {LV_STYLE_RADIUS, LV_STYLE_BG_COLOR, LV_STYLE_TRANSFORM_SCALE_X, LV_STYLE_TRANSFORM_SCALE_Y, 0};
+static bool s_tr_init;
+static int32_t spring_path(const lv_anim_t *a)
+{
+    /* 临界附近阻尼的弹簧曲线（z=.9），比 ease-out 更“软” */
+    int32_t t = lv_map(a->act_time, 0, a->duration, 0, 1024);
+    float x = t / 1024.f;
+    float w = 9.f;
+    float y = 1.f - (1.f + w * x) * __builtin_expf(-w * x) ;
+    int32_t v = (int32_t)(y * 1024.f);
+    return lv_map(v, 0, 1024, a->start_value, a->end_value);
+}
+static const lv_style_transition_dsc_t *tr(void)
+{
+    if (!s_tr_init) {
+        lv_style_transition_dsc_init(&s_tr_fast, s_tr_props, spring_path, 220, 0, NULL);
+        s_tr_init = true;
+    }
+    return &s_tr_fast;
+}
+
+lv_obj_t *kui_obj(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+lv_obj_t *kui_label(lv_obj_t *parent, const char *txt, const lv_font_t *f, lv_color_t c)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, txt ? txt : "");
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, c, 0);
+    return l;
+}
+
+/* ---------- 图标（A8 位图，按主题着色） ---------- */
+typedef struct { const uint8_t *map; int size; lv_image_dsc_t dsc; } icon_dsc_t;
+static icon_dsc_t s_icons[160];
+static int s_nicons;
+static const lv_image_dsc_t *icon_dsc(const char *name, int size)
+{
+    const uint8_t *m = kobi_icon_a8(name, size);
+    if (!m) { /* 没有该尺寸时退回最接近的已生成尺寸 */
+        static const int SZ[] = {16, 18, 20, 22, 24};
+        int best = -1;
+        for (unsigned i = 0; i < sizeof SZ / sizeof SZ[0]; i++)
+            if (kobi_icon_a8(name, SZ[i]) && (best < 0 || abs(SZ[i] - size) < abs(best - size))) best = SZ[i];
+        if (best < 0) return NULL;
+        size = best; m = kobi_icon_a8(name, size);
+    }
+    for (int i = 0; i < s_nicons; i++) if (s_icons[i].map == m) return &s_icons[i].dsc;
+    if (s_nicons >= 160) return NULL;
+    icon_dsc_t *d = &s_icons[s_nicons++];
+    d->map = m; d->size = size;
+    memset(&d->dsc, 0, sizeof d->dsc);
+    d->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; d->dsc.header.cf = LV_COLOR_FORMAT_A8;
+    d->dsc.header.w = size; d->dsc.header.h = size; d->dsc.header.stride = size;
+    d->dsc.data = m; d->dsc.data_size = size * size;
+    return &d->dsc;
+}
+lv_obj_t *kui_icon(lv_obj_t *parent, const char *name, int size, lv_color_t c)
+{
+    lv_obj_t *img = lv_image_create(parent);
+    const lv_image_dsc_t *d = icon_dsc(name, size);
+    if (d) lv_image_set_src(img, d);
+    lv_obj_set_size(img, size, size);
+    lv_obj_set_style_image_recolor(img, c, 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    return img;
+}
+void kui_icon_set(lv_obj_t *img, const char *name, int size)
+{
+    const lv_image_dsc_t *d = icon_dsc(name, size);
+    if (d) lv_image_set_src(img, d);
+}
+
+typedef struct { const uint8_t *map; lv_image_dsc_t dsc; } wx_dsc_t;
+static wx_dsc_t s_wx[40];
+static int s_nwx;
+lv_obj_t *kui_wx_icon(lv_obj_t *parent, const char *kind, int size)
+{
+    lv_obj_t *img = lv_image_create(parent);
+    const uint8_t *m = kobi_wx_argb(kind, size, T.dark);
+    lv_obj_set_size(img, size, size);
+    if (!m) return img;
+    for (int i = 0; i < s_nwx; i++) if (s_wx[i].map == m) { lv_image_set_src(img, &s_wx[i].dsc); return img; }
+    if (s_nwx < 40) {
+        wx_dsc_t *d = &s_wx[s_nwx++];
+        d->map = m;
+        memset(&d->dsc, 0, sizeof d->dsc);
+        d->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; d->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+        d->dsc.header.w = size; d->dsc.header.h = size; d->dsc.header.stride = size * 4;
+        d->dsc.data = m; d->dsc.data_size = size * size * 4;
+        lv_image_set_src(img, &d->dsc);
+    }
+    return img;
+}
+
+/* ---------- 图标按钮 .ib ---------- */
+lv_obj_t *kui_ibtn(lv_obj_t *parent, const char *icon, int isz, ib_style_t st, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, 36, 36);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_radius(b, st == IB_SEL ? 12 : 10, LV_STATE_PRESSED);
+    lv_color_t fg = T.on_surface_var;
+    if (st == IB_TONAL) { lv_obj_set_style_bg_color(b, T.sc_high, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); fg = T.on_surface; }
+    else if (st == IB_FILLED) { lv_obj_set_style_bg_color(b, T.primary, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); fg = T.on_primary; }
+    else if (st == IB_SEL) { lv_obj_set_style_bg_color(b, T.primary_c, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); lv_obj_set_style_radius(b, 12, 0); fg = T.on_primary_c; }
+    else { lv_obj_set_style_bg_color(b, fg, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(b, 31, LV_STATE_PRESSED); }
+    if (st != IB_PLAIN) { lv_obj_set_style_bg_color(b, lv_color_mix(fg, st == IB_TONAL ? T.sc_high : st == IB_FILLED ? T.primary : T.primary_c, 31), LV_STATE_PRESSED); }
+    lv_obj_set_style_transition(b, tr(), 0);
+    lv_obj_set_style_transition(b, tr(), LV_STATE_PRESSED);
+    lv_obj_t *ic = kui_icon(b, icon, isz, fg);
+    lv_obj_center(ic);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_set_ext_click_area(b, 4);
+    return b;
+}
+
+/* ---------- 药丸按钮 .btn ---------- */
+lv_obj_t *kui_btn(lv_obj_t *parent, const char *icon, const char *txt, btn_style_t st, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_height(b, 34);
+    lv_obj_set_width(b, LV_SIZE_CONTENT);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(b, 17, 0);
+    lv_obj_set_style_radius(b, 9, LV_STATE_PRESSED);
+    lv_obj_set_style_pad_hor(b, st == BTN_TEXT ? 10 : 15, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(b, 6, 0);
+    lv_color_t bg = T.primary, fg = T.on_primary; bool fill = true;
+    switch (st) {
+    case BTN_TONAL: bg = T.secondary_c; fg = T.on_secondary_c; break;
+    case BTN_PTONAL: bg = T.primary_c; fg = T.on_primary_c; break;
+    case BTN_TEXT: fill = false; fg = T.primary; break;
+    case BTN_OUTLINE: fill = false; fg = T.primary; lv_obj_set_style_border_width(b, 1, 0); lv_obj_set_style_border_color(b, T.outline_var, 0); break;
+    case BTN_DANGER: bg = T.error; fg = T.on_error; break;
+    default: break;
+    }
+    if (fill) { lv_obj_set_style_bg_color(b, bg, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); lv_obj_set_style_bg_color(b, lv_color_mix(fg, bg, 31), LV_STATE_PRESSED); }
+    else { lv_obj_set_style_bg_color(b, fg, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(b, 31, LV_STATE_PRESSED); }
+    lv_obj_set_style_opa(b, 97, LV_STATE_DISABLED);
+    lv_obj_set_style_transition(b, tr(), 0);
+    lv_obj_set_style_transition(b, tr(), LV_STATE_PRESSED);
+    if (icon) kui_icon(b, icon, 18, fg);
+    if (txt) { lv_obj_t *l = kui_label(b, txt, F_LABEL, fg); lv_obj_set_style_text_font(l, &kobi_font_b12, 0); }
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    return b;
+}
+void kui_btn_set_text(lv_obj_t *btn, const char *txt)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(btn); i++) {
+        lv_obj_t *c = lv_obj_get_child(btn, i);
+        if (lv_obj_check_type(c, &lv_label_class)) { lv_label_set_text(c, txt); return; }
+    }
+}
+
+/* ---------- 顶部栏 .bar ---------- */
+static void back_cb(lv_event_t *e) { (void)e; nav_back(); }
+lv_obj_t *kui_bar(lv_obj_t *page, const char *title, lv_obj_t **right)
+{
+    lv_obj_t *bar = kui_obj(page);
+    lv_obj_set_size(bar, KUI_W, 40);
+    lv_obj_set_pos(bar, 0, 0);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(bar, 4, 0);
+    lv_obj_set_style_pad_column(bar, 2, 0);
+    kui_ibtn(bar, "back", 22, IB_PLAIN, back_cb, NULL);
+    lv_obj_t *t = kui_label(bar, title, F_TITLE_M, T.on_surface);
+    lv_obj_set_flex_grow(t, 1);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_pad_left(t, 2, 0);
+    if (right) {
+        lv_obj_t *r = kui_obj(bar);
+        lv_obj_set_size(r, LV_SIZE_CONTENT, 36);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        *right = r;
+    }
+    return bar;
+}
+
+lv_obj_t *kui_scroll_body(lv_obj_t *page, int top)
+{
+    lv_obj_t *b = lv_obj_create(page);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, 0, top);
+    lv_obj_set_size(b, KUI_W, KUI_H - top);
+    lv_obj_set_scroll_dir(b, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(b, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(b, 2, 0);
+    lv_obj_set_style_pad_hor(b, 10, 0);
+    lv_obj_set_style_pad_bottom(b, 10, 0);
+    return b;
+}
+
+/* ---------- 开关 .sw ---------- */
+static void sw_apply(lv_obj_t *sw, bool on)
+{
+    lv_obj_t *knob = lv_obj_get_child(sw, 0);
+    lv_obj_t *chk = lv_obj_get_child(knob, 0);
+    if (on) {
+        lv_obj_set_style_bg_color(sw, T.primary, 0); lv_obj_set_style_border_width(sw, 0, 0);
+        lv_obj_set_size(knob, 20, 20); lv_obj_set_pos(knob, 31 - 10, 3);
+        lv_obj_set_style_bg_color(knob, T.on_primary, 0);
+        lv_obj_remove_flag(chk, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_set_style_bg_color(sw, T.sc_highest, 0); lv_obj_set_style_border_width(sw, 2, 0);
+        lv_obj_set_size(knob, 12, 12); lv_obj_set_pos(knob, 13 - 6 - 2, 13 - 6 - 2);
+        lv_obj_set_style_bg_color(knob, T.outline, 0);
+        lv_obj_add_flag(chk, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+static void sw_click(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    bool on = !lv_obj_has_state(sw, LV_STATE_CHECKED);
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED); else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+    sw_apply(sw, on);
+    lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);
+}
+lv_obj_t *kui_switch(lv_obj_t *parent, bool on, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *sw = lv_obj_create(parent);
+    lv_obj_remove_style_all(sw);
+    lv_obj_set_size(sw, 44, 26);
+    lv_obj_remove_flag(sw, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(sw, 13, 0);
+    lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(sw, T.outline, 0);
+    lv_obj_t *knob = kui_obj(sw);
+    lv_obj_add_flag(knob, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_style_radius(knob, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(knob, LV_OPA_COVER, 0);
+    lv_obj_t *chk = kui_icon(knob, "check", 16, T.primary);
+    lv_obj_center(chk);
+    lv_obj_set_ext_click_area(sw, 8);
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    sw_apply(sw, on);
+    lv_obj_add_event_cb(sw, sw_click, LV_EVENT_CLICKED, NULL);
+    if (cb) lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, ud);
+    return sw;
+}
+
+/* ---------- 滑块 .sld ---------- */
+typedef struct { int v; lv_obj_t *a, *b, *hd, *ic, *stop; int w; } sld_t;
+static void sld_draw(lv_obj_t *s)
+{
+    sld_t *d = (sld_t *)lv_obj_get_user_data(s);
+    int W = d->w, x = 6 + (W - 12) * d->v / 100;
+    lv_obj_set_width(d->a, LV_MAX(0, x - 5));
+    lv_obj_set_width(d->b, LV_MAX(0, W - x - 5));
+    lv_obj_set_x(d->b, W - LV_MAX(0, W - x - 5));
+    bool drag = lv_obj_has_state(s, LV_STATE_PRESSED);
+    lv_obj_set_width(d->hd, drag ? 2 : 4);
+    lv_obj_set_x(d->hd, x - (drag ? 1 : 2));
+    if (d->ic) lv_obj_set_style_image_recolor(d->ic, x < 32 ? T.on_secondary_c : T.on_primary, 0);
+}
+static void sld_ev(lv_event_t *e)
+{
+    lv_obj_t *s = lv_event_get_current_target(e);
+    sld_t *d = (sld_t *)lv_obj_get_user_data(s);
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_DELETE) { lv_free(d); return; }
+    if (c == LV_EVENT_PRESSED || c == LV_EVENT_PRESSING) {
+        lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
+        lv_area_t a; lv_obj_get_coords(s, &a);
+        int v = (p.x - a.x1 - 6) * 100 / LV_MAX(1, d->w - 12);
+        d->v = LV_CLAMP(0, v, 100);
+        sld_draw(s);
+        lv_obj_send_event(s, LV_EVENT_VALUE_CHANGED, NULL);
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        sld_draw(s);
+        lv_obj_send_event(s, LV_EVENT_READY, NULL);
+    }
+}
+lv_obj_t *kui_slider(lv_obj_t *parent, int w, int v, const char *icon, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *s = lv_obj_create(parent);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_size(s, w, 36);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+    lv_obj_add_flag(s, LV_OBJ_FLAG_PRESS_LOCK);
+    sld_t *d = (sld_t *)lv_malloc(sizeof(sld_t));
+    memset(d, 0, sizeof *d);
+    d->v = v; d->w = w;
+    d->a = kui_obj(s); lv_obj_set_pos(d->a, 0, 7); lv_obj_set_height(d->a, 22);
+    lv_obj_set_style_bg_color(d->a, T.primary, 0); lv_obj_set_style_bg_opa(d->a, LV_OPA_COVER, 0); lv_obj_set_style_radius(d->a, 7, 0);
+    d->b = kui_obj(s); lv_obj_set_pos(d->b, 0, 7); lv_obj_set_height(d->b, 22);
+    lv_obj_set_style_bg_color(d->b, T.secondary_c, 0); lv_obj_set_style_bg_opa(d->b, LV_OPA_COVER, 0); lv_obj_set_style_radius(d->b, 7, 0);
+    d->stop = kui_obj(s); lv_obj_set_size(d->stop, 4, 4); lv_obj_set_pos(d->stop, w - 10, 16);
+    lv_obj_set_style_bg_color(d->stop, T.primary, 0); lv_obj_set_style_bg_opa(d->stop, LV_OPA_COVER, 0); lv_obj_set_style_radius(d->stop, 2, 0);
+    d->hd = kui_obj(s); lv_obj_set_size(d->hd, 4, 34); lv_obj_set_y(d->hd, 1);
+    lv_obj_set_style_bg_color(d->hd, T.primary, 0); lv_obj_set_style_bg_opa(d->hd, LV_OPA_COVER, 0); lv_obj_set_style_radius(d->hd, 2, 0);
+    if (icon) { d->ic = kui_icon(s, icon, 16, T.on_primary); lv_obj_set_pos(d->ic, 7, 10); }
+    lv_obj_set_user_data(s, d);
+    lv_obj_add_event_cb(s, sld_ev, LV_EVENT_ALL, NULL);
+    if (cb) { lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, ud); lv_obj_add_event_cb(s, cb, LV_EVENT_READY, ud); }
+    sld_draw(s);
+    return s;
+}
+
+/* ---------- 列表行 .row ---------- */
+lv_obj_t *kui_row(lv_obj_t *parent, const char *icon, const char *title, const char *value, bool chevron, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *r = lv_obj_create(parent);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_width(r, lv_pct(100));
+    lv_obj_set_height(r, 44);   /* 固定行高：内容高 + min_height 时 LVGL flex 不会把单行内容垂直居中 */
+    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(r, T.sc_low, 0);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(r, 6, 0);
+    lv_obj_set_style_pad_hor(r, 10, 0);
+    lv_obj_set_style_pad_ver(r, 6, 0);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r, 10, 0);
+    if (cb) {
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_radius(r, 14, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(r, lv_color_mix(T.on_surface, T.sc_low, 18), LV_STATE_PRESSED);
+        lv_obj_set_style_transition(r, tr(), 0);
+        lv_obj_set_style_transition(r, tr(), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(r, cb, LV_EVENT_CLICKED, ud);
+    }
+    if (icon) kui_icon(r, icon, 18, T.on_surface_var);
+    lv_obj_t *t = kui_label(r, title, F_BODY_M, T.on_surface);
+    lv_obj_set_flex_grow(t, 1);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    if (value) { lv_obj_t *v = kui_label(r, value, F_BODY_S, T.on_surface_var); lv_label_set_long_mode(v, LV_LABEL_LONG_DOT); lv_obj_set_style_max_width(v, 150, 0); }
+    if (chevron) kui_icon(r, "chev", 18, T.on_surface_var);
+    /* 首尾圆角 */
+    uint32_t n = lv_obj_get_child_count(parent);
+    if (n == 1 || lv_obj_get_child(parent, (int32_t)n - 2) == NULL) {}
+    return r;
+}
+
+/* ---------- 吐司 ---------- */
+static void toast_del(lv_anim_t *a) { lv_obj_delete((lv_obj_t *)a->var); }
+static void opa_cb(void *o, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)o, (lv_opa_t)v, 0); }
+void kui_toast(const char *txt)
+{
+    lv_obj_t *t = kui_obj(nav_overlay());
+    lv_obj_set_size(t, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(t, T.dark ? T.sc_highest : lv_color_hex(0x313036), 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(t, 12, 0);
+    lv_obj_set_style_pad_hor(t, 14, 0); lv_obj_set_style_pad_ver(t, 8, 0);
+    kui_label(t, txt, F_BODY_M, T.dark ? T.on_surface : lv_color_hex(0xF4EFF7));
+    lv_obj_align(t, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_anim_t a; lv_anim_init(&a);
+    lv_anim_set_var(&a, t); lv_anim_set_exec_cb(&a, opa_cb);
+    lv_anim_set_values(&a, 255, 0); lv_anim_set_delay(&a, 1800); lv_anim_set_duration(&a, 300);
+    lv_anim_set_completed_cb(&a, toast_del);
+    lv_anim_start(&a);
+}
+
+/* ---------- 确认弹窗 ---------- */
+typedef struct { kui_confirm_cb_t cb; void *ud; lv_obj_t *scrim; } conf_t;
+static void conf_btn(lv_event_t *e)
+{
+    conf_t *c = (conf_t *)lv_event_get_user_data(e);
+    bool yes = lv_obj_get_user_data(lv_event_get_current_target(e)) != NULL;
+    kui_confirm_cb_t cb = c->cb; void *ud = c->ud;
+    lv_obj_delete_async(c->scrim);
+    lv_free(c);
+    if (cb) cb(yes, ud);
+}
+void kui_confirm(const char *title, const char *text, const char *yes, bool danger, kui_confirm_cb_t cb, void *ud)
+{
+    conf_t *c = (conf_t *)lv_malloc(sizeof(conf_t));
+    c->cb = cb; c->ud = ud;
+    lv_obj_t *sc = kui_obj(nav_overlay());
+    c->scrim = sc;
+    lv_obj_set_size(sc, KUI_W, KUI_H);
+    lv_obj_add_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(sc, T.dark ? lv_color_black() : lv_color_hex(0x120C1E), 0);
+    lv_obj_set_style_bg_opa(sc, T.dark ? 140 : 97, 0);
+    lv_obj_t *d = kui_obj(sc);
+    lv_obj_set_size(d, 248, LV_SIZE_CONTENT);
+    lv_obj_center(d);
+    lv_obj_set_style_bg_color(d, T.sc_high, 0); lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(d, 24, 0);
+    lv_obj_set_style_pad_all(d, 16, 0);
+    lv_obj_set_flex_flow(d, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(d, 8, 0);
+    kui_label(d, title, F_TITLE_M, T.on_surface);
+    if (text && *text) { lv_obj_t *l = kui_label(d, text, F_BODY_M, T.on_surface_var); lv_obj_set_width(l, lv_pct(100)); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); }
+    lv_obj_t *row = kui_obj(d);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 6, 0);
+    lv_obj_t *no = kui_btn(row, NULL, "取消", BTN_TEXT, conf_btn, c);
+    lv_obj_set_user_data(no, NULL);
+    lv_obj_t *ok = kui_btn(row, NULL, yes ? yes : "确定", danger ? BTN_DANGER : BTN_FILLED, conf_btn, c);
+    lv_obj_set_user_data(ok, (void *)1);
+}
+int kui_slider_get(lv_obj_t *s)
+{
+    sld_t *d = (sld_t *)lv_obj_get_user_data(s);
+    return d ? d->v : 0;
+}
+
+/* ---------- 弹出菜单（长按菜单 / 更多菜单） ---------- */
+typedef struct { void (*cb)(int, void *); void *ud; lv_obj_t *scrim; } menu_t;
+static void menu_item(lv_event_t *e)
+{
+    menu_t *m = (menu_t *)lv_obj_get_user_data(lv_obj_get_parent(lv_obj_get_parent(lv_event_get_current_target(e))));
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    void (*cb)(int, void *) = m->cb; void *ud = m->ud;
+    lv_obj_delete_async(m->scrim); lv_free(m);
+    if (cb) cb(i, ud);
+}
+static void menu_scrim(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+    menu_t *m = (menu_t *)lv_obj_get_user_data(lv_event_get_current_target(e));
+    lv_obj_delete_async(m->scrim); lv_free(m);
+}
+void kui_menu(int x, int y, const char *const *labels, const char *const *icons, int n, int danger_idx, void (*cb)(int, void *), void *ud)
+{
+    menu_t *m = (menu_t *)lv_malloc(sizeof(menu_t));
+    m->cb = cb; m->ud = ud;
+    lv_obj_t *sc = kui_obj(nav_overlay());
+    m->scrim = sc;
+    lv_obj_set_size(sc, KUI_W, KUI_H); lv_obj_add_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(sc, m);
+    lv_obj_add_event_cb(sc, menu_scrim, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *p = kui_obj(sc);
+    lv_obj_set_size(p, 150, LV_SIZE_CONTENT);
+    if (x > KUI_W - 154) x = KUI_W - 154;
+    if (x < 4) x = 4;
+    if (y + n * 38 + 8 > KUI_H - 4) y = KUI_H - 4 - n * 38 - 8;
+    lv_obj_set_pos(p, x, y);
+    lv_obj_set_style_radius(p, 16, 0); lv_obj_set_style_bg_color(p, T.sc_high, 0); lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_ver(p, 4, 0);
+    lv_obj_set_style_shadow_width(p, 12, 0); lv_obj_set_style_shadow_opa(p, 40, 0); lv_obj_set_style_shadow_color(p, lv_color_hex(0x281450), 0);
+    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *r = kui_obj(p); lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(r, lv_pct(100), 38); lv_obj_set_style_pad_hor(r, 12, 0);
+        lv_obj_set_style_bg_color(r, T.on_surface, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 20, LV_STATE_PRESSED);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(r, 10, 0);
+        lv_color_t c = i == danger_idx ? T.error : T.on_surface;
+        if (icons && icons[i] && icons[i][0]) kui_icon(r, icons[i], 18, i == danger_idx ? T.error : T.on_surface_var);
+        kui_label(r, labels[i], F_BODY_M, c);
+        lv_obj_add_event_cb(r, menu_item, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}

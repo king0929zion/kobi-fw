@@ -1,0 +1,396 @@
+/* 导航：单前台页面栈 + 转场（原型 src/nav.js） */
+#include "kui.h"
+#include <string.h>
+#include <math.h>
+
+#define MAXSTACK 12
+typedef struct {
+    const kui_page_def_t *def;
+    void *param;
+    lv_obj_t *root;      /* 页面根对象 */
+    lv_obj_t *clip;      /* 容器变换时的裁剪容器 */
+    nav_via_t via;
+    lv_area_t from; bool has_from; lv_color_t tint;
+} entry_t;
+
+static entry_t s_stack[MAXSTACK];
+static int s_n;
+static lv_obj_t *s_scr, *s_pages, *s_kobi_layer, *s_overlay;
+static bool (*s_icon_rect)(const char *, lv_area_t *, lv_color_t *);
+
+/* ---- 弹簧驱动的动画 ---- */
+typedef struct kanim_s {
+    spring_t sp; lv_timer_t *t; uint32_t last;
+    void (*apply)(float p, void *ud); void (*done)(void *ud); void *ud;
+} kanim_t;
+static void kanim_tick(lv_timer_t *t)
+{
+    kanim_t *a = (kanim_t *)lv_timer_get_user_data(t);
+    uint32_t now = lv_tick_get();
+    float dt = (now - a->last) / 1000.f; a->last = now;
+    if (dt > .05f) dt = .05f;
+    spring_step(&a->sp, dt);
+    bool fin = spring_idle(&a->sp);
+    if (fin) a->sp.x = a->sp.t;
+    a->apply(a->sp.x, a->ud);
+    if (fin) {
+        lv_timer_delete(t);
+        void (*d)(void *) = a->done; void *ud = a->ud;
+        lv_free(a);
+        if (d) d(ud);
+    }
+}
+static kanim_t *kanim_start(float from, float to, float vel, float k, float z, void (*apply)(float, void *), void (*done)(void *), void *ud)
+{
+    kanim_t *a = (kanim_t *)lv_malloc(sizeof(kanim_t));
+    a->sp = spring_mk(from, k, z); a->sp.t = to; a->sp.v = vel;
+    a->apply = apply; a->done = done; a->ud = ud; a->last = lv_tick_get();
+    apply(from, ud);
+    a->t = lv_timer_create(kanim_tick, 15, a);
+    return a;
+}
+static void kanim_stop(kanim_t *a) { if (!a) return; lv_timer_delete(a->t); lv_free(a); }
+
+/* ---- 层 ---- */
+lv_obj_t *nav_layer(void) { return s_pages; }
+lv_obj_t *nav_overlay(void) { return s_overlay; }
+lv_obj_t *nav_kobi_layer(void) { return s_kobi_layer; }
+void nav_set_icon_rect_fn(bool (*fn)(const char *, lv_area_t *, lv_color_t *)) { s_icon_rect = fn; }
+
+static lv_obj_t *mk_layer(lv_obj_t *p)
+{
+    lv_obj_t *o = kui_obj(p);
+    lv_obj_set_size(o, KUI_W, KUI_H);
+    lv_obj_set_pos(o, 0, 0);
+    return o;
+}
+void nav_init(lv_obj_t *scr)
+{
+    s_scr = scr;
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(scr, T.desk_bg, 0);
+    s_pages = mk_layer(scr);
+    s_kobi_layer = mk_layer(scr);
+    s_overlay = mk_layer(scr);
+}
+
+const char *nav_top_id(void) { return s_n ? s_stack[s_n - 1].def->id : ""; }
+
+static bool is_desk_target(const char *id) { return !strcmp(id, "ai") || !strcmp(id, "apps") || !strcmp(id, "control"); }
+
+static void sync_system(void)
+{
+    const char *id = nav_top_id();
+    bool desk = !strcmp(id, "desktop"), ai = !strcmp(id, "ai");
+    lv_obj_set_style_bg_color(s_scr, (desk || ai) ? T.desk_bg : T.bg, 0);
+    if (KOBI) {
+        if (desk) { kobi_set_visible(KOBI, true); kobi_set_pos(KOBI, 160, 118, 1); aik_leave(); desk_kobi_set_enabled(!boot_running()); }
+        else if (ai) { kobi_set_visible(KOBI, true); kobi_set_pos(KOBI, 58, 112, .62f * 150 / 136); desk_kobi_set_enabled(false); aik_enter(); }
+        else { kobi_set_visible(KOBI, false); desk_kobi_set_enabled(false); aik_leave(); }
+    }
+}
+
+static void mount(entry_t *e)
+{
+    e->root = lv_obj_create(s_pages);
+    lv_obj_remove_style_all(e->root);
+    lv_obj_set_size(e->root, KUI_W, KUI_H);
+    lv_obj_remove_flag(e->root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(e->root, LV_OBJ_FLAG_CLICKABLE);   /* 页面吃掉点击，避免穿透 */
+    if (!e->def->clear) {
+        lv_obj_set_style_bg_color(e->root, !strcmp(e->def->id, "desktop") ? T.desk_bg : T.bg, 0);
+        lv_obj_set_style_bg_opa(e->root, LV_OPA_COVER, 0);
+    }
+    e->clip = NULL;
+    e->def->create(e->root, e->param);
+}
+static void unmount(entry_t *e)
+{
+    if (!e->root) return;
+    if (e->def->destroy) e->def->destroy();
+    lv_obj_t *o = e->clip ? e->clip : e->root;
+    lv_obj_delete(o);
+    e->root = NULL; e->clip = NULL;
+}
+static void clean(entry_t *e)
+{
+    if (!e || !e->root) return;
+    lv_obj_set_style_translate_x(e->root, 0, 0);
+    lv_obj_set_style_translate_y(e->root, 0, 0);
+    lv_obj_set_style_opa(e->root, LV_OPA_COVER, 0);
+}
+
+/* ---------------- 应用内导航：轻微水平位移 + 淡入 ---------------- */
+typedef struct { entry_t *in, *out; int dir; bool fade; } sub_t;
+static sub_t s_sub;
+static kanim_t *s_trans;
+static void sub_apply(float p, void *ud)
+{
+    sub_t *s = (sub_t *)ud;
+    if (s->fade) {
+        if (s->in->root) lv_obj_set_style_opa(s->in->root, (lv_opa_t)(LV_CLAMP(0, p, 1) * 255), 0);
+        if (s->out->root) lv_obj_set_style_opa(s->out->root, (lv_opa_t)(LV_CLAMP(0, 1 - p, 1) * 255), 0);
+        return;
+    }
+    if (s->in->root) {
+        lv_obj_set_style_translate_x(s->in->root, (int32_t)((1 - p) * 28 * s->dir), 0);
+        lv_obj_set_style_opa(s->in->root, (lv_opa_t)(LV_CLAMP(0, p * 1.4f, 1) * 255), 0);
+    }
+    if (s->out->root) {
+        lv_obj_set_style_translate_x(s->out->root, (int32_t)(-p * 28 * s->dir), 0);
+        lv_obj_set_style_opa(s->out->root, (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.6f, 1) * 255), 0);
+    }
+}
+static entry_t s_dead;   /* 已出栈、动画中仍显示的页面 */
+static void sub_done(void *ud)
+{
+    sub_t *s = (sub_t *)ud;
+    s_trans = NULL;
+    unmount(s->out);
+    clean(s->in);
+}
+static void finish_pending(void)
+{
+    if (s_trans) {
+        /* 新导航打断正在进行的转场：直接跳到终点 */
+        kanim_t *a = s_trans; s_trans = NULL;
+        a->apply(a->sp.t, a->ud);
+        void (*d)(void *) = a->done; void *ud = a->ud;
+        kanim_stop(a);
+        if (d) d(ud);
+    }
+}
+
+/* ---------------- 容器变换：从图标展开 / 收回 ---------------- */
+typedef struct { entry_t *app, *base; bool open; lv_area_t r; lv_obj_t *tint; } cont_t;
+static cont_t s_cont;
+static void cont_apply(float p, void *ud)
+{
+    cont_t *c = (cont_t *)ud;
+    float q = 1 - p;
+    int x1 = (int)(c->r.x1 * q), y1 = (int)(c->r.y1 * q);
+    int x2 = (int)(KUI_W - (KUI_W - 1 - c->r.x2) * q), y2 = (int)(KUI_H - (KUI_H - 1 - c->r.y2) * q);
+    if (c->app->clip) {
+        lv_obj_set_pos(c->app->clip, x1, y1);
+        lv_obj_set_size(c->app->clip, x2 - x1, y2 - y1);
+        lv_obj_set_style_radius(c->app->clip, (int32_t)(14 * q + 2), 0);
+        lv_obj_set_pos(c->app->root, -x1, -y1);
+    }
+    if (c->tint) lv_obj_set_style_bg_opa(c->tint, (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.8f, 1) * 255), 0);
+    if (c->base && c->base->root) lv_obj_set_style_opa(c->base->root, (lv_opa_t)((1 - .6f * p) * 255), 0);
+}
+static void cont_done(void *ud)
+{
+    cont_t *c = (cont_t *)ud;
+    s_trans = NULL;
+    if (c->tint) { lv_obj_delete(c->tint); c->tint = NULL; }
+    if (c->open) {
+        /* 把页面从裁剪容器里移回页面层 */
+        if (c->app->clip) {
+            lv_obj_set_parent(c->app->root, s_pages);
+            lv_obj_set_pos(c->app->root, 0, 0);
+            lv_obj_delete(c->app->clip); c->app->clip = NULL;
+        }
+        unmount(c->base);
+    } else {
+        unmount(c->app);
+        clean(c->base);
+    }
+}
+static void wrap_clip(entry_t *e, lv_color_t tint, lv_obj_t **tint_out)
+{
+    lv_obj_t *clip = kui_obj(s_pages);
+    lv_obj_set_style_clip_corner(clip, true, 0);
+    lv_obj_set_style_radius(clip, 14, 0);
+    lv_obj_set_parent(e->root, clip);
+    e->clip = clip;
+    lv_obj_t *t = kui_obj(clip);
+    lv_obj_set_size(t, KUI_W, KUI_H);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_style_bg_color(t, tint, 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    *tint_out = t;
+}
+
+/* ---------------- 公共 API ---------------- */
+static void go(const kui_page_def_t *def, void *param, nav_via_t via, const lv_area_t *from, lv_color_t tint)
+{
+    finish_pending();
+    if (s_n >= MAXSTACK) return;
+    entry_t *prev = s_n ? &s_stack[s_n - 1] : NULL;
+    entry_t *e = &s_stack[s_n++];
+    memset(e, 0, sizeof *e);
+    e->def = def; e->param = param; e->via = via;
+    if (from) { e->from = *from; e->has_from = true; e->tint = tint; }
+    mount(e);
+    sync_system();
+    if (!prev) return;
+    if (via == VIA_APP && from) {
+        s_cont = (cont_t){e, prev, true, *from, NULL};
+        wrap_clip(e, tint, &s_cont.tint);
+        s_trans = kanim_start(0, 1, 0, 520, .92f, cont_apply, cont_done, &s_cont);
+    } else {
+        s_sub = (sub_t){e, prev, 1, via == VIA_FADE};
+        s_trans = kanim_start(0, 1, 0, via == VIA_FADE ? 800 : 700, via == VIA_FADE ? 1.f : .9f, sub_apply, sub_done, &s_sub);
+    }
+}
+void nav_go(const kui_page_def_t *def, void *param, nav_via_t via) { go(def, param, via, NULL, lv_color_black()); }
+void nav_go_from(const kui_page_def_t *def, void *param, const lv_area_t *from, lv_color_t tint) { go(def, param, VIA_APP, from, tint); }
+
+void nav_back(void)
+{
+    if (kui_keyboard_is_open()) return;
+    finish_pending();
+    if (s_n <= 1) return;
+    entry_t cur = s_stack[--s_n];
+    entry_t *prev = &s_stack[s_n - 1];
+    if (is_desk_target(cur.def->id) && !strcmp(prev->def->id, "desktop")) {
+        /* 从桌面目标页返回：反向连续运动 */
+        s_dead = cur;
+        s_n++;   /* desk 逻辑自己处理出栈 */
+        nav_desk_back_drag(0, 0, 0);
+        nav_desk_release(0, 0);
+        return;
+    }
+    s_dead = cur;
+    mount(prev);
+    sync_system();
+    lv_obj_move_background(prev->root);
+    if (cur.via == VIA_APP) {
+        lv_area_t r; lv_color_t tint = cur.tint; bool have = false;
+        if (s_icon_rect && s_icon_rect(cur.def->id, &r, &tint)) have = true;
+        else if (cur.has_from) { r = cur.from; have = false; }
+        if (have) {
+            s_cont = (cont_t){&s_dead, prev, false, r, NULL};
+            /* 当前页包进裁剪容器 */
+            wrap_clip(&s_dead, tint, &s_cont.tint);
+            lv_obj_set_style_bg_opa(s_cont.tint, 0, 0);
+            s_trans = kanim_start(1, 0, 0, 520, .92f, cont_apply, cont_done, &s_cont);
+            return;
+        }
+        s_sub = (sub_t){prev, &s_dead, -1, true};
+        s_trans = kanim_start(0, 1, 0, 800, 1.f, sub_apply, sub_done, &s_sub);
+        return;
+    }
+    s_sub = (sub_t){prev, &s_dead, -1, cur.via == VIA_FADE};
+    s_trans = kanim_start(0, 1, 0, 700, .9f, sub_apply, sub_done, &s_sub);
+}
+
+void nav_home(void)
+{
+    finish_pending();
+    while (s_n > 1) { unmount(&s_stack[s_n - 1]); s_n--; }
+    if (s_n == 1 && !s_stack[0].root) mount(&s_stack[0]);
+    sync_system();
+}
+
+void nav_rebuild(void)
+{
+    finish_pending();
+    if (!s_n) return;
+    entry_t *e = &s_stack[s_n - 1];
+    unmount(e);
+    mount(e);
+    sync_system();
+}
+
+/* ================= 桌面三方向导航（跟手 + 弹簧完成/回弹） ================= */
+typedef struct { const kui_page_def_t *tgt; entry_t *desk_e, *tgt_e; float p; kanim_t *anim; bool back_mode; } desk_t;
+static desk_t D;
+static const float DIST_AI = 150, DIST_APPS = 320, DIST_CTRL = 240;
+bool nav_desk_active(void) { return D.tgt != NULL; }
+
+static void desk_apply_p(float p, void *ud)
+{
+    (void)ud;
+    D.p = p;
+    desk_apply(D.tgt->id, p);
+    lv_obj_t *d = D.desk_e && D.desk_e->root ? D.desk_e->root : NULL;
+    lv_obj_t *g = D.tgt_e && D.tgt_e->root ? D.tgt_e->root : NULL;
+    if (!strcmp(D.tgt->id, "apps")) {
+        if (d) lv_obj_set_style_translate_x(d, (int32_t)(p * 320), 0);
+        if (g) lv_obj_set_style_translate_x(g, (int32_t)((p - 1) * 320), 0);
+    } else if (!strcmp(D.tgt->id, "control")) {
+        if (d) lv_obj_set_style_translate_y(d, (int32_t)(-p * 240), 0);
+        if (g) lv_obj_set_style_translate_y(g, (int32_t)((1 - p) * 240), 0);
+    }
+}
+void nav_desk_begin(const char *target)
+{
+    finish_pending();
+    if (D.anim) { kanim_stop(D.anim); D.anim = NULL; }
+    const kui_page_def_t *def = !strcmp(target, "ai") ? &PAGE_AI : !strcmp(target, "apps") ? &PAGE_APPS : &PAGE_CONTROL;
+    D.tgt = def; D.back_mode = false;
+    D.desk_e = &s_stack[s_n - 1];
+    static entry_t tgt;
+    memset(&tgt, 0, sizeof tgt);
+    tgt.def = def; tgt.via = VIA_DESK;
+    mount(&tgt);
+    D.tgt_e = &tgt;
+    kobi_set_visible(KOBI, true);
+    desk_kobi_set_enabled(false);
+    lv_obj_set_style_bg_color(s_scr, T.desk_bg, 0);
+    desk_apply_p(0, NULL);
+}
+void nav_desk_drag(float p) { if (D.tgt) desk_apply_p(p, NULL); }
+
+static void desk_finish(void *ud)
+{
+    (void)ud;
+    D.anim = NULL;
+    if (D.p >= .5f) {
+        /* 进入目标页 */
+        if (D.back_mode) { unmount(D.desk_e); clean(D.tgt_e); }
+        else {
+            unmount(D.desk_e);
+            s_stack[s_n - 1] = *D.desk_e;   /* 桌面条目保留在栈里（未挂载） */
+            entry_t t = *D.tgt_e;
+            s_stack[s_n++] = t;
+            clean(&s_stack[s_n - 1]);
+        }
+    } else {
+        if (D.back_mode) {
+            /* 返回桌面：目标页出栈 */
+            unmount(&s_stack[s_n - 1]);
+            s_n--;
+        } else unmount(D.tgt_e);
+        clean(&s_stack[s_n - 1]);
+    }
+    D.tgt = NULL;
+    sync_system();
+}
+void nav_desk_release(float p, float vel)
+{
+    if (!D.tgt) return;
+    (void)p;
+    float dist = !strcmp(D.tgt->id, "ai") ? DIST_AI : !strcmp(D.tgt->id, "apps") ? DIST_APPS : DIST_CTRL;
+    bool commit = D.back_mode ? (p >= .5f) : ((D.p > .38f && vel > -.3f) || vel > .45f);
+    if (D.back_mode) commit = p > .5f;
+    if (D.anim) kanim_stop(D.anim);
+    D.anim = kanim_start(D.p, commit ? 1 : 0, vel * 1000 / dist, 520, .9f, desk_apply_p, desk_finish, NULL);
+}
+/* 从目标页返回桌面（返回键或控制中心把手下拉）。phase: 0 开始 1 移动 2 结束 */
+void nav_desk_back_drag(int phase, float dy, float vy)
+{
+    static float pb;
+    if (phase == 0) {
+        finish_pending();
+        if (D.tgt && D.anim) { kanim_stop(D.anim); D.anim = NULL; pb = D.p; return; }
+        entry_t *cur = &s_stack[s_n - 1];
+        entry_t *prev = &s_stack[s_n - 2];
+        D.tgt = cur->def; D.tgt_e = cur; D.desk_e = prev; D.back_mode = true;
+        mount(prev);
+        lv_obj_move_background(prev->root);
+        kobi_set_visible(KOBI, true);
+        lv_obj_set_style_bg_color(s_scr, T.desk_bg, 0);
+        desk_apply_p(1, NULL);
+        pb = 1;
+        return;
+    }
+    if (phase == 1) { float p = pb - dy / 240.f; desk_apply_p(LV_CLAMP(0, p, 1), NULL); return; }
+    bool back = D.p < .7f || vy > .4f;
+    if (D.anim) kanim_stop(D.anim);
+    D.anim = kanim_start(D.p, back ? 0 : 1, -vy * 1000 / 240, 520, .9f, desk_apply_p, desk_finish, NULL);
+}
+void nav_back_cb(lv_event_t *e) { (void)e; nav_back(); }

@@ -1,0 +1,5 @@
+wait 800
+shot desk_l
+go apps
+wait 900
+shot apps_l

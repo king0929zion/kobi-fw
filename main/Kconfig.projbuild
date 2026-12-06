@@ -1,0 +1,23 @@
+menu "Kobi OS"
+    comment "横屏方向（真机未验证；若画面或触摸方向不对，可在这里改，或开机时按住 BOOT 翻转 180°）"
+    config KOBI_LCD_MIRROR_X
+        int "LCD mirror_x (0/1)"
+        range 0 1
+        default 1
+    config KOBI_LCD_MIRROR_Y
+        int "LCD mirror_y (0/1)"
+        range 0 1
+        default 0
+    config KOBI_TOUCH_SWAP_XY
+        int "Touch swap_xy (0/1)"
+        range 0 1
+        default 1
+    config KOBI_TOUCH_MIRROR_X
+        int "Touch mirror_x (0/1)"
+        range 0 1
+        default 1
+    config KOBI_TOUCH_MIRROR_Y
+        int "Touch mirror_y (0/1)"
+        range 0 1
+        default 0
+endmenu

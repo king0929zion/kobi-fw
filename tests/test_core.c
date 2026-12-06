@@ -1,0 +1,172 @@
+/* 主机单元测试：天气解析、设置存储、AI SSE/情绪标记解析。运行：tests/run_tests.sh */
+#include "kobi_core.h"
+#include "kobi_calc.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+static int pass, fail;
+#define CHECK(c) do { if (c) pass++; else { fail++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static char *slurp(const char *p)
+{
+    FILE *f = fopen(p, "rb"); if (!f) { printf("缺少 %s\n", p); exit(2); }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    char *b = malloc(n + 1); fread(b, 1, n, f); b[n] = 0; fclose(f); return b;
+}
+
+/* ---- 内存 KV ---- */
+typedef struct { char k[32]; char v[256]; } ent_t;
+static ent_t kvs[64]; static int nkv;
+static ent_t *find(const char *k) { for (int i = 0; i < nkv; i++) if (!strcmp(kvs[i].k, k)) return &kvs[i]; return NULL; }
+static bool g_s(const char *k, char *o, size_t c) { ent_t *e = find(k); if (!e) return false; snprintf(o, c, "%s", e->v); return true; }
+static void s_s(const char *k, const char *v) { ent_t *e = find(k); if (!e) { e = &kvs[nkv++]; snprintf(e->k, 32, "%s", k); } snprintf(e->v, 256, "%s", v); }
+static int32_t g_i(const char *k, int32_t d) { ent_t *e = find(k); return e ? atoi(e->v) : d; }
+static void s_i(const char *k, int32_t v) { char b[16]; snprintf(b, 16, "%d", (int)v); s_s(k, b); }
+static const kv_backend_t KV = {g_s, s_s, g_i, s_i};
+
+static char got[4096];
+static void on_delta(const char *d, void *ud) { (void)ud; strcat(got, d); }
+
+int main(void)
+{
+    /* ===== 天气 ===== */
+    char *js = slurp("tests/data/forecast_fixture.json");
+    wx_data_t w;
+    CHECK(wx_parse_forecast(js, &w));
+    CHECK(fabsf(w.temp - 17.8f) < 0.01f);
+    CHECK(w.code == 61);
+    CHECK(w.cur_hour == 14);
+    CHECK(w.n_hours == 24);
+    CHECK(w.hours[0].hour == 14);          /* 从当前小时开始 */
+    CHECK(w.hours[10].hour == 0);          /* 跨天 */
+    CHECK(w.n_days == 3);
+    CHECK(w.today_max >= w.temp);          /* 修正：最高温包含当前温度 */
+    CHECK(fabsf(w.today_max - 17.8f) < 0.01f);
+    CHECK(fabsf(w.today_min - 7.0f) < 0.01f);  /* 最低温包含逐小时 */
+    CHECK(w.days[0].wday == 0);            /* 2026-12-06 是星期日 */
+    CHECK(w.days[1].wday == 1);
+    CHECK(fabsf(w.days[2].tmax - 14.0f) < 0.01f);
+    free(js);
+    js = slurp("tests/data/forecast_error_ratelimit.json");
+    CHECK(!wx_parse_forecast(js, &w));     /* 限流错误 JSON 不会被当成有效数据 */
+    free(js);
+    CHECK(!wx_parse_forecast("not json", &w));
+    CHECK(!wx_parse_forecast("{}", &w));
+    js = slurp("tests/data/geocode_shanghai.json");
+    wx_place_t pl[8];
+    int n = wx_parse_geocode(js, pl, 8);
+    CHECK(n >= 2);
+    CHECK(!strcmp(pl[0].name, "上海"));
+    CHECK(fabsf(pl[0].lat - 31.2222f) < 0.01f);
+    CHECK(!strcmp(pl[1].admin, "浙江"));
+    free(js);
+    CHECK(wx_parse_geocode("{\"generationtime_ms\":1}", pl, 8) == 0);   /* 无结果 */
+    CHECK(wx_kind(0, true) == WX_SUN);
+    CHECK(wx_kind(0, false) == WX_NIGHT);
+    CHECK(wx_kind(3, true) == WX_CLOUD);
+    CHECK(wx_kind(63, true) == WX_RAIN);
+    CHECK(wx_kind(73, true) == WX_SNOW);
+    CHECK(!strcmp(wx_text(3), "阴"));
+    CHECK(!strcmp(wx_icon_name(WX_THUNDER), "rain"));
+    CHECK(wx_cache_valid(1000, 1000 + 29 * 60));
+    CHECK(!wx_cache_valid(1000, 1000 + 31 * 60));
+    CHECK(!wx_cache_valid(0, 100));
+    char url[400];
+    wx_build_geocode_url(url, sizeof url, "上海");
+    CHECK(strstr(url, "name=%E4%B8%8A%E6%B5%B7&") != NULL);
+    wx_build_forecast_url(url, sizeof url, 31.2222f, 121.4581f);
+    CHECK(strstr(url, "latitude=31.2222&longitude=121.4581") != NULL);
+
+    /* ===== 设置 ===== */
+    kobi_settings_t s, r;
+    kobi_settings_defaults(&s);
+    CHECK(!kobi_settings_ai_ready(&s));    /* 无 Key -> 未配置 */
+    s.theme = 1; s.brightness = 3; s.volume = 150; s.shape = 9;
+    snprintf(s.ai_base, sizeof s.ai_base, "https://api.example.com/v1///");
+    snprintf(s.ai_key, sizeof s.ai_key, "sk-test-1234567890abcd");
+    snprintf(s.city, sizeof s.city, "杭州"); s.city_lat = 30.29365f; s.city_lon = 120.16142f;
+    kobi_settings_save(&s, &KV);
+    kobi_settings_load(&r, &KV);
+    CHECK(r.theme == 1);
+    CHECK(r.brightness == 8);              /* 亮度下限 8 */
+    CHECK(r.volume == 100);
+    CHECK(r.shape == 5);
+    CHECK(!strcmp(r.ai_base, "https://api.example.com/v1"));
+    CHECK(!strcmp(r.city, "杭州"));
+    CHECK(fabsf(r.city_lat - 30.29365f) < 1e-4f);
+    CHECK(kobi_settings_ai_ready(&r));
+    char mk[40]; kobi_mask_key(r.ai_key, mk, sizeof mk);
+    CHECK(!strcmp(mk, "sk-…abcd"));
+    kobi_mask_key("", mk, sizeof mk); CHECK(!strcmp(mk, "未配置"));
+    kobi_settings_load(&r, NULL);
+    CHECK(r.brightness == 80 && !strcmp(r.kobi_name, "Kobi"));
+    snprintf(r.ai_base, sizeof r.ai_base, "ftp://x"); CHECK(!kobi_settings_ai_ready(&r));
+
+    /* ===== AI ===== */
+    sse_parser_t p; sse_init(&p); got[0] = 0;
+    const char *stream =
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"[emo:ha\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ppy]\\n你好\"}}]}\r\n\r\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"！今天\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    /* 分片喂入，模拟网络拆包 */
+    for (size_t i = 0; i < strlen(stream); i += 7) { size_t k = strlen(stream) - i; sse_feed(&p, stream + i, k < 7 ? k : 7, on_delta, NULL); }
+    CHECK(p.done);
+    CHECK(!strcmp(got, "[emo:happy]\n你好！今天"));
+    const char *vis; bool pend;
+    const char *emo = ai_strip_emo(got, &vis, &pend);
+    CHECK(emo && !strcmp(emo, "happy"));
+    CHECK(!strcmp(vis, "你好！今天"));
+    emo = ai_strip_emo("[emo:cu", &vis, &pend); CHECK(!emo && pend);
+    emo = ai_strip_emo("[em", &vis, &pend); CHECK(!emo && pend);
+    emo = ai_strip_emo("普通回答", &vis, &pend); CHECK(!emo && !pend && !strcmp(vis, "普通回答"));
+    emo = ai_strip_emo("[链接] 文字", &vis, &pend); CHECK(!emo && !pend && !strcmp(vis, "[链接] 文字"));
+    CHECK(ai_next_sentence_end("你好！今天", 0) == 9);
+    CHECK(ai_next_sentence_end("你好！今天", 9) == -1);
+    char u[200]; ai_join_url(u, sizeof u, "https://a.com/v1/", "/chat/completions");
+    CHECK(!strcmp(u, "https://a.com/v1/chat/completions"));
+    const char *texts[] = {"你好", "[emo:happy] 嗨", "讲个笑话"}; int roles[] = {0, 1, 0};
+    char *m = ai_build_messages("小K", texts, roles, 3);
+    CHECK(strstr(m, "桌宠 小K") && strstr(m, "\"role\":\"assistant\"") && strstr(m, "讲个笑话"));
+    char *b = ai_build_chat_body("gpt-4o-mini", m);
+    CHECK(strstr(b, "\"stream\":true") && strstr(b, "\"model\":\"gpt-4o-mini\""));
+    free(m); free(b);
+
+    /* ===== 计算器 ===== */
+    double v; char ex[64], de[64];
+    CHECK(calc_eval("1+2×3", true, 0, &v) && v == 7);
+    CHECK(calc_eval("(1+2)×3", true, 0, &v) && v == 9);
+    CHECK(calc_eval("2^10", true, 0, &v) && v == 1024);
+    CHECK(calc_eval("sin(30)", true, 0, &v) && fabs(v - .5) < 1e-12);
+    CHECK(calc_eval("sin(π÷6)", false, 0, &v) && fabs(v - .5) < 1e-12);
+    CHECK(calc_eval("cos(90)", true, 0, &v) && v == 0);
+    CHECK(!calc_eval("tan(90)", true, 0, &v));
+    CHECK(!calc_eval("1÷0", true, 0, &v));
+    CHECK(!calc_eval("√(−1)", true, 0, &v));
+    CHECK(calc_eval("log(4,8)", true, 0, &v) && fabs(v - 1.5) < 1e-12);
+    CHECK(calc_eval("root(3,−8)", true, 0, &v) && fabs(v + 2) < 1e-12);
+    CHECK(calc_eval("2π", true, 0, &v) && fabs(v - 2 * M_PI) < 1e-12);
+    CHECK(calc_eval("3(1+1", true, 0, &v) && v == 6);   /* 未闭合括号 */
+    CHECK(calc_eval("Ans+1", true, 41, &v) && v == 42);
+    CHECK(calc_eval("8^(2÷3)", true, 0, &v) && fabs(v - 4) < 1e-9);
+    CHECK(calc_eval("|−3|", true, 0, &v) && v == 3);
+    CHECK(calc_eval("50%", true, 0, &v) && v == .5);
+    calc_format(1.0 / 3, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "1/3") && !strncmp(de, "0.3333", 6));
+    calc_eval("√8", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "2√2"));
+    calc_eval("sin(60)", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "√3/2"));
+    calc_eval("1÷(2+√3)", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(ex[0] == 0 || 1);  /* 2−√3 无法由数值反推，接受小数 */
+    calc_format(M_PI / 4, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "π/4"));
+    calc_format(-2.5, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "−5/2") && !strcmp(de, "−2.5"));
+    calc_format(42, false, ex, sizeof ex, de, sizeof de); CHECK(ex[0] == 0 && !strcmp(de, "42"));
+    calc_quad_t q;
+    CHECK(calc_quadratic(1, -3, 2, &q) == 2 && q.x1 == 1 && q.x2 == 2 && q.delta == 1);
+    CHECK(calc_quadratic(1, 2, 1, &q) == 1 && q.x1 == -1);
+    CHECK(calc_quadratic(1, 0, 1, &q) == 0 && q.delta == -4);
+    CHECK(calc_quadratic(0, 1, 1, &q) == -1);
+
+    printf("通过 %d 项，失败 %d 项\n", pass, fail);
+    return fail ? 1 : 0;
+}

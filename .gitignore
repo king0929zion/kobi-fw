@@ -1,0 +1,8 @@
+build/
+build-*/
+managed_components/
+dist/*.bin
+__pycache__/
+sim/out/
+sdkconfig.old
+*.ppm
