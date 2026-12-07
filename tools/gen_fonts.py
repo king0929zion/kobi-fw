@@ -11,7 +11,7 @@ for f in glob.glob(SRC+'/*.js')+glob.glob(SRC+'/*.css'):
     for ch in open(f,encoding='utf8').read():
         if ord(ch)>=0x80: proto.add(ch)
 # 固件自己 UI 里出现的字
-for f in glob.glob('/workspace/work/kobi-fw/components/kobi_ui/src/*.c')+glob.glob('/workspace/work/kobi-fw/main/*.c'):
+for f in glob.glob('/workspace/work/kobi-fw/components/kobi_ui/src/*.c')+glob.glob('/workspace/work/kobi-fw/components/kobi_ui/src/*.inc')+glob.glob('/workspace/work/kobi-fw/main/*.c'):
     for ch in open(f,encoding='utf8').read():
         if ord(ch)>=0x80: proto.add(ch)
 gb=set()
@@ -29,11 +29,11 @@ full={c for c in full if ord(c)<0x10000 and not (0xD800<=ord(c)<0xE000)}
 small={c for c in small if ord(c)<0x10000 and not (0xD800<=ord(c)<0xE000)}
 jobs=[
  ('kobi_font_r11','Regular',11,full),('kobi_font_r12','Regular',12,full),('kobi_font_r13','Regular',13,full),
- ('kobi_font_r16','Regular',16,small),('kobi_font_r20','Regular',20,small),('kobi_font_b12','Bold',12,full),('kobi_font_b14','Bold',14,full),('kobi_font_b16','Bold',16,small),('kobi_font_b20','Bold',20,small),
+ ('kobi_font_r16','Regular',16,small),('kobi_font_r20','Regular',20,small),('kobi_font_b12','Bold',12,full),('kobi_font_b14','Bold',14,full),('kobi_font_b16','Bold',16,small),('kobi_font_b20','Bold',20,small),('kobi_font_b10','Bold',10,small),('kobi_font_b11','Bold',11,small),('kobi_font_b13','Bold',13,small),
 ]
 digits='0123456789:°.-+−% '
 calcset='0123456789.+-−×÷=()[]{}√π∠°^²³⁻¹ⁿ/,:;!|eEsincotaglbxyABCDEFMRrSv ±≈≤≥∞_·…%错误'
-big=[('kobi_font_r26','Regular',26,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_r28','Regular',28,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits)]
+big=[('kobi_font_r26','Regular',26,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_r28','Regular',28,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d42','Regular',42,digits),('kobi_font_d24','Regular',24,'0123456789:.-−+/ MBKG'),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits)]
 procs=[]
 ONLY=[x for x in os.environ.get('ONLY','').split(',') if x]
 jobs=[j for j in jobs if not ONLY or j[0] in ONLY]

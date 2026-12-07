@@ -36,6 +36,7 @@ void kui_theme_apply(bool dark);
 /* ---------------- 字体 ---------------- */
 extern const lv_font_t kobi_font_r11, kobi_font_r12, kobi_font_r13, kobi_font_r16, kobi_font_r20;
 extern const lv_font_t kobi_font_b12, kobi_font_b14, kobi_font_b16, kobi_font_b20;
+extern const lv_font_t kobi_font_b10, kobi_font_b11, kobi_font_b13, kobi_font_r26, kobi_font_r28, kobi_font_d42, kobi_font_d24;
 extern const lv_font_t kobi_font_d22, kobi_font_d26, kobi_font_d38, kobi_font_d46, kobi_font_d62, kobi_font_l76;
 #define F_BODY_S  (&kobi_font_r11)
 #define F_BODY_M  (&kobi_font_r12)
@@ -116,6 +117,46 @@ typedef void (*kui_input_cb_t)(const char *text, void *ud);  /* text==NULL 表�
 void kui_keyboard_open(const char *title, const char *init, bool password, kui_input_cb_t cb, void *ud);
 bool kui_keyboard_is_open(void);
 
+/* ---------------- r2 新增 ---------------- */
+typedef struct kui_page_def kui_page_def_t;
+#define KUI_FLAG_MODAL LV_OBJ_FLAG_USER_1      /* 菜单/弹窗/键盘：nav_home 时统一关闭 */
+void kui_keyboard_close(void);                 /* 取消并关闭（不回调） */
+typedef enum { KB_TEXT, KB_PASSWORD, KB_URL, KB_KEY } kb_mode_t;
+void kui_keyboard_open_ex(const char *title, const char *init, kb_mode_t mode, int max, kui_input_cb_t cb, void *ud);
+void kui_noshadow_install(void);
+int  kui_shadow_audit(char *log, size_t cap, int *nobj);
+void kui_overlays_close(void);
+void kui_pop_open(lv_obj_t *panel, lv_obj_t *scrim, int ox, int oy, float s0);
+int32_t kui_spring_value(int kind, int32_t t_ms);   /* kind 0 fast 1 def 2 slow；返回 0..1024 */
+uint16_t kui_spring_dur(int kind);
+int32_t kui_spring_path_def(const lv_anim_t *a);
+int32_t kui_spring_path_fast(const lv_anim_t *a);
+const lv_style_transition_dsc_t *kui_tr_fast(void);
+lv_obj_t *kui_sec(lv_obj_t *parent, const char *t);
+lv_obj_t *kui_list(lv_obj_t *parent);
+void kui_list_done(lv_obj_t *list);
+void kui_list_round(lv_obj_t *parent, int from, int to);
+lv_obj_t *kui_chip(lv_obj_t *parent, const char *txt, bool on, lv_event_cb_t cb, void *ud);
+lv_obj_t *kui_field(lv_obj_t *parent, const char *label, const char *value, bool placeholder, const char *action, lv_event_cb_t cb, void *ud, lv_event_cb_t act_cb);
+void kui_ccol(char c, lv_color_t *bg, lv_color_t *fg);
+lv_obj_t *kui_bcard(lv_obj_t *parent, const char *icon, const char *name, char c, const kui_page_def_t *pg, int x, int y, int w, int h, bool row);
+void kui_bento(lv_obj_t *root, const char *const *icons, const char *const *names, const char *cols_c, const kui_page_def_t *const *pgs, int n, int cols, int rows, bool row, int fixed_h, bool center);
+void kui_tap_point(int *x, int *y);
+lv_obj_t *kui_seg(lv_obj_t *parent, const char *const *labels, const char *const *icons, int n, int sel, int h, void (*cb)(int));
+/* 通用对话框：返回遮罩对象，lv_obj_get_user_data(遮罩) 为自定义内容容器；填好内容后调用 kui_dialog_show 弹出。cb(idx) 点外部为 -1 */
+lv_obj_t *kui_dialog(const char *title, const char *text, const char *const *labels, const btn_style_t *styles, int n, void (*cb)(int, void *), void *ud);
+void kui_dialog_show(lv_obj_t *scrim);
+extern const kui_page_def_t PAGE_MODELS, PAGE_VOICESVC, PAGE_STT, PAGE_TTS;
+/* AI 配置与聊天记录（page_aicfg.c） */
+extern ai_cfg_t g_ai;
+void kui_ai_load(void);
+void kui_ai_save(void);
+bool kui_ai_cfg(hal_ai_cfg_t *out);           /* 默认服务商；未配置返回 false */
+bool kui_label_safe_text(lv_obj_t *label, const char *txt);   /* 字库没有的字显示为 □ */
+extern chatlog_t g_chats;
+void kui_chats_load(void);
+void kui_chats_save(void);
+
 /* ---------------- Kobi 角色 ---------------- */
 typedef struct kobi_s kobi_t;
 kobi_t *kobi_create(lv_obj_t *parent, int size);
@@ -144,12 +185,12 @@ void kobi_tick(kobi_t *k, float dt);
 extern kobi_t *KOBI;   /* 桌面与 AI 共用的实例 */
 
 /* ---------------- 导航 ---------------- */
-typedef struct kui_page_def {
+struct kui_page_def {
     const char *id;
     void (*create)(lv_obj_t *root, void *param);
     void (*destroy)(void);
     bool clear;          /* 透明页（AI 页，露出桌面背景与 Kobi） */
-} kui_page_def_t;
+};
 typedef enum { VIA_SUB, VIA_FADE, VIA_APP, VIA_DESK } nav_via_t;
 void nav_init(lv_obj_t *screen);
 void nav_go(const kui_page_def_t *def, void *param, nav_via_t via);

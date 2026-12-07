@@ -46,16 +46,16 @@ static void srow(lv_obj_t *list, int i)
 {
     const sapp_t *a = &SA[i];
     lv_obj_t *r = kui_obj(list); lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(r, lv_pct(100), 48); lv_obj_set_style_pad_hor(r, 12, 0);
+    lv_obj_set_size(r, lv_pct(100), 54); lv_obj_set_style_pad_hor(r, 12, 0); lv_obj_set_style_radius(r, 16, 0);
     lv_obj_set_style_bg_color(r, T.sc_low, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(r, 10, 0);
-    app_icon(r, a, 34);
+    app_icon(r, a, 40);
     lv_obj_t *c = kui_obj(r); lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_grow(c, 1);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     kui_label(c, a->name, &kobi_font_b12, T.on_surface);
     kui_label(c, a->desc, &kobi_font_r11, T.on_surface_var);
-    lv_obj_t *g = kui_btn(r, NULL, "获取", BTN_PTONAL, get_cb, NULL); lv_obj_set_height(g, 28);
+    lv_obj_t *g = kui_btn(r, NULL, "获取", BTN_PTONAL, get_cb, NULL); lv_obj_set_height(g, 32); lv_obj_set_style_pad_hor(g, 14, 0);
     lv_obj_add_event_cb(r, detail_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 }
 static void store_draw(void)
@@ -64,9 +64,8 @@ static void store_draw(void)
     static const char *C[] = {"全部", "工具", "效率", "学习", "趣味"};
     for (int i = 0; i < 5; i++) {
         bool on = !strcmp(C[i], s_cat);
-        lv_obj_t *b = kui_btn(s_cats, on ? "check" : NULL, C[i], on ? BTN_PTONAL : BTN_OUTLINE, cat_cb, (void *)C[i]);
-        lv_obj_set_height(b, 28); lv_obj_set_style_pad_hor(b, 10, 0); lv_obj_set_style_radius(b, 8, 0);
-        if (!on) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), T.on_surface_var, 0);
+        lv_obj_t *b = kui_chip(s_cats, C[i], on, cat_cb, (void *)C[i]);   /* 原型 .chip：选中项无勾 */
+        if (on) lv_obj_delete(lv_obj_get_child(b, 0));
     }
     lv_obj_clean(s_sl);
     for (int i = 0; i < NSA; i++) if (!strcmp(s_cat, "全部") || !strcmp(s_cat, SA[i].cat)) srow(s_sl, i);
@@ -81,31 +80,56 @@ static void store_create(lv_obj_t *root, void *p)
     lv_obj_t *right; kui_bar(root, "Kobi Store", &right);
     kui_ibtn(right, "search", 20, IB_PLAIN, search_go, NULL);
     kui_ibtn(right, "apps", 20, IB_PLAIN, mine_go, NULL);
-    s_cats = kui_obj(root); lv_obj_set_pos(s_cats, 12, 42); lv_obj_set_size(s_cats, 308, 30);
-    lv_obj_set_flex_flow(s_cats, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(s_cats, 6, 0);
+    s_cats = kui_obj(root); lv_obj_set_pos(s_cats, 12, 40); lv_obj_set_size(s_cats, 308, 34);
+    lv_obj_set_flex_flow(s_cats, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(s_cats, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(s_cats, 6, 0);
     s_sl = kui_scroll_body(root, 76); lv_obj_set_style_pad_hor(s_sl, 0, 0); lv_obj_set_style_pad_row(s_sl, 0, 0);
     store_draw();
 }
 static void store_destroy(void) { s_cats = s_sl = NULL; }
 const kui_page_def_t PAGE_STORE = {"store", store_create, store_destroy, false};
 
+/* 截图示意卡（原型 shot()：128×96，同色系块面） */
+static void shot_card(lv_obj_t *p, const sapp_t *a, int i)
+{
+    lv_color_t bg, fg; ccol(a->c, &bg, &fg);
+    lv_color_t ac = a->c == 'n' ? T.outline : a->c == 'p' ? T.primary : a->c == 's' ? T.secondary : a->c == 't' ? T.tertiary : a->c == 'a' ? T.apricot : T.rose;
+    lv_obj_t *c = kui_obj(p); lv_obj_set_size(c, 128, 96); lv_obj_set_style_radius(c, 14, 0);
+    lv_obj_set_style_bg_color(c, bg, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+#define RR(x, y, w, h, r, col, o) do { lv_obj_t *q = kui_obj(c); lv_obj_set_pos(q, x, y); lv_obj_set_size(q, w, h); lv_obj_set_style_radius(q, r, 0); lv_obj_set_style_bg_color(q, col, 0); lv_obj_set_style_bg_opa(q, o, 0); } while (0)
+    RR(10, 10, 50 + i * 14, 8, 4, ac, 140);
+    RR(10, 26, 108, 30 - i * 4, 8, T.sc_lowest, 217);
+    for (int j = 0; j < 3; j++) RR(10 + j * 37, 64 - i * 4, 31, 22 + i * 4, 7, ac, (lv_opa_t)((.18f + j * .12f) * 255));
+    RR(95 - i * 20, 9, 10, 10, 5, ac, 204);
+#undef RR
+}
 static void sd_create(lv_obj_t *root, void *p)
 {
     const sapp_t *a = &SA[(int)(intptr_t)p % NSA];
     kui_bar(root, "", NULL);
-    lv_obj_t *b = kui_scroll_body(root, 40); lv_obj_set_style_pad_hor(b, 14, 0); lv_obj_set_style_pad_row(b, 8, 0);
+    lv_obj_t *b = kui_scroll_body(root, 40); lv_obj_set_style_pad_hor(b, 14, 0); lv_obj_set_style_pad_row(b, 0, 0); lv_obj_set_style_pad_bottom(b, 14, 0);
     lv_obj_t *h = kui_obj(b); lv_obj_set_size(h, lv_pct(100), 54);
     lv_obj_t *ic = app_icon(h, a, 54); lv_obj_set_pos(ic, 0, 0);
-    lv_obj_t *n = kui_label(h, a->name, F_TITLE_L, T.on_surface); lv_obj_set_pos(n, 66, 8);
+    lv_obj_t *n = kui_label(h, a->name, &kobi_font_r16, T.on_surface); lv_obj_set_pos(n, 66, 7);
     char t[80]; snprintf(t, sizeof t, "%s · %s", a->dev, a->cat);
-    lv_obj_t *d = kui_label(h, t, F_BODY_S, T.on_surface_var); lv_obj_set_pos(d, 66, 30);
-    lv_obj_t *g = kui_btn(b, "download", "获取（需商店服务器）", BTN_FILLED, get_cb, NULL); lv_obj_set_width(g, lv_pct(100));
-    lv_obj_add_state(g, LV_STATE_DISABLED);
-    snprintf(t, sizeof t, "%s。", a->desc); kui_label(b, t, F_BODY_M, T.on_surface);
-    kui_row(b, NULL, "版本", a->ver, false, NULL, NULL);
-    kui_row(b, NULL, "大小", a->size, false, NULL, NULL);
-    kui_row(b, NULL, "权限", a->perm, false, NULL, NULL);
-    lv_obj_t *nt = kui_label(b, "占位：固件不包含应用下载与安装运行时", &kobi_font_r11, T.on_surface_var); lv_obj_set_style_text_opa(nt, 178, 0);
+    lv_obj_t *d = kui_label(h, t, F_BODY_S, T.on_surface_var); lv_obj_set_pos(d, 66, 29);
+    /* 获取：没有商店服务器，点按说明原因（见 NOTES「无法实现」） */
+    lv_obj_t *g = kui_btn(b, "download", "获取", BTN_FILLED, get_cb, NULL); lv_obj_set_width(g, lv_pct(100));
+    lv_obj_set_style_margin_top(g, 8, 0); lv_obj_set_style_margin_bottom(g, 10, 0);
+    lv_obj_t *hs = kui_obj(b); lv_obj_set_size(hs, lv_pct(100), 96);
+    lv_obj_add_flag(hs, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(hs, LV_DIR_HOR); lv_obj_set_scrollbar_mode(hs, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_flex_flow(hs, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(hs, 8, 0);
+    for (int i = 0; i < 3; i++) shot_card(hs, a, i);
+    snprintf(t, sizeof t, "%s。", a->desc);
+    lv_obj_t *ds = kui_label(b, t, F_BODY_M, T.on_surface); lv_obj_set_style_margin_top(ds, 10, 0); lv_obj_set_style_margin_bottom(ds, 8, 0);
+    lv_obj_t *l = kui_list(b);
+    const char *K[] = {"版本", "大小", "权限"}, *V[] = {a->ver, a->size, a->perm};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *r = kui_row(l, NULL, K[i], NULL, false, NULL, NULL); lv_obj_set_height(r, 34);
+        lv_obj_set_style_text_font(lv_obj_get_child(r, 0), F_BODY_S, 0); lv_obj_set_style_text_color(lv_obj_get_child(r, 0), T.on_surface_var, 0);
+        kui_label(r, V[i], &kobi_font_b11, T.on_surface);
+    }
+    kui_list_done(l);
+    lv_obj_t *nt = kui_label(b, "固件不含应用下载与安装运行时（需商店服务器）", &kobi_font_r11, T.on_surface_var); lv_obj_set_style_text_opa(nt, 178, 0); lv_obj_set_style_margin_top(nt, 6, 0);
 }
 const kui_page_def_t PAGE_STORE_DETAIL = {"storeDetail", sd_create, NULL, false};
 
@@ -240,7 +264,13 @@ const kui_page_def_t PAGE_NOTIF = {"notif", notif_create, notif_destroy, false};
 
 /* ======================= 对话记忆 ======================= */
 static void bento2(lv_obj_t *root, const char *i1, const char *n1, char c1, const kui_page_def_t *p1, const char *i2, const char *n2, char c2, const kui_page_def_t *p2);
-static void memory_create(lv_obj_t *root, void *p) { (void)p; kui_bar(root, "对话记忆", NULL); bento2(root, "chat", "聊天记录", 'p', &PAGE_CHATS, "bulb", "长期记忆", 'a', &PAGE_LTM); }
+static void memory_create(lv_obj_t *root, void *p)
+{
+    (void)p; kui_bar(root, "对话记忆", NULL);
+    static const char *const I[] = {"chat", "bulb"}, *const N[] = {"聊天记录", "长期记忆"};
+    const kui_page_def_t *const P[] = {&PAGE_CHATS, &PAGE_LTM};
+    kui_bento(root, I, N, "pa", P, 2, 2, 1, false, 96, true);
+}
 const kui_page_def_t PAGE_MEMORY = {"memory", memory_create, NULL, false};
 static void b2_click(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
 static void b2card(lv_obj_t *g, const char *icon, const char *name, char c, const kui_page_def_t *pg)
@@ -259,33 +289,6 @@ static void bento2(lv_obj_t *root, const char *i1, const char *n1, char c1, cons
     lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(g, 8, 0);
     b2card(g, i1, n1, c1, p1); b2card(g, i2, n2, c2, p2);
 }
-
-/* 聊天记录：当前会话（AI 页的内存记录） */
-int ai_msg_count(void);
-const char *ai_msg_text(int i, bool *ai);
-void ai_clear(void);
-static lv_obj_t *s_cl;
-static void chats_draw(void)
-{
-    lv_obj_clean(s_cl);
-    int n = ai_msg_count();
-    if (!n) { lv_obj_t *e = kui_obj(s_cl); lv_obj_set_size(e, lv_pct(100), 140); lv_obj_t *i = kui_icon(e, "chat", 24, T.on_surface_var); lv_obj_center(i); lv_obj_set_style_image_opa(i, 140, 0); return; }
-    for (int i = 0; i < n; i++) {
-        bool ai; const char *t = ai_msg_text(i, &ai);
-        lv_obj_t *r = kui_row(s_cl, ai ? "kobi" : "chat", t, NULL, false, NULL, NULL);
-        lv_obj_set_style_radius(r, 12, 0);
-    }
-}
-static void del_yes(bool y, void *ud) { (void)ud; if (y) { ai_clear(); chats_draw(); } }
-static void chats_del(lv_event_t *e) { (void)e; kui_confirm("清空聊天记录？", "当前会话的所有消息将被删除。", "清空", true, del_yes, NULL); }
-static void chats_create(lv_obj_t *root, void *p)
-{
-    (void)p; lv_obj_t *right; kui_bar(root, "聊天记录", &right);
-    kui_ibtn(right, "del", 20, IB_PLAIN, chats_del, NULL);
-    s_cl = kui_scroll_body(root, 40); chats_draw();
-}
-static void chats_destroy(void) { s_cl = NULL; }
-const kui_page_def_t PAGE_CHATS = {"chats", chats_create, chats_destroy, false};
 
 /* 长期记忆：从提问中按规则提取（与原型 LTM.extract 相同的三条规则），总开关关闭时不删除已有记忆 */
 static char LT[20][64]; static int NLT; static bool s_lt_loaded;
@@ -318,6 +321,7 @@ static void take(const char *s, const char *stop, char *o, size_t cap, int maxch
     }
     o[n] = 0;
 }
+int ltm_list(const char **out, int max) { lt_load(); int n = 0; for (int i = 0; i < NLT && n < max; i++) out[n++] = LT[i]; return n; }
 void ltm_extract(const char *q)
 {
     if (!g_set.ltm_on || !q) return;
@@ -352,16 +356,3 @@ static void ltm_create(lv_obj_t *root, void *p) { (void)p; lt_load(); kui_bar(ro
 static void ltm_destroy(void) { s_ll = NULL; }
 const kui_page_def_t PAGE_LTM = {"ltm", ltm_create, ltm_destroy, false};
 
-/* 默认模型：当前固件单一 OpenAI 兼容配置 */
-static void defmodel_create(lv_obj_t *root, void *p)
-{
-    (void)p;
-    kui_bar(root, "默认模型", NULL);
-    lv_obj_t *b = kui_scroll_body(root, 40);
-    bool ok = kobi_settings_ai_ready(&g_set);
-    lv_obj_t *r = kui_row(b, "sel", ok ? g_set.ai_model : "未配置", ok ? g_set.ai_base : "请先在「模型与 API」中填写", false, NULL, NULL);
-    lv_obj_set_style_radius(r, 16, 0);
-    lv_obj_t *n = kui_label(b, "固件当前支持一份 OpenAI 兼容配置；多服务商切换将在后续版本提供。未配置时 AI 页会标注「未配置」，不会生成模拟回复。", &kobi_font_r11, T.on_surface_var);
-    lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_all(n, 8, 0);
-}
-const kui_page_def_t PAGE_DEFMODEL = {"defmodel", defmodel_create, NULL, false};

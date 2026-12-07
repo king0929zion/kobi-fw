@@ -24,8 +24,6 @@ lv_obj_t *kui_fab(lv_obj_t *page, const char *icon, lv_event_cb_t cb, void *ud)
     lv_obj_set_style_radius(f, 16, 0);
     lv_obj_set_style_radius(f, 24, LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(f, T.primary_c, 0); lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_width(f, 8, 0); lv_obj_set_style_shadow_ofs_y(f, 3, 0);
-    lv_obj_set_style_shadow_color(f, lv_color_hex(0x28145A), 0); lv_obj_set_style_shadow_opa(f, 46, 0);
     lv_obj_t *i = kui_icon(f, icon, 24, T.on_primary_c); lv_obj_center(i);
     lv_obj_add_event_cb(f, cb, LV_EVENT_CLICKED, ud);
     return f;

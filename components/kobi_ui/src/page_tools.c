@@ -121,6 +121,7 @@ static void svc_init(void)
 
 /* ================= 计时器页 ================= */
 static ring_t *s_ring;
+static lv_obj_t *s_ts_ic;
 static lv_obj_t *s_tt, *s_ts, *s_main, *s_main_ic, *s_main_l, *s_reset, *s_left;
 static lv_timer_t *s_draw;
 static int s_last_state = -1;
@@ -131,7 +132,7 @@ static void timer_draw(lv_timer_t *t)
     int L = timer_left_ms();
     fmt_dur(b, sizeof b, (L + 999) / 1000);
     lv_label_set_text(s_tt, b);
-    lv_obj_set_style_text_font(s_tt, strlen(b) > 5 ? &kobi_font_d26 : &kobi_font_d38, 0);
+    lv_obj_set_style_text_font(s_tt, strlen(b) > 5 ? &kobi_font_d26 : &kobi_font_d42, 0);
     ring_set(s_ring, TS.st == T_IDLE ? 1 : (float)L / (TS.dur * 1000), TS.st == T_RUN);
     if (TS.st == T_RUN) {
         struct tm tm; hal_time_now(&tm);
@@ -139,6 +140,7 @@ static void timer_draw(lv_timer_t *t)
         snprintf(b, sizeof b, "%02d:%02d", mm / 60 % 24, mm % 60);
     }
     lv_label_set_text(s_ts, TS.st == T_RUN ? b : TS.st == T_PAUSE ? "已暂停" : "设置");
+    if (s_ts_ic) { kui_icon_set(s_ts_ic, TS.st == T_RUN ? "bell" : "edit", 11); if (TS.st == T_PAUSE) lv_obj_add_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN); lv_obj_align_to(s_ts_ic, s_ts, LV_ALIGN_OUT_LEFT_MID, -3, 0); }
     if ((int)TS.st != s_last_state) {
         s_last_state = TS.st;
         bool run = TS.st == T_RUN;
@@ -193,24 +195,26 @@ static void tmr_create(lv_obj_t *root, void *p)
     svc_init();
     kui_bar(root, "计时器", NULL);
     s_left = kui_obj(root);
-    lv_obj_set_pos(s_left, 14, 50); lv_obj_set_size(s_left, 156, 156);
+    lv_obj_set_pos(s_left, 14, 46); lv_obj_set_size(s_left, 156, 156);
     s_ring = ring_create(s_left, 156, 6, T.primary, 1.6f, 16);
     lv_obj_t *tb = kui_obj(s_left);
     lv_obj_add_flag(tb, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(tb, 120, 80); lv_obj_center(tb);
     lv_obj_add_event_cb(tb, timer_set_cb, LV_EVENT_CLICKED, NULL);
-    s_tt = kui_label(tb, "", &kobi_font_d38, T.on_surface); lv_obj_align(s_tt, LV_ALIGN_CENTER, 0, -6);
-    s_ts = kui_label(tb, "", &kobi_font_r11, T.on_surface_var); lv_obj_align(s_ts, LV_ALIGN_CENTER, 0, 24);
+    s_tt = kui_label(tb, "", &kobi_font_d42, T.on_surface); lv_obj_align(s_tt, LV_ALIGN_CENTER, 0, -8);
+    s_ts = kui_label(tb, "", &kobi_font_b10, T.on_surface_var); lv_obj_align(s_ts, LV_ALIGN_CENTER, 4, 22);
+    s_ts_ic = kui_icon(tb, "edit", 11, T.on_surface_var); lv_obj_align_to(s_ts_ic, s_ts, LV_ALIGN_OUT_LEFT_MID, -3, 0);
     lv_obj_t *rc = kui_obj(root);
-    lv_obj_set_pos(rc, 186, 62); lv_obj_set_size(rc, 118, 130);
+    lv_obj_set_pos(rc, 186, 77); lv_obj_set_size(rc, 118, 130);
     lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(rc, 10, 0);
     s_main = xbtn(rc, "play", "开始", 118, 72, true, timer_main, &s_main_ic, &s_main_l);
+    lv_obj_set_flex_flow(s_main, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(s_main, 1, 0); lv_obj_set_style_text_font(s_main_l, &kobi_font_b12, 0);
     s_reset = xbtn(rc, "restart", "重置", 118, 40, false, timer_reset, NULL, NULL);
     s_last_state = -1;
     timer_draw(NULL);
     s_draw = lv_timer_create(timer_draw, 200, NULL);
 }
-static void timer_destroy(void) { lv_timer_delete(s_draw); ring_free(s_ring); s_ring = NULL; }
+static void timer_destroy(void) { lv_timer_delete(s_draw); ring_free(s_ring); s_ring = NULL; s_ts_ic = NULL; }
 const kui_page_def_t PAGE_TIMER = {"timer", tmr_create, timer_destroy, false};
 
 /* ================= 时长设置：三个滚轮共用一条横贯的选中带 ================= */

@@ -1,5 +1,6 @@
 /* 设置（原型 pages-settings.js）：Bento 主页 + 个性化 / AI 服务 / 网络 / 显示与声音 / 存储 / 关于 / 系统更新 */
 #include "kui.h"
+#include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -61,14 +62,10 @@ static void main_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "设置", NULL);
-    lv_obj_t *g = bento(root);
-    int h = (240 - 46 - 12 - 16) / 3;
-    BC(g, "kobi", "个性化", 'p', &PAGE_PERSONAL, 144, h);
-    BC(g, "sparkle", "AI 服务", 's', &PAGE_AISVC, 144, h);
-    BC(g, "globe", "网络与连接", 't', &PAGE_NETWORK, 144, h);
-    BC(g, "display", "显示与声音", 'a', &PAGE_DISPLAY, 144, h);
-    BC(g, "storage", "存储空间", 'r', &PAGE_STORAGE, 144, h);
-    BC(g, "info", "关于设备", 'n', &PAGE_ABOUT, 144, h);
+    static const char *const I[] = {"kobi", "sparkle", "globe", "display", "storage", "info"};
+    static const char *const N[] = {"个性化", "AI 服务", "网络与连接", "显示与声音", "存储空间", "关于设备"};
+    const kui_page_def_t *const P[] = {&PAGE_PERSONAL, &PAGE_AISVC, &PAGE_NETWORK, &PAGE_DISPLAY, &PAGE_STORAGE, &PAGE_ABOUT};
+    kui_bento(root, I, N, "pstarn", P, 6, 2, 3, true, 0, false);
 }
 const kui_page_def_t PAGE_SETTINGS = {"settings", main_create, NULL, false};
 
@@ -78,12 +75,9 @@ static void personal_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "个性化", NULL);
-    lv_obj_t *g = bento(root);
-    int h = (240 - 46 - 12 - 8) / 2;
-    BC(g, "kobi", "角色外观", 'p', &PAGE_APPEARANCE, 144, h);
-    BC(g, "badge", "角色名称", 's', &PAGE_KNAME, 144, h);
-    BC(g, "mood", "性格与语言", 't', &PAGE_PERSONA, 144, h);
-    BC(g, "wave", "语音音色", 'a', &PAGE_VOICE, 144, h);
+    static const char *const I[] = {"kobi", "badge", "mood", "wave"}, *const N[] = {"角色外观", "角色名称", "性格与语言", "语音音色"};
+    const kui_page_def_t *const P[] = {&PAGE_APPEARANCE, &PAGE_KNAME, &PAGE_PERSONA, &PAGE_VOICE};
+    kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
 }
 const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
 
@@ -211,26 +205,47 @@ static void sec_label(lv_obj_t *parent, const char *t)
 }
 static const char *const PERS[] = {"温柔", "活泼", "平静", "调皮"};
 static const char *const LANGS[] = {"简体中文", "English", "自动"};
-static void pers_cb(int i) { g_set.personality = i; kui_settings_save(); }
-static void lang_cb(int i) { (void)i; }
+static lv_obj_t *s_pg;
+static void pers_draw(void);
+static void pers_click(lv_event_t *e) { g_set.personality = (int)(intptr_t)lv_event_get_user_data(e); kui_settings_save(); pers_draw(); }
+static void pers_draw(void)
+{
+    /* 原型：两列网格，高 40；选中 = 主色 + ✓ + 圆角 14，未选中 = sc-high + 圆角 20 */
+    lv_obj_clean(s_pg);
+    for (int i = 0; i < 4; i++) {
+        bool on = g_set.personality == i;
+        lv_obj_t *b = kui_obj(s_pg);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(b, 145, 40);
+        lv_obj_set_style_radius(b, on ? 14 : 20, 0); lv_obj_set_style_radius(b, 9, LV_STATE_PRESSED);
+        lv_color_t bg = on ? T.primary : T.sc_high, fg = on ? T.on_primary : T.on_surface;
+        lv_obj_set_style_bg_color(b, bg, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, lv_color_mix(fg, bg, 31), LV_STATE_PRESSED);
+        lv_obj_set_style_transition(b, kui_tr_fast(), 0); lv_obj_set_style_transition(b, kui_tr_fast(), LV_STATE_PRESSED);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(b, 6, 0);
+        if (on) kui_icon(b, "check", 16, fg);
+        kui_label(b, PERS[i], &kobi_font_b13, fg);
+        lv_obj_add_event_cb(b, pers_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}
+static void lang_cb(int i) { g_set.lang = i; kui_settings_save(); }   /* AI 回复语言（进入系统提示） */
 static void persona_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "性格与语言", NULL);
     lv_obj_t *b = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_row(b, 6, 0);
-    sec_label(b, "性格");
-    lv_obj_t *box = kui_obj(b); lv_obj_set_size(box, lv_pct(100), 74);
-    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(box, 6, 0); lv_obj_set_style_pad_column(box, 6, 0);
-    static const char *const P2a[] = {"温柔", "活泼"}, *const P2b[] = {"平静", "调皮"};
-    (void)P2a; (void)P2b;
-    s_g1 = mk_group(box, PERS, 4, g_set.personality, pers_cb);
-    sec_label(b, "语言");
-    s_g2 = mk_group(b, LANGS, 3, 0, lang_cb);
-    lv_obj_t *n = kui_label(b, "界面语言目前仅提供简体中文；AI 回复语言跟随对话。", &kobi_font_r11, T.on_surface_var);
-    lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_left(n, 10, 0);
+    lv_obj_set_style_pad_hor(b, 0, 0); lv_obj_set_style_pad_row(b, 0, 0);
+    lv_obj_t *s1 = kui_sec(b, "性格"); lv_obj_set_style_pad_left(s1, 20, 0);
+    s_pg = kui_obj(b); lv_obj_set_size(s_pg, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(s_pg, 12, 0);
+    lv_obj_set_flex_flow(s_pg, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(s_pg, 6, 0); lv_obj_set_style_pad_column(s_pg, 6, 0);
+    pers_draw();
+    lv_obj_t *s2 = kui_sec(b, "语言"); lv_obj_set_style_pad_left(s2, 20, 0); lv_obj_set_style_margin_top(s2, 6, 0);
+    lv_obj_t *w = kui_obj(b); lv_obj_set_size(w, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_pad_hor(w, 12, 0);
+    kui_seg(w, LANGS, NULL, 3, g_set.lang, 40, lang_cb);
 }
-static void persona_destroy(void) { lv_free(s_g1); lv_free(s_g2); s_g1 = s_g2 = NULL; }
+static void persona_destroy(void) { s_pg = NULL; }
 const kui_page_def_t PAGE_PERSONA = {"persona", persona_create, persona_destroy, false};
 
 /* 语音音色：映射到 OpenAI TTS voice */
@@ -248,10 +263,10 @@ static void voice_done(bool ok, const char *m, void *ud) { (void)ud; if (!ok) ku
 static void voice_try(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!kobi_settings_ai_ready(&g_set)) { kui_toast("请先在 AI 服务里配置 API"); return; }
-    hal_ai_cfg_t c; snprintf(c.base, sizeof c.base, "%s", g_set.ai_base); snprintf(c.key, sizeof c.key, "%s", g_set.ai_key);
-    snprintf(c.model, sizeof c.model, "%s", g_set.tts_model);
-    hal_tts_async(&c, VOICE_IDS[i], "你好呀，我是你的桌宠。", voice_done, NULL);
+    hal_ai_cfg_t c; kui_ai_load();
+    if (!ai_voice_resolve(&g_ai, &g_ai.tts, c.base, sizeof c.base, c.key, sizeof c.key, c.model, sizeof c.model)) { kui_toast("请先在 AI 服务里配置 TTS"); return; }
+    char nm[48]; snprintf(nm, sizeof nm, "你好，我是%s。", g_set.kobi_name);
+    hal_tts_async(&c, VOICE_IDS[i], nm, voice_done, NULL);
 }
 static void voice_draw(void)
 {
@@ -266,90 +281,14 @@ static void voice_create(lv_obj_t *root, void *p) { (void)p; kui_bar(root, "语�
 static void voice_destroy(void) { s_vlist = NULL; }
 const kui_page_def_t PAGE_VOICE = {"voice", voice_create, voice_destroy, false};
 
-/* ---------- AI 服务：模型与 API ---------- */
-static void go_page_cb(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
-static lv_obj_t *s_ai_list;
-static void ai_draw(void);
-static char *s_edit_target; static size_t s_edit_cap;
-static void ai_field_done(const char *t, void *ud)
-{
-    (void)ud;
-    if (!t) return;
-    snprintf(s_edit_target, s_edit_cap, "%s", t);
-    kobi_settings_sanitize(&g_set);
-    kui_settings_save();
-    if (s_ai_list) ai_draw();
-}
-static void ai_field(lv_event_t *e)
-{
-    int k = (int)(intptr_t)lv_event_get_user_data(e);
-    const char *title = "";
-    switch (k) {
-    case 0: s_edit_target = g_set.ai_base; s_edit_cap = sizeof g_set.ai_base; title = "Base URL"; break;
-    case 1: s_edit_target = g_set.ai_key; s_edit_cap = sizeof g_set.ai_key; title = "API Key"; break;
-    case 2: s_edit_target = g_set.ai_model; s_edit_cap = sizeof g_set.ai_model; title = "对话模型"; break;
-    case 3: s_edit_target = g_set.stt_model; s_edit_cap = sizeof g_set.stt_model; title = "STT 模型"; break;
-    case 4: s_edit_target = g_set.tts_model; s_edit_cap = sizeof g_set.tts_model; title = "TTS 模型"; break;
-    default: s_edit_target = g_set.tts_voice; s_edit_cap = sizeof g_set.tts_voice; title = "TTS 音色"; break;
-    }
-    kui_keyboard_open(title, k == 1 ? "" : s_edit_target, k == 1, ai_field_done, NULL);
-}
-static void test_got(const char *delta, bool done, const char *err, void *ud)
-{
-    (void)ud; (void)delta;
-    if (done) kui_toast(err ? err : "连接成功");
-}
-static void ai_test(lv_event_t *e)
-{
-    (void)e;
-    if (!kobi_settings_ai_ready(&g_set)) { kui_toast("请先填写 Base URL、Key 和模型"); return; }
-    hal_ai_cfg_t c; snprintf(c.base, sizeof c.base, "%s", g_set.ai_base); snprintf(c.key, sizeof c.key, "%s", g_set.ai_key);
-    snprintf(c.model, sizeof c.model, "%s", g_set.ai_model);
-    const char *t[] = {"只回复：好"}; int r[] = {0};
-    char *m = ai_build_messages(g_set.kobi_name, t, r, 1);
-    hal_ai_chat_async(&c, m, test_got, NULL);
-    free(m);
-    kui_toast("正在测试连接…");
-}
-static void ai_draw(void)
-{
-    lv_obj_clean(s_ai_list);
-    char mk[48]; kobi_mask_key(g_set.ai_key, mk, sizeof mk);
-    lv_obj_t *st = kui_label(s_ai_list, kobi_settings_ai_ready(&g_set) ? "OpenAI 兼容接口 · 已配置" : "OpenAI 兼容接口 · 未配置", &kobi_font_b12, kobi_settings_ai_ready(&g_set) ? T.primary : T.error);
-    lv_obj_set_style_pad_left(st, 10, 0);
-    kui_row(s_ai_list, "globe", "Base URL", g_set.ai_base, true, ai_field, (void *)0);
-    kui_row(s_ai_list, "key", "API Key", mk, true, ai_field, (void *)1);
-    kui_row(s_ai_list, "cube", "对话模型", g_set.ai_model, true, ai_field, (void *)2);
-    sec_label(s_ai_list, "语音服务");
-    kui_row(s_ai_list, "mic", "STT 模型", g_set.stt_model, true, ai_field, (void *)3);
-    kui_row(s_ai_list, "speaker", "TTS 模型", g_set.tts_model, true, ai_field, (void *)4);
-    kui_row(s_ai_list, "wave", "TTS 音色", g_set.tts_voice, true, ai_field, (void *)5);
-    sec_label(s_ai_list, "更多");
-    kui_row(s_ai_list, "cube", "默认模型", g_set.ai_model, true, go_page_cb, (void *)&PAGE_DEFMODEL);
-    kui_row(s_ai_list, "bulb", "对话记忆", NULL, true, go_page_cb, (void *)&PAGE_MEMORY);
-    lv_obj_t *row = kui_obj(s_ai_list); lv_obj_set_size(row, lv_pct(100), 44);
-    lv_obj_t *tb = kui_btn(row, "api", "测试连接", BTN_PTONAL, ai_test, NULL);
-    lv_obj_align(tb, LV_ALIGN_LEFT_MID, 0, 0);
-}
-static void aisvc_create(lv_obj_t *root, void *p)
-{
-    (void)p;
-    kui_bar(root, "AI 服务", NULL);
-    s_ai_list = kui_scroll_body(root, 40);
-    ai_draw();
-}
-static void aisvc_destroy(void) { s_ai_list = NULL; }
-const kui_page_def_t PAGE_AISVC = {"aisvc", aisvc_create, aisvc_destroy, false};
-
 /* ---------- 网络与连接 ---------- */
 static void network_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "网络与连接", NULL);
-    lv_obj_t *g = bento(root);
-    lv_obj_set_style_pad_top(g, 40, 0);
-    BC(g, "wifi", "Wi-Fi", 't', &PAGE_WIFI, 144, 86);
-    BC(g, "bt", "蓝牙", 's', &PAGE_BT, 144, 86);
+    static const char *const I[] = {"wifi", "bt"}, *const N[] = {"Wi-Fi", "蓝牙"};
+    const kui_page_def_t *const P[] = {&PAGE_WIFI, &PAGE_BT};
+    kui_bento(root, I, N, "ts", P, 2, 2, 1, false, 96, true);
 }
 const kui_page_def_t PAGE_NETWORK = {"network", network_create, NULL, false};
 
@@ -432,9 +371,48 @@ static void wifi_create(lv_obj_t *root, void *p)
 static void wifi_destroy(void) { s_wl = NULL; }
 const kui_page_def_t PAGE_WIFI = {"wifi", wifi_create, wifi_destroy, false};
 
-/* 蓝牙：真实 BLE 扫描列表 */
-static lv_obj_t *s_bl; static hal_ble_dev_t s_devs[24]; static int s_ndev; static bool s_bscan;
+/* 蓝牙（原型：开关 / 已配对（可取消配对）/ 可用设备（点按配对，显示配对码）/ 刷新）。
+ * 真机：NimBLE 扫描 + 配对绑定（数字比较时显示配对码）；ESP32-C5 只有 BLE，没有经典蓝牙音频。已配对列表存 /data/bt_paired.json。 */
+typedef struct { char name[32]; char addr[18]; uint8_t type; } btp_t;
+static btp_t s_paired[8]; static int s_npaired = -1;
+static lv_obj_t *s_bl; static hal_ble_dev_t s_devs[24]; static int s_ndev; static bool s_bscan; static char s_pairing[18];
 static void bt_draw(void);
+static void paired_load(void)
+{
+    if (s_npaired >= 0) return;
+    s_npaired = 0;
+    char p[96]; snprintf(p, sizeof p, "%s/bt_paired.json", hal_data_dir());
+    FILE *f = fopen(p, "rb"); if (!f) return;
+    char buf[2048]; size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
+    cJSON *a = cJSON_Parse(buf), *o;
+    cJSON_ArrayForEach(o, a) {
+        if (s_npaired >= 8) break;
+        cJSON *nm = cJSON_GetObjectItem(o, "n"), *ad = cJSON_GetObjectItem(o, "a"), *ty = cJSON_GetObjectItem(o, "t");
+        if (!cJSON_IsString(ad)) continue;
+        btp_t *b = &s_paired[s_npaired++];
+        snprintf(b->name, sizeof b->name, "%s", cJSON_IsString(nm) ? nm->valuestring : "");
+        snprintf(b->addr, sizeof b->addr, "%s", ad->valuestring); b->type = cJSON_IsNumber(ty) ? (uint8_t)ty->valueint : 0;
+    }
+    cJSON_Delete(a);
+}
+static void paired_save(void)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < s_npaired; i++) { cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "n", s_paired[i].name); cJSON_AddStringToObject(o, "a", s_paired[i].addr); cJSON_AddNumberToObject(o, "t", s_paired[i].type); cJSON_AddItemToArray(a, o); }
+    char *t = cJSON_PrintUnformatted(a); cJSON_Delete(a);
+    char p[96]; snprintf(p, sizeof p, "%s/bt_paired.json", hal_data_dir());
+    FILE *f = fopen(p, "wb"); if (f) { fputs(t, f); fclose(f); }
+    free(t);
+}
+static bool is_paired(const char *addr) { for (int i = 0; i < s_npaired; i++) if (!strcmp(s_paired[i].addr, addr)) return true; return false; }
+static const char *dev_icon(const char *n)
+{
+    if (strstr(n, "Buds") || strstr(n, "耳机") || strstr(n, "Head")) return "head";
+    if (strstr(n, "音箱") || strstr(n, "Speaker")) return "speaker";
+    if (strstr(n, "Band") || strstr(n, "Watch") || strstr(n, "手环") || strstr(n, "表")) return "watch";
+    if (strstr(n, "手机") || strstr(n, "Phone") || strstr(n, "iPhone")) return "phone";
+    return "bt";
+}
 static void ble_got(const hal_ble_dev_t *d, int n, bool done, void *ud)
 {
     (void)ud;
@@ -442,38 +420,116 @@ static void ble_got(const hal_ble_dev_t *d, int n, bool done, void *ud)
     s_bscan = !done;
     if (s_bl) bt_draw();
 }
+static void bt_start_scan(void) { if (!g_set.bt_on) return; s_bscan = true; s_ndev = 0; hal_ble_scan_async(6, ble_got, NULL); }
 static void bt_sw(lv_event_t *e)
 {
     g_set.bt_on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     hal_ble_enable(g_set.bt_on); kui_settings_save();
-    if (g_set.bt_on) { s_bscan = true; hal_ble_scan_async(6, ble_got, NULL); }
+    if (g_set.bt_on) bt_start_scan();
     bt_draw();
 }
-static void bt_scan(lv_event_t *e) { (void)e; if (!g_set.bt_on) return; s_bscan = true; hal_ble_scan_async(6, ble_got, NULL); bt_draw(); }
-static void bt_dev(lv_event_t *e) { (void)e; kui_toast("BLE 配对将在后续版本支持"); }
+static void bt_scan(lv_event_t *e) { (void)e; bt_start_scan(); bt_draw(); }
+static hal_ble_dev_t s_pd;
+static void pair_done(bool ok, const char *msg, void *ud)
+{
+    (void)ud;
+    s_pairing[0] = 0;
+    if (ok && !is_paired(s_pd.addr) && s_npaired < 8) {
+        btp_t *b = &s_paired[s_npaired++];
+        snprintf(b->name, sizeof b->name, "%s", s_pd.name[0] ? s_pd.name : s_pd.addr); snprintf(b->addr, sizeof b->addr, "%s", s_pd.addr); b->type = s_pd.addr_type;
+        paired_save();
+    } else if (!ok) kui_toast(msg && *msg ? msg : "配对失败");
+    if (s_bl) bt_draw();
+}
+static void pk_choice(int i, void *ud) { (void)ud; hal_ble_passkey_reply(i == 1); }
+static void pk_show(uint32_t code, void *ud)
+{
+    (void)ud;
+    char t[48], c[24]; snprintf(t, sizeof t, "与「%s」配对？", s_pd.name[0] ? s_pd.name : s_pd.addr); snprintf(c, sizeof c, "配对码 %06u", (unsigned)code);
+    static const char *const L[] = {"取消", "配对"}; static const btn_style_t S[] = {BTN_TEXT, BTN_PTONAL};
+    kui_dialog_show(kui_dialog(t, c, L, S, 2, pk_choice, NULL));
+}
+static void pair_go(int i, void *ud)
+{
+    (void)ud;
+    if (i != 1) return;
+    snprintf(s_pairing, sizeof s_pairing, "%s", s_pd.addr);
+    bt_draw();
+    hal_ble_pair_async(s_pd.addr, s_pd.addr_type, pk_show, pair_done, NULL);
+}
+static void bt_dev(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= s_ndev || s_pairing[0]) return;
+    s_pd = s_devs[i];
+    char t[48]; snprintf(t, sizeof t, "与「%s」配对？", s_pd.name[0] ? s_pd.name : s_pd.addr);
+    static const char *const L[] = {"取消", "配对"}; static const btn_style_t S[] = {BTN_TEXT, BTN_PTONAL};
+    kui_dialog_show(kui_dialog(t, "如对方显示配对码，请确认两边一致。", L, S, 2, pair_go, NULL));
+}
+static int s_unp;
+static void unpair_yes(bool y, void *ud)
+{
+    (void)ud;
+    if (!y || s_unp >= s_npaired) return;
+    hal_ble_unpair(s_paired[s_unp].addr, s_paired[s_unp].type);
+    memmove(&s_paired[s_unp], &s_paired[s_unp + 1], sizeof(btp_t) * (s_npaired - s_unp - 1)); s_npaired--;
+    paired_save(); bt_draw();
+}
+static void bt_unpair(lv_event_t *e)
+{
+    s_unp = (int)(intptr_t)lv_event_get_user_data(e);
+    char t[64]; snprintf(t, sizeof t, "取消与「%s」的配对？", s_paired[s_unp].name);
+    kui_confirm(t, "", "取消配对", true, unpair_yes, NULL);
+}
 static void bt_draw(void)
 {
+    if (!s_bl) return;
     lv_obj_clean(s_bl);
-    lv_obj_t *r = kui_row(s_bl, NULL, "蓝牙", NULL, false, NULL, NULL);
-    lv_obj_set_style_radius(r, 16, 0);
+    lv_obj_t *l0 = kui_list(s_bl);
+    lv_obj_t *r = kui_row(l0, NULL, "蓝牙", NULL, false, NULL, NULL);
+    lv_obj_set_style_text_font(lv_obj_get_child(r, 0), &kobi_font_b12, 0);
     kui_switch(r, g_set.bt_on, bt_sw, NULL);
+    kui_list_done(l0);
+    lv_obj_set_style_margin_bottom(l0, 4, 0);
     if (!g_set.bt_on) return;
-    lv_obj_t *h = kui_obj(s_bl); lv_obj_set_size(h, lv_pct(100), 24);
-    lv_obj_t *hl = kui_label(h, "附近的 BLE 设备", &kobi_font_b12, T.primary); lv_obj_align(hl, LV_ALIGN_LEFT_MID, 10, 2);
-    lv_obj_t *hr = kui_label(h, s_bscan ? "正在扫描…" : "", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_RIGHT_MID, -10, 2);
-    for (int i = 0; i < s_ndev; i++) {
-        char v[24]; snprintf(v, sizeof v, "%d dBm", s_devs[i].rssi);
-        kui_row(s_bl, "phone", s_devs[i].name[0] ? s_devs[i].name : s_devs[i].addr, v, false, bt_dev, NULL);
+    if (s_npaired > 0) {
+        kui_sec(s_bl, "已配对");
+        lv_obj_t *l1 = kui_list(s_bl);
+        for (int i = 0; i < s_npaired; i++) {
+            lv_obj_t *pr = kui_row(l1, dev_icon(s_paired[i].name), s_paired[i].name, NULL, false, NULL, NULL);
+            lv_obj_t *x = kui_ibtn(pr, "close", 18, IB_PLAIN, bt_unpair, (void *)(intptr_t)i); lv_obj_set_size(x, 32, 32);
+        }
+        kui_list_done(l1);
+        lv_obj_set_style_margin_bottom(l1, 4, 0);
     }
+    lv_obj_t *h = kui_obj(s_bl); lv_obj_set_size(h, lv_pct(100), 23);
+    lv_obj_t *hl = kui_label(h, "可用设备", &kobi_font_b11, T.primary); lv_obj_align(hl, LV_ALIGN_LEFT_MID, 10, 2);
+    lv_obj_t *hr = kui_label(h, "BLE", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_RIGHT_MID, -10, 2); lv_obj_set_style_text_opa(hr, 178, 0);
+    lv_obj_t *l2 = kui_list(s_bl);
+    for (int i = 0; i < s_ndev; i++) {
+        if (is_paired(s_devs[i].addr)) continue;
+        const char *nm = s_devs[i].name[0] ? s_devs[i].name : s_devs[i].addr;
+        lv_obj_t *dr = kui_row(l2, dev_icon(nm), nm, NULL, false, bt_dev, (void *)(intptr_t)i);
+        if (!strcmp(s_pairing, s_devs[i].addr)) kui_icon(dr, "refresh", 16, T.primary);
+    }
+    if (s_bscan) {
+        lv_obj_t *sr = kui_row(l2, NULL, "", NULL, false, NULL, NULL);
+        lv_obj_set_flex_align(sr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_delete(lv_obj_get_child(sr, 0));
+        kui_icon(sr, "refresh", 18, T.on_surface_var);
+    }
+    kui_list_done(l2);
 }
 static void bt_create(lv_obj_t *root, void *p)
 {
     (void)p;
+    paired_load();
     lv_obj_t *right;
     kui_bar(root, "蓝牙", &right);
     kui_ibtn(right, "refresh", 20, IB_PLAIN, bt_scan, NULL);
     s_bl = kui_scroll_body(root, 40);
-    if (g_set.bt_on && !s_ndev) { s_bscan = true; hal_ble_scan_async(6, ble_got, NULL); }
+    lv_obj_set_style_pad_row(s_bl, 0, 0);
+    if (g_set.bt_on) bt_start_scan();
     bt_draw();
 }
 static void bt_destroy(void) { s_bl = NULL; }
@@ -492,104 +548,211 @@ static void d_vol(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_READY) { kui_settings_save(); hal_beep(); }
 }
 static const char *const THEMES[] = {"浅色", "深色"};
-static grp_t *s_tg;
+static const char *const THEME_IC[] = {"sun", "moon"};
 static void theme_cb(int i) { kui_set_theme(i == 1); }
 static void display_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "显示与声音", NULL);
     lv_obj_t *b = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_hor(b, 12, 0);
-    lv_obj_set_style_pad_row(b, 4, 0);
-    kui_label(b, "亮度", &kobi_font_b12, T.on_surface_var);
-    kui_slider(b, 296, g_set.brightness, "bright", d_bright, NULL);
-    kui_label(b, "媒体音量", &kobi_font_b12, T.on_surface_var);
-    kui_slider(b, 296, g_set.volume, "vol", d_vol, NULL);
-    kui_label(b, "主题", &kobi_font_b12, T.on_surface_var);
-    s_tg = mk_group(b, THEMES, 2, g_set.theme, theme_cb);
+    lv_obj_set_style_pad_hor(b, 14, 0);
+    lv_obj_set_style_pad_row(b, 6, 0);
+    lv_obj_t *l1 = kui_label(b, "亮度", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l1, 2, 0); lv_obj_set_style_pad_top(l1, 2, 0);
+    lv_obj_t *s1 = kui_slider(b, 292, g_set.brightness, "bright", d_bright, NULL); lv_obj_set_height(s1, 34);
+    lv_obj_t *l2 = kui_label(b, "媒体音量", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l2, 2, 0); lv_obj_set_style_pad_top(l2, 2, 0);
+    lv_obj_t *s2 = kui_slider(b, 292, g_set.volume, "vol", d_vol, NULL); lv_obj_set_height(s2, 34);
+    lv_obj_t *l3 = kui_label(b, "主题", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l3, 2, 0); lv_obj_set_style_pad_top(l3, 2, 0);
+    kui_seg(b, THEMES, THEME_IC, 2, g_set.theme, 34, theme_cb);
 }
-static void display_destroy(void) { lv_free(s_tg); s_tg = NULL; }
+static void display_destroy(void) { }
 const kui_page_def_t PAGE_DISPLAY = {"display", display_create, display_destroy, false};
 
-/* ---------- 存储空间：真实分区与 SD 卡容量 ---------- */
+/* ---------- 存储空间（原型布局：总量 + 分段条 + 分类图例 + 清理临时缓存；数据为真实读数） ---------- */
 static void fmt_size(char *o, size_t cap, uint64_t b)
 {
     if (b >= 1024ull * 1024 * 1024) snprintf(o, cap, "%.1f GB", b / 1073741824.0);
     else if (b >= 1024 * 1024) snprintf(o, cap, "%.1f MB", b / 1048576.0);
-    else snprintf(o, cap, "%.1f KB", b / 1024.0);
+    else snprintf(o, cap, "%.*f KB", b < 10240 ? 1 : 0, b / 1024.0);
+}
+static uint64_t fsize(const char *name)
+{
+    char p[128]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), name);
+    FILE *f = fopen(p, "rb"); if (!f) return 0;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fclose(f);
+    return n > 0 ? (uint64_t)n : 0;
+}
+extern void weather_cache_clear(void);
+static lv_obj_t *s_stb;
+static void storage_draw(void);
+static void clean_cb(lv_event_t *e) { (void)e; weather_cache_clear(); kui_toast("已清理临时缓存"); storage_draw(); }
+static void storage_draw(void)
+{
+    if (!s_stb) return;
+    lv_obj_clean(s_stb);
+    hal_storage_t st; hal_storage_info(&st);
+    struct { const char *n; uint64_t b; lv_color_t c; } C[6] = {
+        {"系统", st.app_size, T.outline},
+        {"应用", fsize("apps_order.txt"), T.primary},
+        {"便签", fsize("notes.json") + fsize("events.json"), T.tertiary},
+        {"画作", fsize("arts.json") + fsize("draw_draft.json"), T.apricot},
+        {"聊天与记忆", fsize("chats.json") + fsize("ltm.json") + fsize("ai.json"), T.secondary},
+        {"临时缓存", fsize("wx_cache.json"), T.rose},
+    };
+    uint64_t used = 0, total = st.flash_total ? st.flash_total : 32u * 1024 * 1024;
+    for (int i = 0; i < 6; i++) used += C[i].b;
+    char a[24], t[24], r[40];
+    lv_obj_t *hd = kui_obj(s_stb); lv_obj_set_size(hd, lv_pct(100), 32); lv_obj_set_style_margin_top(hd, 2, 0);
+    fmt_size(a, sizeof a, used); fmt_size(t, sizeof t, total);
+    lv_obj_t *big = kui_label(hd, a, &kobi_font_d24, T.on_surface); lv_obj_align(big, LV_ALIGN_LEFT_MID, 0, 0);
+    char tt[32]; snprintf(tt, sizeof tt, "/ %s", t);
+    lv_obj_t *tl = kui_label(hd, tt, F_BODY_M, T.on_surface_var); lv_obj_align_to(tl, big, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -3);
+    fmt_size(a, sizeof a, total > used ? total - used : 0); snprintf(r, sizeof r, "剩余 %s", a);
+    lv_obj_t *rl = kui_label(hd, r, F_BODY_S, T.on_surface_var); lv_obj_align(rl, LV_ALIGN_RIGHT_MID, 0, 2);
+    /* 分段条：各段宽度按占比（最小 0.8%），2px 间隔，末段为剩余 */
+    lv_obj_t *bar = kui_obj(s_stb); lv_obj_set_size(bar, lv_pct(100), 14);
+    lv_obj_set_style_margin_top(bar, 6, 0); lv_obj_set_style_margin_bottom(bar, 8, 0);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(bar, 2, 0);
+    for (int i = 0; i < 7; i++) {
+        double fr = i < 6 ? (double)C[i].b / total : (double)(total > used ? total - used : 0) / total;
+        if (i < 6 && fr < .008) fr = .008;
+        lv_obj_t *sg = kui_obj(bar); lv_obj_set_height(sg, 14); lv_obj_set_flex_grow(sg, (uint8_t)LV_MAX(1, (int)(fr * 250)));
+        lv_obj_set_style_radius(sg, i < 6 ? 3 : 7, 0);
+        lv_obj_set_style_bg_color(sg, i < 6 ? C[i].c : T.sc_highest, 0); lv_obj_set_style_bg_opa(sg, LV_OPA_COVER, 0);
+    }
+    lv_obj_t *lg = kui_obj(s_stb); lv_obj_set_size(lg, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(lg, 3, 0); lv_obj_set_style_pad_column(lg, 12, 0);
+    for (int i = 0; i < 6; i++) {
+        lv_obj_t *it = kui_obj(lg); lv_obj_set_size(it, 140, 18);
+        lv_obj_set_flex_flow(it, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(it, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(it, 6, 0);
+        lv_obj_t *dt = kui_obj(it); lv_obj_set_size(dt, 8, 8); lv_obj_set_style_radius(dt, 4, 0); lv_obj_set_style_bg_color(dt, C[i].c, 0); lv_obj_set_style_bg_opa(dt, LV_OPA_COVER, 0);
+        lv_obj_t *nl = kui_label(it, C[i].n, F_BODY_M, T.on_surface); lv_obj_set_flex_grow(nl, 1);
+        fmt_size(a, sizeof a, C[i].b); kui_label(it, a, F_BODY_M, T.on_surface_var);
+    }
+    lv_obj_t *br = kui_obj(s_stb); lv_obj_set_size(br, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(br, 10, 0);
+    lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(br, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(br, 8, 0);
+    lv_obj_t *cb = kui_btn(br, "refresh", "清理临时缓存", BTN_TONAL, clean_cb, NULL);
+    if (C[5].b < 1) lv_obj_add_state(cb, LV_STATE_DISABLED);
+    char note[64];
+    if (st.sd_present) { fmt_size(a, sizeof a, st.sd_total - st.sd_free); fmt_size(t, sizeof t, st.sd_total); snprintf(note, sizeof note, "SD 卡 %s / %s", a, t); }
+    else snprintf(note, sizeof note, "未插入 SD 卡");
+    lv_obj_t *nl = kui_label(br, note, &kobi_font_r11, T.on_surface_var); lv_obj_set_style_text_opa(nl, 178, 0);
 }
 static void storage_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "存储空间", NULL);
-    hal_storage_t s; hal_storage_info(&s);
-    lv_obj_t *b = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_hor(b, 12, 0); lv_obj_set_style_pad_row(b, 6, 0);
-    char a[32], t[32], line[96];
-    uint64_t used = (uint64_t)s.app_size + s.data_used;
-    fmt_size(a, sizeof a, used); fmt_size(t, sizeof t, s.flash_total);
-    lv_obj_t *hd = kui_obj(b); lv_obj_set_size(hd, lv_pct(100), 30);
-    lv_obj_t *big = kui_label(hd, a, &kobi_font_d22, T.on_surface); lv_obj_align(big, LV_ALIGN_LEFT_MID, 0, 0);
-    snprintf(line, sizeof line, "/ %s Flash", t);
-    lv_obj_t *tot = kui_label(hd, line, &kobi_font_r11, T.on_surface_var); lv_obj_align_to(tot, big, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -3);
-    /* 分段条：固件 / 用户数据 / 空闲 */
-    lv_obj_t *bar = kui_obj(b); lv_obj_set_size(bar, 296, 12); lv_obj_set_style_radius(bar, 6, 0);
-    lv_obj_set_style_bg_color(bar, T.sc_highest, 0); lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0); lv_obj_set_style_clip_corner(bar, true, 0);
-    int w1 = s.flash_total ? (int)(296.0 * s.app_size / s.flash_total) : 0, w2 = s.flash_total ? (int)(296.0 * s.data_used / s.flash_total) : 0;
-    lv_obj_t *s1 = kui_obj(bar); lv_obj_set_size(s1, LV_MAX(2, w1), 12); lv_obj_set_style_bg_color(s1, T.outline, 0); lv_obj_set_style_bg_opa(s1, LV_OPA_COVER, 0);
-    lv_obj_t *s2 = kui_obj(bar); lv_obj_set_size(s2, LV_MAX(2, w2), 12); lv_obj_set_x(s2, w1 + 2); lv_obj_set_style_bg_color(s2, T.primary, 0); lv_obj_set_style_bg_opa(s2, LV_OPA_COVER, 0);
-    fmt_size(a, sizeof a, s.app_size); fmt_size(t, sizeof t, s.app_part);
-    snprintf(line, sizeof line, "%s / 分区 %s", a, t);
-    kui_row(b, "cube", "系统固件", line, false, NULL, NULL);
-    fmt_size(a, sizeof a, s.data_used); fmt_size(t, sizeof t, s.data_total);
-    snprintf(line, sizeof line, "%s / %s", a, t);
-    kui_row(b, "box", "用户数据（FAT）", line, false, NULL, NULL);
-    if (s.sd_present) { fmt_size(a, sizeof a, s.sd_total - s.sd_free); fmt_size(t, sizeof t, s.sd_total); snprintf(line, sizeof line, "%s / %s", a, t); }
-    else snprintf(line, sizeof line, "未插入");
-    kui_row(b, "storage", "Micro SD 卡", line, false, NULL, NULL);
+    s_stb = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(s_stb, 14, 0); lv_obj_set_style_pad_row(s_stb, 0, 0); lv_obj_set_style_pad_bottom(s_stb, 12, 0);
+    storage_draw();
 }
-const kui_page_def_t PAGE_STORAGE = {"storage", storage_create, NULL, false};
+static void storage_destroy(void) { s_stb = NULL; }
+const kui_page_def_t PAGE_STORAGE = {"storage", storage_create, storage_destroy, false};
 
-/* ---------- 关于设备 ---------- */
+/* ---------- 关于设备（原型四行 + 系统更新 / 恢复出厂设置；下方附硬件读数） ---------- */
 static void upd_cb(lv_event_t *e) { (void)e; nav_go(&PAGE_UPDATE, NULL, VIA_SUB); }
+static void about_kv(lv_obj_t *l, const char *k, const char *v)
+{
+    lv_obj_t *r = kui_row(l, NULL, k, NULL, false, NULL, NULL);
+    lv_obj_set_height(r, 36);
+    lv_obj_t *t = lv_obj_get_child(r, 0); lv_obj_set_style_text_color(t, T.on_surface_var, 0);
+    lv_obj_t *vl = kui_label(r, v, &kobi_font_b12, T.on_surface); lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT); lv_obj_set_style_max_width(vl, 180, 0);
+}
+static const char *const DATA_FILES[] = {"notes.json", "events.json", "arts.json", "draw_draft.json", "chats.json", "ltm.json", "ai.json", "apps_order.txt", "wx_cache.json", "bt_paired.json", NULL};
+static void reset_go(void)
+{
+    for (int i = 0; DATA_FILES[i]; i++) { char p[128]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), DATA_FILES[i]); remove(p); }
+    hal_kv_erase_all();
+    hal_restart();
+}
+static void reset2(int i, void *ud) { (void)ud; if (i == 1) reset_go(); }
+static void reset1(int i, void *ud)
+{
+    (void)ud;
+    if (i != 1) return;
+    static const char *const L[] = {"取消", "清除并重启"}; static const btn_style_t S[] = {BTN_TEXT, BTN_DANGER};
+    kui_dialog_show(kui_dialog("确认清除所有数据？", "此操作无法撤销，设备将重新启动。", L, S, 2, reset2, NULL));
+}
+static void reset_cb(lv_event_t *e)
+{
+    (void)e;
+    static const char *const L[] = {"取消", "继续"}; static const btn_style_t S[] = {BTN_TEXT, BTN_DANGER};
+    kui_dialog_show(kui_dialog("恢复出厂设置？", "将清除便签、画作、日程、聊天记录、长期记忆、模型配置与全部设置。", L, S, 2, reset1, NULL));
+}
 static void about_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "关于设备", NULL);
     hal_devinfo_t d; hal_device_info(&d);
     lv_obj_t *b = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_row(b, 6, 0);
     char v[64];
-    kui_row(b, NULL, "设备名称", g_set.kobi_name, false, NULL, NULL);
-    kui_row(b, NULL, "型号", "ESP32-C5-Touch-LCD-2.8", false, NULL, NULL);
-    kui_row(b, NULL, "系统版本", "Kobi OS 固件 r1", false, NULL, NULL);
-    kui_row(b, NULL, "芯片", d.chip, false, NULL, NULL);
-    kui_row(b, NULL, "ESP-IDF", d.idf, false, NULL, NULL);
-    kui_row(b, NULL, "Wi-Fi MAC", d.mac, false, NULL, NULL);
-    snprintf(v, sizeof v, "%u KB 空闲 / %u KB", (unsigned)(d.psram_free / 1024), (unsigned)(d.psram_total / 1024));
-    kui_row(b, NULL, "PSRAM", v, false, NULL, NULL);
-    snprintf(v, sizeof v, "%u KB 空闲", (unsigned)(d.sram_free / 1024));
-    kui_row(b, NULL, "内部 SRAM", v, false, NULL, NULL);
+    lv_obj_t *l = kui_list(b);
+    snprintf(v, sizeof v, "%s 桌宠", g_set.kobi_name); about_kv(l, "设备名称", v);
+    about_kv(l, "型号", "ESP32-C5-Touch-LCD-2.8");
+    about_kv(l, "系统版本", "Kobi OS 固件 r2");
+    /* 序列号：由 Wi-Fi MAC 生成（与原型 KBC5-xxxx-xxxx 格式一致） */
+    unsigned m[6] = {0}; sscanf(d.mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
+    snprintf(v, sizeof v, "KBC5-%02X%02X-%02X%02X", m[2], m[3], m[4], m[5]); about_kv(l, "序列号", v);
+    kui_list_done(l);
+    lv_obj_t *l2 = kui_list(b);
+    kui_row(l2, "update", "系统更新", NULL, true, upd_cb, NULL);
+    lv_obj_t *rr = kui_row(l2, "restart", "恢复出厂设置", NULL, false, reset_cb, NULL);
+    lv_obj_set_style_image_recolor(lv_obj_get_child(rr, 0), T.error, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(rr, 1), T.error, 0);
+    kui_list_done(l2);
+    kui_sec(b, "硬件");
+    lv_obj_t *l3 = kui_list(b);
+    about_kv(l3, "芯片", d.chip);
+    about_kv(l3, "ESP-IDF", d.idf);
+    about_kv(l3, "Wi-Fi MAC", d.mac);
+    snprintf(v, sizeof v, "%u / %u KB", (unsigned)(d.psram_free / 1024), (unsigned)(d.psram_total / 1024)); about_kv(l3, "PSRAM 空闲", v);
+    snprintf(v, sizeof v, "%u KB", (unsigned)(d.sram_free / 1024)); about_kv(l3, "内部 SRAM 空闲", v);
     float tc, rh;
-    if (hal_env_read(&tc, &rh)) { snprintf(v, sizeof v, "%.1f°C · %.0f%%RH", tc, rh); kui_row(b, NULL, "环境温湿度（SHTC3）", v, false, NULL, NULL); }
+    if (hal_env_read(&tc, &rh)) { snprintf(v, sizeof v, "%.1f°C · %.0f%%RH", tc, rh); about_kv(l3, "环境温湿度", v); }
     float bv;
-    if (hal_battery_voltage(&bv)) { snprintf(v, sizeof v, "%.2f V", bv); kui_row(b, NULL, "电池电压", v, false, NULL, NULL); }
-    kui_row(b, "update", "系统更新", NULL, true, upd_cb, NULL);
+    if (hal_battery_voltage(&bv)) { snprintf(v, sizeof v, "%.2f V", bv); about_kv(l3, "电池电压", v); }
+    kui_list_done(l3);
 }
 const kui_page_def_t PAGE_ABOUT = {"about", about_create, NULL, false};
 
-/* ---------- 系统更新（占位：无 OTA 服务器） ---------- */
+/* ---------- 系统更新（原型：检查 → 结果；固件没有 OTA 服务器，如实显示，可重新检查） ---------- */
+static lv_obj_t *s_ub; static lv_timer_t *s_ut;
+static void upd_draw(bool checking);
+static void upd_found(lv_timer_t *t) { (void)t; s_ut = NULL; upd_draw(false); }
+static void upd_check(lv_event_t *e) { (void)e; upd_draw(true); }
+static void upd_draw(bool checking)
+{
+    if (!s_ub) return;
+    lv_obj_clean(s_ub);
+    if (checking) {
+        lv_obj_t *c = kui_obj(s_ub); lv_obj_set_size(c, lv_pct(100), 170);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(c, 10, 0);
+        lv_obj_t *ic = kui_icon(c, "refresh", 30, T.primary);
+        lv_obj_set_style_transform_pivot_x(ic, 15, 0); lv_obj_set_style_transform_pivot_y(ic, 15, 0);
+        kui_label(c, "正在检查更新", F_BODY_M, T.on_surface_var);
+        if (s_ut) lv_timer_delete(s_ut);
+        s_ut = lv_timer_create(upd_found, 1300, NULL); lv_timer_set_repeat_count(s_ut, 1);
+        return;
+    }
+    lv_obj_t *h = kui_obj(s_ub); lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(h, 4, 0);
+    lv_obj_set_flex_flow(h, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(h, 10, 0);
+    kui_icon(h, "update", 26, T.primary);
+    lv_obj_t *g = kui_obj(h); lv_obj_set_size(g, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_flow(g, LV_FLEX_FLOW_COLUMN);
+    kui_label(g, "Kobi OS 固件 r2", &kobi_font_b14, T.on_surface);
+    kui_label(g, "当前版本 · 已是本机可获得的最新版本", F_BODY_S, T.on_surface_var);
+    lv_obj_t *n = kui_label(s_ub, "· 在线更新需要 OTA 服务器，本版本未配置\n· 分区表已预留双 OTA 分区\n· 新版本请用 USB 烧录（见烧录说明）", F_BODY_M, T.on_surface_var);
+    lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(n, 5, 0); lv_obj_set_style_margin_top(n, 8, 0); lv_obj_set_style_margin_bottom(n, 10, 0);
+    kui_btn(s_ub, "refresh", "重新检查", BTN_TONAL, upd_check, NULL);
+}
 static void update_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "系统更新", NULL);
-    lv_obj_t *c = kui_obj(root);
-    lv_obj_set_size(c, 260, LV_SIZE_CONTENT); lv_obj_align(c, LV_ALIGN_CENTER, 0, 14);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(c, 8, 0);
-    kui_icon(c, "update", 24, T.primary);
-    kui_label(c, "当前版本 Kobi OS 固件 r1", F_TITLE_M, T.on_surface);
-    lv_obj_t *l = kui_label(c, "在线更新需要 OTA 服务器，当前为占位。分区表已预留双 OTA 分区，可用 USB 烧录新版本。", F_BODY_S, T.on_surface_var);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); lv_obj_set_width(l, 250); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    s_ub = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(s_ub, 16, 0);
+    upd_draw(true);
 }
-const kui_page_def_t PAGE_UPDATE = {"update", update_create, NULL, false};
+static void update_destroy(void) { if (s_ut) { lv_timer_delete(s_ut); s_ut = NULL; } s_ub = NULL; }
+const kui_page_def_t PAGE_UPDATE = {"update", update_create, update_destroy, false};

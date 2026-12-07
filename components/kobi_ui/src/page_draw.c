@@ -258,7 +258,6 @@ static void draw_create(lv_obj_t *root, void *param)
     lv_obj_align(s_tools, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_set_style_radius(s_tools, 22, 0); lv_obj_set_style_bg_color(s_tools, lv_color_hex(0xF1EDF7), 0); lv_obj_set_style_bg_opa(s_tools, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(s_tools, 3, 0); lv_obj_set_style_pad_column(s_tools, 2, 0);
-    lv_obj_set_style_shadow_width(s_tools, 14, 0); lv_obj_set_style_shadow_ofs_y(s_tools, 4, 0); lv_obj_set_style_shadow_opa(s_tools, 40, 0); lv_obj_set_style_shadow_color(s_tools, lv_color_hex(0x28145A), 0);
     lv_obj_set_flex_flow(s_tools, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(s_tools, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     tools_draw(); upd_btns();
 }

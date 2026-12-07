@@ -8,7 +8,7 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 void kobi_settings_defaults(kobi_settings_t *s)
 {
     memset(s, 0, sizeof(*s));
-    s->theme = 0; s->brightness = 80; s->volume = 60;
+    s->theme = 0; s->brightness = 100;   /* 与原型 Sys.bright 默认值一致 */ s->volume = 60;
     s->wifi_on = true; s->bt_on = false; s->dnd = false;
     cpy(s->kobi_name, sizeof s->kobi_name, "Kobi");
     s->shape = 0; s->personality = 1; s->voice = 0;
@@ -31,6 +31,7 @@ void kobi_settings_sanitize(kobi_settings_t *s)
     s->shape = clampi(s->shape, 0, 5);
     s->personality = clampi(s->personality, 0, 3);
     s->voice = clampi(s->voice, 0, 3);
+    s->lang = clampi(s->lang, 0, 2);
     if (!s->kobi_name[0]) cpy(s->kobi_name, sizeof s->kobi_name, "Kobi");
     if (!(s->city_lat >= -90 && s->city_lat <= 90) || !(s->city_lon >= -180 && s->city_lon <= 180)) {
         cpy(s->city, sizeof s->city, "上海"); s->city_lat = 31.2222f; s->city_lon = 121.4581f;
@@ -51,7 +52,7 @@ void kobi_settings_load(kobi_settings_t *s, const kv_backend_t *kv)
     if (!kv) return;
     GI("theme", theme); GI("bright", brightness); GI("vol", volume);
     GB("wifi", wifi_on); GB("bt", bt_on); GB("dnd", dnd);
-    GS("kname", kobi_name); GI("shape", shape); GI("persona", personality); GI("voice", voice);
+    GS("kname", kobi_name); GI("shape", shape); GI("persona", personality); GI("voice", voice); GI("lang", lang);
     GS("ai_base", ai_base); GS("ai_key", ai_key); GS("ai_model", ai_model);
     GS("stt_model", stt_model); GS("tts_model", tts_model); GS("tts_voice", tts_voice);
     GB("ltm", ltm_on);
@@ -69,7 +70,7 @@ void kobi_settings_save(const kobi_settings_t *in, const kv_backend_t *kv)
     const kobi_settings_t *s = &c;
     kv->set_i32("theme", s->theme); kv->set_i32("bright", s->brightness); kv->set_i32("vol", s->volume);
     kv->set_i32("wifi", s->wifi_on); kv->set_i32("bt", s->bt_on); kv->set_i32("dnd", s->dnd);
-    kv->set_str("kname", s->kobi_name); kv->set_i32("shape", s->shape); kv->set_i32("persona", s->personality); kv->set_i32("voice", s->voice);
+    kv->set_str("kname", s->kobi_name); kv->set_i32("shape", s->shape); kv->set_i32("persona", s->personality); kv->set_i32("voice", s->voice); kv->set_i32("lang", s->lang);
     kv->set_str("ai_base", s->ai_base); kv->set_str("ai_key", s->ai_key); kv->set_str("ai_model", s->ai_model);
     kv->set_str("stt_model", s->stt_model); kv->set_str("tts_model", s->tts_model); kv->set_str("tts_voice", s->tts_voice);
     kv->set_i32("ltm", s->ltm_on);

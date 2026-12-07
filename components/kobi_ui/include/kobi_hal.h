@@ -45,15 +45,22 @@ void hal_wifi_connect_async(const char *ssid, const char *pass, hal_result_cb_t 
 void hal_wifi_forget(const char *ssid);
 
 /* ---------- 蓝牙（BLE 扫描） ---------- */
-typedef struct { char name[32]; char addr[18]; int8_t rssi; } hal_ble_dev_t;
+typedef struct { char name[32]; char addr[18]; int8_t rssi; uint8_t addr_type; } hal_ble_dev_t;
 typedef void (*hal_ble_cb_t)(const hal_ble_dev_t *devs, int n, bool done, void *ud);
 void hal_ble_enable(bool on);
 bool hal_ble_enabled(void);
 void hal_ble_scan_async(int seconds, hal_ble_cb_t cb, void *ud);
+/* BLE 配对（绑定）：连接 → 发起加密配对 → 成功后断开。数字比较时 passkey_cb 在 UI 线程回调，用户确认后调 hal_ble_passkey_reply */
+typedef void (*hal_passkey_cb_t)(uint32_t code, void *ud);
+void hal_ble_pair_async(const char *addr, uint8_t addr_type, hal_passkey_cb_t pk, hal_result_cb_t cb, void *ud);
+void hal_ble_passkey_reply(bool accept);
+void hal_ble_unpair(const char *addr, uint8_t addr_type);
 
 /* ---------- HTTP（天气等） ---------- */
 typedef void (*hal_http_cb_t)(int status, const char *body, size_t len, void *ud);
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud);
+/* 带 Authorization: Bearer 的 GET（模型列表 / 测试连接） */
+void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud);
 
 /* ---------- AI：OpenAI 兼容接口 ---------- */
 typedef struct {

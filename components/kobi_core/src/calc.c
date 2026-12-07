@@ -9,7 +9,10 @@
 #include <stdlib.h>
 #include <ctype.h>
 
-typedef __int128 i128;
+/* 32 位 RISC-V 没有 __int128：中间量用 int64 + 溢出检查（__builtin_*_overflow），乘法前先约分 */
+static bool mul64(int64_t a, int64_t b, int64_t *r) { return !__builtin_mul_overflow(a, b, r); }
+static bool add64(int64_t a, int64_t b, int64_t *r) { return !__builtin_add_overflow(a, b, r); }
+static int64_t gcd64(int64_t a, int64_t b);
 #define LIM 1000000000000000LL   /* 1e15 */
 typedef struct { int64_t p, q; } rq_t;
 typedef struct { rq_t c; int n; int64_t m; int pi, e; } tm_t;
@@ -18,21 +21,34 @@ typedef struct { bool ok; int nt; tm_t t[CALC_MAXT]; } ex_t;     /* ok=false 表
 static bool g_err;     /* 数学错误（单线程 UI 调用） */
 static void fail(void) { g_err = true; }
 
+int64_t gcd64_(void);
 static int64_t gcd64(int64_t a, int64_t b) { if (a < 0) a = -a; if (b < 0) b = -b; while (b) { int64_t t = a % b; a = b; b = t; } return a; }
-static bool Q(i128 p, i128 q, rq_t *o)
+static bool Q(int64_t p, int64_t q, rq_t *o)
 {
     if (q == 0) { fail(); return false; }
-    if (q < 0) { p = -p; q = -q; }
-    i128 a = p < 0 ? -p : p, b = q;
-    while (b) { i128 t = a % b; a = b; b = t; }
+    if (q < 0) { if (p == INT64_MIN || q == INT64_MIN) return false; p = -p; q = -q; }
+    int64_t a = p < 0 ? -p : p, b = q;
+    while (b) { int64_t t = a % b; a = b; b = t; }
     if (a == 0) a = 1;
     p /= a; q /= a;
     if (p > LIM || p < -LIM || q > LIM) return false;
     o->p = (int64_t)p; o->q = (int64_t)q;
     return true;
 }
-static bool qadd(rq_t a, rq_t b, rq_t *o) { return Q((i128)a.p * b.q + (i128)b.p * a.q, (i128)a.q * b.q, o); }
-static bool qmul(rq_t a, rq_t b, rq_t *o) { return Q((i128)a.p * b.p, (i128)a.q * b.q, o); }
+static bool qadd(rq_t a, rq_t b, rq_t *o)
+{
+    int64_t g = gcd64(a.q, b.q), l, x, y, p;
+    if (!mul64(a.q / g, b.q, &l) || !mul64(a.p, l / a.q, &x) || !mul64(b.p, l / b.q, &y) || !add64(x, y, &p)) return false;
+    return Q(p, l, o);
+}
+static bool qmul(rq_t a, rq_t b, rq_t *o)
+{
+    int64_t g1 = gcd64(a.p, b.q), g2 = gcd64(b.p, a.q), p, q;
+    if (!g1) g1 = 1;
+    if (!g2) g2 = 1;
+    if (!mul64(a.p / g1, b.p / g2, &p) || !mul64(a.q / g2, b.q / g1, &q)) return false;
+    return Q(p, q, o);
+}
 static bool qinv(rq_t a, rq_t *o) { if (a.p == 0) { fail(); return false; } return Q(a.q, a.p, o); }
 static double qf(rq_t a) { return (double)a.p / (double)a.q; }
 static rq_t RQ(int64_t p, int64_t q) { rq_t r = {0, 1}; Q(p, q, &r); return r; }
@@ -40,9 +56,9 @@ static rq_t RQ(int64_t p, int64_t q) { rq_t r = {0, 1}; Q(p, q, &r); return r; }
 /* 整数幂，超过 lim 返回 -1 */
 static int64_t ipow(int64_t b, int e, int64_t lim)
 {
-    i128 r = 1;
-    for (int i = 0; i < e; i++) { r *= b; if (r > lim || r < -lim) return -1; }
-    return (int64_t)r;
+    int64_t r = 1;
+    for (int i = 0; i < e; i++) { if (!mul64(r, b, &r) || r > lim || r < -lim) return -1; }
+    return r;
 }
 /* ⁿ√m → k·ᵈ√m'（m ≤ 1e12） */
 static bool simprad(int n, int64_t m, int64_t *k, int *no, int64_t *mo)
@@ -56,16 +72,16 @@ static bool simprad(int n, int64_t m, int64_t *k, int *no, int64_t *mo)
         fp[nf] = d; fe[nf] = e; nf++;
     }
     if (x > 1) { fp[nf] = x; fe[nf] = 1; nf++; }
-    i128 kk = 1; int64_t rp[16]; int re[16], nr = 0;
+    int64_t kk = 1; int64_t rp[16]; int re[16], nr = 0;
     for (int i = 0; i < nf; i++) {
-        for (int j = 0; j < fe[i] / n; j++) { kk *= fp[i]; if (kk > LIM) return false; }
+        for (int j = 0; j < fe[i] / n; j++) { if (!mul64(kk, fp[i], &kk) || kk > LIM) return false; }
         if (fe[i] % n) { rp[nr] = fp[i]; re[nr] = fe[i] % n; nr++; }
     }
     if (!nr) { *k = (int64_t)kk; *no = 1; *mo = 1; return true; }
     int g = n;
     for (int i = 0; i < nr; i++) { int a = g, b = re[i]; while (b) { int t = a % b; a = b; b = t; } g = a; }
-    i128 mm = 1;
-    for (int i = 0; i < nr; i++) for (int j = 0; j < re[i] / g; j++) { mm *= rp[i]; if (mm > LIM) return false; }
+    int64_t mm = 1;
+    for (int i = 0; i < nr; i++) for (int j = 0; j < re[i] / g; j++) { if (!mul64(mm, rp[i], &mm) || mm > LIM) return false; }
     *k = (int64_t)kk; *no = n / g; *mo = (int64_t)mm;
     return true;
 }
@@ -109,8 +125,8 @@ static bool tmul(const tm_t *a, const tm_t *b, tm_t *o)
         int g = a->n, h = b->n; while (h) { int t = g % h; g = h; h = t; }
         int N = a->n * b->n / g; if (N > 12) return false;
         int64_t x = ipow(a->m, N / a->n, 1000000000000LL), y = ipow(b->m, N / b->n, 1000000000000LL);
-        if (x < 0 || y < 0 || (i128)x * y > 1000000000000LL) return false;
-        m = x * y; n = N;
+        if (x < 0 || y < 0 || !mul64(x, y, &m) || m > 1000000000000LL) return false;
+        n = N;
     }
     int64_t k; int no; int64_t mo;
     if (!simprad(n, m, &k, &no, &mo)) return false;
@@ -186,15 +202,15 @@ static ex_t xpow(ex_t a, ex_t b)
     if (c.p < 0) { if (q % 2 == 0) { fail(); return NONE(); } sign = -1; c.p = -c.p; }
     int64_t N = t.n * q; if (N > 12) return NONE();
     int64_t num = ipow(c.p, t.n, LIM), den = ipow(c.q, t.n, LIM);
-    if (num < 0 || den < 0 || (i128)num * t.m > LIM) return NONE();
-    num *= t.m;
+    if (num < 0 || den < 0 || !mul64(num, t.m, &num) || num > LIM) return NONE();
     int64_t P = p; if (P < 0) { int64_t s = num; num = den; den = s; P = -P; }
     num = ipow(num, (int)P, LIM); den = ipow(den, (int)P, LIM);
     if (num < 0 || den < 0) return NONE();
-    int64_t dd = ipow(den, (int)N - 1, LIM); if (dd < 0 || (i128)num * dd > 1000000000000LL) return NONE();
+    int64_t dd = ipow(den, (int)N - 1, LIM), nd;
+    if (dd < 0 || !mul64(num, dd, &nd) || nd > 1000000000000LL) return NONE();
     int64_t k; int no; int64_t mo;
-    if (!simprad((int)N, num * dd, &k, &no, &mo)) return NONE();
-    rq_t cc; if (!Q((i128)sign * k, den, &cc)) return NONE();
+    if (!simprad((int)N, nd, &k, &no, &mo)) return NONE();
+    rq_t cc; if (!Q(sign * k, den, &cc)) return NONE();
     return XT(cc, no, mo, 0, 0);
 }
 static bool xeq(ex_t a, ex_t b) { ex_t d = xadd(a, xneg(b)); return d.ok && d.nt == 0; }
@@ -225,7 +241,7 @@ static bool angK(const ex_t *a, bool deg, int *k)
     rq_t d;
     if (deg) { if (t->pi) return false; d = t->c; }
     else { if (t->pi != 1) return false; if (!qmul(t->c, RQ(180, 1), &d)) return false; }
-    rq_t kk; if (!Q(d.p, (i128)d.q * 15, &kk) || kk.q != 1) return false;
+    int64_t q15; rq_t kk; if (!mul64(d.q, 15, &q15) || !Q(d.p, q15, &kk) || kk.q != 1) return false;
     *k = (int)kk.p; return true;
 }
 
@@ -383,10 +399,11 @@ static calc_val_t primary(P *p)
         /* 精确有理数 */
         char buf[40]; int n = (int)(p->s - st); if (n > 38) n = 38; memcpy(buf, st, n); buf[n] = 0;
         double v = strtod(buf, NULL);
-        i128 ip = 0, den = 1; bool after = false, over = false;
-        for (int i = 0; i < n; i++) {
+        int64_t ip = 0, den = 1; bool after = false, over = false;
+        for (int i = 0; i < n && !over; i++) {
             if (buf[i] == '.') { after = true; continue; }
-            ip = ip * 10 + (buf[i] - '0'); if (after) den *= 10;
+            if (!mul64(ip, 10, &ip) || !add64(ip, buf[i] - '0', &ip)) over = true;
+            if (after && !mul64(den, 10, &den)) over = true;
             if (ip > LIM * 10 || den > LIM) over = true;
         }
         rq_t q;
@@ -514,12 +531,12 @@ static void exact_text(const calc_val_t *v, char *out, size_t cap)
     }
     bool allpos = true; for (int i = 0; i < x.nt; i++) if (x.t[i].pi < 0 || x.t[i].e < 0) allpos = false;
     if (allpos) {
-        i128 D = 1;
-        for (int i = 0; i < x.nt; i++) { int64_t g = gcd64((int64_t)D, x.t[i].c.q); D = D / g * x.t[i].c.q; if (D > LIM) { out[0] = 0; return; } }
+        int64_t D = 1;
+        for (int i = 0; i < x.nt; i++) { int64_t g = gcd64(D, x.t[i].c.q); if (!mul64(D / g, x.t[i].c.q, &D) || D > LIM) { out[0] = 0; return; } }
         char num[96]; sb_t nb = {num, 0, sizeof num}; num[0] = 0;
         for (int i = 0; i < x.nt; i++) {
-            i128 c = (i128)x.t[i].c.p * (D / x.t[i].c.q);
-            if (c > LIM || c < -LIM) { out[0] = 0; return; }
+            int64_t c;
+            if (!mul64(x.t[i].c.p, D / x.t[i].c.q, &c) || c > LIM || c < -LIM) { out[0] = 0; return; }
             if (i == 0) { if (c < 0 && D == 1) sb(&nb, "−"); }
             else sb(&nb, c < 0 ? "−" : "+");
             factors(&nb, &x.t[i], (int64_t)(c < 0 ? -c : c), x.t[i].pi, x.t[i].e);

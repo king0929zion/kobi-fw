@@ -11,6 +11,7 @@ typedef struct {
     lv_obj_t *clip;      /* 容器变换时的裁剪容器 */
     nav_via_t via;
     lv_area_t from; bool has_from; lv_color_t tint;
+    lv_obj_t *veil;      /* 转场遮罩：同色矩形 + 透明度（代替整页 opacity，C5 无 GPU，不生成离屏图层） */
 } entry_t;
 
 static entry_t s_stack[MAXSTACK];
@@ -102,7 +103,7 @@ static void mount(entry_t *e)
         lv_obj_set_style_bg_color(e->root, !strcmp(e->def->id, "desktop") ? T.desk_bg : T.bg, 0);
         lv_obj_set_style_bg_opa(e->root, LV_OPA_COVER, 0);
     }
-    e->clip = NULL;
+    e->clip = NULL; e->veil = NULL;
     e->def->create(e->root, e->param);
 }
 static void unmount(entry_t *e)
@@ -111,7 +112,22 @@ static void unmount(entry_t *e)
     if (e->def->destroy) e->def->destroy();
     lv_obj_t *o = e->clip ? e->clip : e->root;
     lv_obj_delete(o);
-    e->root = NULL; e->clip = NULL;
+    e->root = NULL; e->clip = NULL; e->veil = NULL;
+}
+static void veil_set(entry_t *e, float a, lv_color_t c)
+{
+    if (!e || !e->root) return;
+    lv_opa_t o = (lv_opa_t)(LV_CLAMP(0, a, 1) * 255);
+    if (!e->veil) {
+        if (!o) return;
+        e->veil = kui_obj(e->root);
+        lv_obj_add_flag(e->veil, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+        lv_obj_set_size(e->veil, KUI_W, KUI_H); lv_obj_set_pos(e->veil, 0, 0);
+        lv_obj_add_flag(e->veil, LV_OBJ_FLAG_CLICKABLE);   /* 转场中吃掉点击 */
+    }
+    lv_obj_set_style_bg_color(e->veil, c, 0);
+    lv_obj_set_style_bg_opa(e->veil, o, 0);
+    lv_obj_move_foreground(e->veil);
 }
 static void clean(entry_t *e)
 {
@@ -119,7 +135,9 @@ static void clean(entry_t *e)
     lv_obj_set_style_translate_x(e->root, 0, 0);
     lv_obj_set_style_translate_y(e->root, 0, 0);
     lv_obj_set_style_opa(e->root, LV_OPA_COVER, 0);
+    if (e->veil) { lv_obj_delete(e->veil); e->veil = NULL; }
 }
+static lv_color_t page_bg(entry_t *e) { return e && e->def && !strcmp(e->def->id, "desktop") ? T.desk_bg : T.bg; }
 
 /* ---------------- 应用内导航：轻微水平位移 + 淡入 ---------------- */
 typedef struct { entry_t *in, *out; int dir; bool fade; } sub_t;
@@ -127,20 +145,16 @@ static sub_t s_sub;
 static kanim_t *s_trans;
 static void sub_apply(float p, void *ud)
 {
+    /* 原型：入页 translateX((1-p)*28*dir) + opacity min(1,p*1.4)；出页 translateX(-p*28*dir) + opacity 1-p*1.6。
+     * 固件：入页在上层不透明，用同色遮罩代替入页透明度（出页被入页盖住，不再单独淡出），只平移不做整页 opacity。
+     * fade（原型 opacity + scale .96→1）：只做遮罩淡入，不缩放（缩放需离屏图层）。 */
     sub_t *s = (sub_t *)ud;
-    if (s->fade) {
-        if (s->in->root) lv_obj_set_style_opa(s->in->root, (lv_opa_t)(LV_CLAMP(0, p, 1) * 255), 0);
-        if (s->out->root) lv_obj_set_style_opa(s->out->root, (lv_opa_t)(LV_CLAMP(0, 1 - p, 1) * 255), 0);
-        return;
-    }
+    if (s->fade) { veil_set(s->in, 1 - p, page_bg(s->in)); return; }
     if (s->in->root) {
         lv_obj_set_style_translate_x(s->in->root, (int32_t)((1 - p) * 28 * s->dir), 0);
-        lv_obj_set_style_opa(s->in->root, (lv_opa_t)(LV_CLAMP(0, p * 1.4f, 1) * 255), 0);
+        veil_set(s->in, 1 - p * 1.4f, page_bg(s->in));
     }
-    if (s->out->root) {
-        lv_obj_set_style_translate_x(s->out->root, (int32_t)(-p * 28 * s->dir), 0);
-        lv_obj_set_style_opa(s->out->root, (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.6f, 1) * 255), 0);
-    }
+    if (s->out->root) lv_obj_set_style_translate_x(s->out->root, (int32_t)(-p * 28 * s->dir), 0);
 }
 static entry_t s_dead;   /* 已出栈、动画中仍显示的页面 */
 static void sub_done(void *ud)
@@ -174,11 +188,11 @@ static void cont_apply(float p, void *ud)
     if (c->app->clip) {
         lv_obj_set_pos(c->app->clip, x1, y1);
         lv_obj_set_size(c->app->clip, x2 - x1, y2 - y1);
-        lv_obj_set_style_radius(c->app->clip, (int32_t)(14 * q + 2), 0);
         lv_obj_set_pos(c->app->root, -x1, -y1);
     }
     if (c->tint) lv_obj_set_style_bg_opa(c->tint, (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.8f, 1) * 255), 0);
-    if (c->base && c->base->root) lv_obj_set_style_opa(c->base->root, (lv_opa_t)((1 - .6f * p) * 255), 0);
+    /* 原型：底页 opacity 1-.6p（+scale .95）→ 固件：底页上叠 60% 的背景色遮罩，不缩放 */
+    if (c->base && c->base->root) veil_set(c->base, .6f * p, T.bg);
 }
 static void cont_done(void *ud)
 {
@@ -200,9 +214,8 @@ static void cont_done(void *ud)
 }
 static void wrap_clip(entry_t *e, lv_color_t tint, lv_obj_t **tint_out)
 {
+    /* 矩形裁剪容器：不开 clip_corner（圆角裁剪会生成离屏图层），原型 14→2px 的圆角在固件里省略 */
     lv_obj_t *clip = kui_obj(s_pages);
-    lv_obj_set_style_clip_corner(clip, true, 0);
-    lv_obj_set_style_radius(clip, 14, 0);
     lv_obj_set_parent(e->root, clip);
     e->clip = clip;
     lv_obj_t *t = kui_obj(clip);
@@ -256,8 +269,8 @@ void nav_back(void)
     s_dead = cur;
     mount(prev);
     sync_system();
-    lv_obj_move_background(prev->root);
     if (cur.via == VIA_APP) {
+        lv_obj_move_background(prev->root);
         lv_area_t r; lv_color_t tint = cur.tint; bool have = false;
         if (s_icon_rect && s_icon_rect(cur.def->id, &r, &tint)) have = true;
         else if (cur.has_from) { r = cur.from; have = false; }
@@ -269,6 +282,7 @@ void nav_back(void)
             s_trans = kanim_start(1, 0, 0, 520, .92f, cont_apply, cont_done, &s_cont);
             return;
         }
+        lv_obj_move_foreground(prev->root);
         s_sub = (sub_t){prev, &s_dead, -1, true};
         s_trans = kanim_start(0, 1, 0, 800, 1.f, sub_apply, sub_done, &s_sub);
         return;
@@ -279,6 +293,7 @@ void nav_back(void)
 
 void nav_home(void)
 {
+    kui_overlays_close();   /* r2：菜单、弹窗、键盘随回桌面一起关闭 */
     finish_pending();
     while (s_n > 1) { unmount(&s_stack[s_n - 1]); s_n--; }
     if (s_n == 1 && !s_stack[0].root) mount(&s_stack[0]);

@@ -9,10 +9,10 @@
 extern void nav_back_cb(lv_event_t *e);
 
 static char s_expr[200];
-static double s_ans;
+static calc_val_t s_ans;          /* Ans 保留精确形式（如 √2），继续运算仍是精确值 */
 static bool s_deg = true, s_show_dec, s_done;
 static int s_pg;
-static double s_res; static bool s_res_ok;
+static calc_val_t s_res; static bool s_res_ok;
 static char s_qa[24] = "1", s_qb[24] = "-3", s_qc[24] = "2"; static int s_qf;
 
 static lv_obj_t *s_root, *s_track, *s_dots, *s_el, *s_rl, *s_dl, *s_degb, *s_qfld[3], *s_qres;
@@ -22,17 +22,17 @@ static void draw_disp(void)
     if (!s_el) return;
     lv_label_set_text(s_el, s_done ? s_expr : "");
     char ex[64] = "", de[64] = "";
-    double v;
-    bool ok = s_expr[0] && calc_eval(s_expr, s_deg, s_ans, &v);
+    calc_val_t v;
+    bool ok = s_expr[0] && calc_eval_x(s_expr, s_deg, &s_ans, &v);
     if (s_done) {
         if (!s_res_ok) { lv_label_set_text(s_rl, "错误"); lv_label_set_text(s_dl, ""); return; }
-        bool has_dot = strchr(s_expr, '.') != NULL;
-        calc_format(s_res, has_dot, ex, sizeof ex, de, sizeof de);
-        if (ex[0] && !s_show_dec) { lv_label_set_text(s_rl, ex); char b[80]; snprintf(b, sizeof b, "≈ %s", de); lv_label_set_text(s_dl, b); }
+        bool has_dot = strchr(s_expr, '.') != NULL;   /* 输入里有小数点时优先显示小数（原型 present()） */
+        calc_present(&s_res, has_dot, ex, sizeof ex, de, sizeof de);
+        if (ex[0] && !s_show_dec && !has_dot) { lv_label_set_text(s_rl, ex); char b[80]; snprintf(b, sizeof b, "≈ %s", de); lv_label_set_text(s_dl, b); }
         else { lv_label_set_text(s_rl, de); lv_label_set_text(s_dl, ex[0] ? ex : ""); }
     } else {
         /* 实时预览 */
-        if (ok) { calc_format(v, true, ex, sizeof ex, de, sizeof de); char b[80]; snprintf(b, sizeof b, "= %s", de); lv_label_set_text(s_dl, b); }
+        if (ok) { calc_present(&v, false, ex, sizeof ex, de, sizeof de); char b[80]; snprintf(b, sizeof b, "= %s", ex[0] && !strchr(s_expr, '.') ? ex : de); lv_label_set_text(s_dl, b); }
         else lv_label_set_text(s_dl, "");
         lv_label_set_text(s_rl, s_expr[0] ? s_expr : "0");
     }
@@ -60,7 +60,7 @@ static void bksp(void)
 static void equals(void)
 {
     if (!s_expr[0]) return;
-    s_res_ok = calc_eval(s_expr, s_deg, s_ans, &s_res);
+    s_res_ok = calc_eval_x(s_expr, s_deg, &s_ans, &s_res);
     if (s_res_ok) s_ans = s_res;
     s_done = true; s_show_dec = false;
     draw_disp();
@@ -126,17 +126,6 @@ static void qkey(lv_event_t *e)
     else if (n < 20) strcat(f, k);
     quad_draw();
 }
-static double parse_coef(const char *s, bool *ok)
-{
-    double n = 0, d = 1; *ok = true;
-    const char *sl = strchr(s, '/');
-    char *end;
-    n = strtod(s, &end);
-    if (end == s) { *ok = false; return 0; }
-    if (sl) { d = strtod(sl + 1, &end); if (d == 0) { *ok = false; return 0; } }
-    return n / d;
-}
-static void fmt_num(double v, char *o, size_t c) { char ex[48], de[48]; calc_format(v, false, ex, sizeof ex, de, sizeof de); snprintf(o, c, "%s", ex[0] ? ex : de); }
 static void quad_draw(void)
 {
     if (!s_qres) return;
@@ -147,27 +136,25 @@ static void quad_draw(void)
         lv_obj_set_style_bg_color(s_qfld[i], i == s_qf ? T.primary_c : T.sc_high, 0);
     }
     lv_obj_clean(s_qres);
-    bool o1, o2, o3;
-    double a = parse_coef(s_qa, &o1), b = parse_coef(s_qb, &o2), c = parse_coef(s_qc, &o3);
-    calc_quad_t q;
-    char line[96], x1[48], x2[48];
+    char line[96];
     #define ROW(k, v) do { lv_obj_t *r = kui_obj(s_qres); lv_obj_set_size(r, lv_pct(100), 20); \
         lv_obj_t *kl = kui_label(r, k, &kobi_font_b12, T.primary); lv_obj_align(kl, LV_ALIGN_LEFT_MID, 0, 0); \
         lv_obj_t *vl = kui_label(r, v, F_BODY_S, T.on_surface); lv_obj_align(vl, LV_ALIGN_LEFT_MID, 40, 0); lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT); lv_obj_set_width(vl, 160); } while (0)
-    if (!o1 || !o2 || !o3) { ROW("", "请输入 a、b、c"); return; }
-    if (calc_quadratic(a, b, c, &q) < 0) { ROW("", "a 不能为 0"); return; }
-    fmt_num(q.x1, x1, sizeof x1); fmt_num(q.x2, x2, sizeof x2);
-    if (q.n == 2) { ROW("x₁", x1); ROW("x₂", x2); }
-    else if (q.n == 1) { ROW("x", x1); }
+    if (!s_qa[0] || !s_qb[0] || !s_qc[0]) { ROW("", "请输入 a、b、c"); return; }
+    calc_quadx_t q;
+    int n = calc_quad_x(s_qa, s_qb, s_qc, &q);   /* 有理系数 → 精确根（如 (3−√5)/2） */
+    if (n == -2) { ROW("", "系数请输入整数、小数或分数"); return; }
+    if (n < 0) { ROW("", "a 不能为 0"); return; }
+    if (n == 2) { ROW("x₁", q.s_x1); ROW("x₂", q.s_x2); }
+    else if (n == 1) { ROW("x", q.s_x1); }
     else ROW("x", "无实数根");
-    fmt_num(q.delta, line, sizeof line); ROW("Δ", line);
-    char vx[48], vy[48]; fmt_num(q.vx, vx, sizeof vx); fmt_num(q.vy, vy, sizeof vy);
-    snprintf(line, sizeof line, "(%s, %s)", vx, vy); ROW("顶点", line);
-    bool up = a > 0;
-    if (q.n == 2) {
-        char in[96], out[96]; snprintf(in, sizeof in, "%s < x < %s", x1, x2); snprintf(out, sizeof out, "x < %s 或 x > %s", x1, x2);
+    ROW("Δ", q.s_delta);
+    snprintf(line, sizeof line, "(%s, %s)", q.s_axis, q.s_vy); ROW("顶点", line);
+    bool up = s_qa[0] != '-' && strncmp(s_qa, "−", 3);
+    if (n == 2) {
+        char in[96], out[96]; snprintf(in, sizeof in, "%s < x < %s", q.s_x1, q.s_x2); snprintf(out, sizeof out, "x < %s 或 x > %s", q.s_x1, q.s_x2);
         ROW(">0", up ? out : in); ROW("<0", up ? in : out);
-    } else if (q.n == 1) { snprintf(line, sizeof line, "x ≠ %s", x1); ROW(">0", up ? line : "∅"); ROW("<0", up ? "∅" : line); }
+    } else if (n == 1) { snprintf(line, sizeof line, "x ≠ %s", q.s_x1); ROW(">0", up ? line : "∅"); ROW("<0", up ? "∅" : line); }
     else { ROW(">0", up ? "R" : "∅"); ROW("<0", up ? "∅" : "R"); }
     #undef ROW
 }
@@ -247,7 +234,7 @@ static void create(lv_obj_t *root, void *param)
     s_el = kui_label(root, "", &kobi_font_r13, T.on_surface_var);
     lv_obj_set_width(s_el, 260); lv_obj_set_style_text_align(s_el, LV_TEXT_ALIGN_RIGHT, 0); lv_label_set_long_mode(s_el, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(s_el, 52, 14);
-    s_rl = kui_label(root, "", &kobi_font_r20, T.on_surface);
+    s_rl = kui_label(root, "", &kobi_font_r26, T.on_surface);   /* 原型显示区约 26px */
     lv_label_set_long_mode(s_rl, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_rl, 200); lv_obj_set_style_text_align(s_rl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(s_rl, 112, 32);

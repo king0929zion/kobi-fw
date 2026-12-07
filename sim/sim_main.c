@@ -13,6 +13,7 @@ static uint16_t FB[240][320];
 static uint8_t BUF[320 * 240 * 2];
 static uint64_t flushed_px;          /* 统计：送屏像素数 */
 static int flush_calls;
+static uint32_t sim_frames;
 static lv_display_t *disp;
 static lv_point_t ptr; static bool ptr_down;
 extern int sim_brightness;
@@ -24,6 +25,7 @@ static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
         memcpy(&FB[y][a->x1], px + (size_t)(y - a->y1) * w * 2, (size_t)w * 2);
     flushed_px += (uint64_t)w * lv_area_get_height(a);
     flush_calls++;
+    if (lv_display_flush_is_last(d)) sim_frames++;
     lv_display_flush_ready(d);
 }
 static void read_ptr(lv_indev_t *i, lv_indev_data_t *d) { (void)i; d->point = ptr; d->state = ptr_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
@@ -98,9 +100,43 @@ int main(int argc, char **argv)
             }
         }
         else if (!strcmp(cmd, "back")) nav_back();
+        else if (!strcmp(cmd, "overlay")) {
+            sscanf(line, "%*s %127s", a);
+            if (!strcmp(a, "confirm")) kui_confirm("删除这段会话？", "删除后无法恢复。", "删除", true, NULL, NULL);
+            else if (!strcmp(a, "menu")) { static const char *const L[] = {"打开", "移到最前", "删除"}, *const I[] = {"apps", "up", "del"}; kui_menu(160, 90, L, I, 3, 2, NULL, NULL); }
+            else if (!strcmp(a, "dialog")) { static const char *const L[] = {"仍然保存", "重试"}; static const btn_style_t S[] = {BTN_TEXT, BTN_PTONAL}; kui_dialog_show(kui_dialog("连接失败", "HTTP 401。可以检查地址和密钥后重试。", L, S, 2, NULL, NULL)); }
+            else if (!strcmp(a, "toast")) kui_toast("已清理临时缓存");
+            else if (!strcmp(a, "banner")) { extern void kui_banner(const char *, const char *, const char *); kui_banner("timer", "计时结束", "05:00 计时已完成"); }
+        }
+        else if (!strcmp(cmd, "kbtype")) { sscanf(line, "%*s %127s", a); extern void kui_kb_test_type(const char *); kui_kb_test_type(a); }
         else if (!strcmp(cmd, "press")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; ptr_down = true; step(20); }
         else if (!strcmp(cmd, "move")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; step(16); }
         else if (!strcmp(cmd, "release")) { ptr_down = false; step(20); }
+        else if (!strcmp(cmd, "audit")) {
+            /* 无阴影自检：遍历当前全部对象，各部件 × 各状态读取计算后的 shadow/outline */
+            sscanf(line, "%*s %127s", a);
+            static char log[8192]; int nobj = 0;
+            int bad = kui_shadow_audit(log, sizeof log, &nobj);
+            printf("AUDIT %s: 对象 %d 个，阴影/描边违规 %d 处\n%s", a, nobj, bad, log);
+        }
+        else if (!strcmp(cmd, "selftest")) {
+            /* 自检的自检：故意放一个带阴影的对象，确认能被查出来 */
+            lv_obj_t *o = lv_obj_create(lv_screen_active()); lv_obj_remove_style_all(o);
+            lv_obj_set_style_shadow_width(o, 8, 0); lv_obj_set_style_shadow_opa(o, 60, 0);
+            lv_obj_t *o2 = lv_obj_create(lv_screen_active()); lv_obj_remove_style_all(o2);
+            lv_obj_set_style_outline_width(o2, 2, LV_STATE_FOCUSED); lv_obj_set_style_outline_opa(o2, 255, LV_STATE_FOCUSED);
+            static char log[2048]; int bad = kui_shadow_audit(log, sizeof log, NULL);
+            printf("SELFTEST 故意加入 1 个阴影对象 + 1 个聚焦描边对象 → 查出 %d 处%s\n", bad, bad >= 2 ? "（通过）" : "（失败）");
+            lv_obj_delete(o); lv_obj_delete(o2);
+        }
+        else if (!strcmp(cmd, "fps")) {
+            /* 实测：接下来 N 毫秒虚拟时间内，每帧主机渲染耗时 → 估算帧率（不含 SPI 传输） */
+            sscanf(line, "%*s %d %127s", &x, a);
+            flushed_px = 0; flush_calls = 0; cpu_ms = 0;
+            uint32_t frames0 = sim_frames; step(x);
+            int fr = (int)(sim_frames - frames0);
+            printf("FPS %s: %d ms 内刷新 %d 帧（LVGL 定时 %.1f fps），送屏 %.0f 像素/帧，主机渲染 %.2f ms/帧\n", a, x, fr, fr * 1000.0 / x, fr ? flushed_px / (double)fr : 0, fr ? cpu_ms / fr : 0);
+        }
         else if (!strcmp(cmd, "shot")) { sscanf(line, "%*s %127s", a); shot(argv[2], a); }
         else if (!strcmp(cmd, "stats")) {
             /* 统计接下来 N 毫秒的刷新数据量 → 估算 SPI 带宽占用 */

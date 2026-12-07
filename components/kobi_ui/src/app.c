@@ -126,6 +126,8 @@ void kui_banner(const char *icon, const char *title, const char *text)
 void kui_start(void)
 {
     kobi_settings_load(&g_set, &KV);
+    kui_ai_load();       /* 多服务商配置（/data/ai.json），同步默认服务商到 g_set */
+    kui_noshadow_install();
     kui_theme_apply(g_set.theme == 1);
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_text_font(scr, F_BODY_M, 0);

@@ -17,6 +17,30 @@ static bool s_sheet_open;
 static void build(void);
 static time_t now_t(void) { struct tm tm; hal_time_now(&tm); return mktime(&tm); }
 
+/* 磁盘缓存 /data/wx_cache.json：首行「时间戳 城市」，其后为 open-meteo 原始返回（存储页「清理临时缓存」会删除） */
+static void cache_path(char *p, size_t c) { snprintf(p, c, "%s/wx_cache.json", hal_data_dir()); }
+static void cache_write(const char *body)
+{
+    char p[96]; cache_path(p, sizeof p);
+    FILE *f = fopen(p, "wb"); if (!f) return;
+    fprintf(f, "%lld %s\n", (long long)now_t(), g_set.city); fputs(body, f); fclose(f);
+}
+static bool cache_read(void)
+{
+    char p[96]; cache_path(p, sizeof p);
+    FILE *f = fopen(p, "rb"); if (!f) return false;
+    long long ts = 0; char city[64] = "";
+    if (fscanf(f, "%lld %63[^\n]\n", &ts, city) != 2 || strcmp(city, g_set.city) || !wx_cache_valid((time_t)ts, now_t())) { fclose(f); return false; }
+    long st = ftell(f); fseek(f, 0, SEEK_END); long n = ftell(f) - st; fseek(f, st, SEEK_SET);
+    bool ok = false;
+    if (n > 0 && n < 256 * 1024) {
+        char *b = (char *)malloc((size_t)n + 1);
+        if (b) { size_t r = fread(b, 1, (size_t)n, f); b[r] = 0; wx_data_t w; if (wx_parse_forecast(b, &w)) { s_wx = w; s_fetched = (time_t)ts; snprintf(s_wx_city, sizeof s_wx_city, "%s", city); ok = true; } free(b); }
+    }
+    fclose(f);
+    return ok;
+}
+void weather_cache_clear(void) { char p[96]; cache_path(p, sizeof p); remove(p); }
 static void got(int status, const char *body, size_t len, void *ud)
 {
     (void)len; (void)ud;
@@ -24,6 +48,7 @@ static void got(int status, const char *body, size_t len, void *ud)
     wx_data_t w;
     if (status == 200 && body && wx_parse_forecast(body, &w)) {
         s_wx = w; s_fetched = now_t(); s_err[0] = 0;
+        cache_write(body);
         snprintf(s_wx_city, sizeof s_wx_city, "%s", g_set.city);
         if (s_toast) { struct tm tm; hal_time_now(&tm); char b[32]; snprintf(b, sizeof b, "已更新 %02d:%02d", tm.tm_hour, tm.tm_min); lv_label_set_text(s_toast, b); }
     } else {
@@ -36,6 +61,7 @@ static void fetch(bool force)
 {
     if (s_loading) return;
     if (!force && s_fetched && wx_cache_valid(s_fetched, now_t()) && !strcmp(s_wx_city, g_set.city)) return;
+    if (!force && cache_read()) return;
     s_loading = true;
     if (s_toast) lv_label_set_text(s_toast, "正在更新");
     char url[400];

@@ -37,6 +37,10 @@
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
+#include "host/ble_store.h"
+#include "host/util/util.h"
+#include "esp_random.h"
+void ble_store_config_init(void);
 #include "services/gap/ble_svc_gap.h"
 
 static const char *TAG = "hal";
@@ -291,7 +295,7 @@ static int gap_ev(struct ble_gap_event *ev, void *arg)
         int k;
         for (k = 0; k < s_nb; k++) if (!strcmp(s_bdev[k].addr, addr)) break;
         if (k == s_nb && s_nb < 24) { s_nb++; memset(&s_bdev[k], 0, sizeof s_bdev[k]); snprintf(s_bdev[k].addr, 18, "%s", addr); }
-        if (k < 24) { s_bdev[k].rssi = ev->disc.rssi; if (name[0]) snprintf(s_bdev[k].name, 32, "%s", name); }
+        if (k < 24) { s_bdev[k].rssi = ev->disc.rssi; s_bdev[k].addr_type = ev->disc.addr.type; if (name[0]) snprintf(s_bdev[k].name, 32, "%s", name); }
         xSemaphoreGive(s_bmx);
         static uint32_t last;
         uint32_t now = xTaskGetTickCount();
@@ -309,6 +313,15 @@ void hal_ble_enable(bool on)
     if (on && !s_ble_inited) {
         if (nimble_port_init() != ESP_OK) { ESP_LOGW(TAG, "NimBLE 初始化失败"); return; }
         ble_hs_cfg.sync_cb = ble_sync;
+        /* r2：配对（绑定）。显示屏可显示配对码并用按钮确认 → 数字比较；对方无输入输出时退回 Just Works */
+        ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO;
+        ble_hs_cfg.sm_bonding = 1;
+        ble_hs_cfg.sm_mitm = 1;
+        ble_hs_cfg.sm_sc = 1;
+        ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+        ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+        ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+        ble_store_config_init();   /* 绑定信息存内存（未开 NIMBLE_NVS_PERSIST）；已配对列表另存 /data/bt_paired.json */
         nimble_port_freertos_init(ble_host_task);
         s_ble_inited = true;
     }
@@ -328,8 +341,82 @@ void hal_ble_scan_async(int seconds, hal_ble_cb_t cb, void *ud)
     if (ble_gap_disc(own, seconds * 1000, &dp, gap_ev, NULL) != 0) ble_report(true);
 }
 
+/* ================= BLE 配对 ================= */
+typedef struct { hal_passkey_cb_t pk; hal_result_cb_t cb; void *ud; uint16_t conn; bool active; uint32_t code; bool ok; char msg[48]; } pair_t;
+static pair_t s_pair;
+static bool parse_addr(const char *s, uint8_t type, ble_addr_t *a)
+{
+    unsigned v[6];
+    if (sscanf(s, "%x:%x:%x:%x:%x:%x", &v[5], &v[4], &v[3], &v[2], &v[1], &v[0]) != 6) return false;
+    a->type = type; for (int i = 0; i < 6; i++) a->val[i] = (uint8_t)v[i];
+    return true;
+}
+static void pair_done_ui(void *p) { (void)p; pair_t q = s_pair; s_pair.active = false; if (q.cb) q.cb(q.ok, q.msg, q.ud); }
+static void pair_finish(bool ok, const char *msg)
+{
+    if (!s_pair.active) return;
+    s_pair.ok = ok; snprintf(s_pair.msg, sizeof s_pair.msg, "%s", msg ? msg : "");
+    hal_ui_post(pair_done_ui, NULL);
+}
+static void pk_ui(void *p) { (void)p; if (s_pair.pk) s_pair.pk(s_pair.code, s_pair.ud); else hal_ble_passkey_reply(true); }
+static int pair_ev(struct ble_gap_event *ev, void *arg)
+{
+    (void)arg;
+    switch (ev->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (ev->connect.status) { pair_finish(false, "连接失败"); break; }
+        s_pair.conn = ev->connect.conn_handle;
+        if (ble_gap_security_initiate(s_pair.conn) != 0) { ble_gap_terminate(s_pair.conn, BLE_ERR_REM_USER_CONN_TERM); pair_finish(false, "对方不支持配对"); }
+        break;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        pair_finish(ev->enc_change.status == 0, ev->enc_change.status == 0 ? "" : "配对被拒绝");
+        ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        break;
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+        if (ev->passkey.params.action == BLE_SM_IOACT_NUMCMP) { s_pair.code = ev->passkey.params.numcmp; hal_ui_post(pk_ui, NULL); }
+        else if (ev->passkey.params.action == BLE_SM_IOACT_DISP) {
+            struct ble_sm_io io = {.action = BLE_SM_IOACT_DISP, .passkey = (uint32_t)(esp_random() % 1000000)};
+            s_pair.code = io.passkey; ble_sm_inject_io(s_pair.conn, &io); hal_ui_post(pk_ui, NULL);
+        }
+        break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) ble_store_util_delete_peer(&d.peer_id_addr);
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    case BLE_GAP_EVENT_DISCONNECT:
+        pair_finish(false, "连接已断开");
+        break;
+    default: break;
+    }
+    return 0;
+}
+void hal_ble_passkey_reply(bool accept)
+{
+    if (!s_pair.active) return;
+    struct ble_sm_io io = {.action = BLE_SM_IOACT_NUMCMP, .numcmp_accept = accept};
+    ble_sm_inject_io(s_pair.conn, &io);
+    if (!accept) pair_finish(false, "已取消配对");
+}
+void hal_ble_pair_async(const char *addr, uint8_t type, hal_passkey_cb_t pk, hal_result_cb_t cb, void *ud)
+{
+    ble_addr_t a;
+    if (!s_ble_synced || !parse_addr(addr, type, &a)) { if (cb) cb(false, "蓝牙未就绪", ud); return; }
+    if (s_pair.active) { if (cb) cb(false, "正在配对其他设备", ud); return; }
+    memset(&s_pair, 0, sizeof s_pair);
+    s_pair.pk = pk; s_pair.cb = cb; s_pair.ud = ud; s_pair.active = true;
+    ble_gap_disc_cancel();
+    uint8_t own; ble_hs_id_infer_auto(0, &own);
+    if (ble_gap_connect(own, &a, 10000, NULL, pair_ev, NULL) != 0) { s_pair.active = false; if (cb) cb(false, "无法连接", ud); }
+}
+void hal_ble_unpair(const char *addr, uint8_t type)
+{
+    ble_addr_t a;
+    if (s_ble_synced && parse_addr(addr, type, &a)) ble_gap_unpair(&a);
+}
+
 /* ================= HTTP GET ================= */
-typedef struct { char url[420]; hal_http_cb_t cb; void *ud; int status; char *body; size_t len, cap; } get_job_t;
+typedef struct { char url[420]; char auth[230]; hal_http_cb_t cb; void *ud; int status; char *body; size_t len, cap; } get_job_t;
 static esp_err_t get_ev(esp_http_client_event_t *e)
 {
     get_job_t *j = (get_job_t *)e->user_data;
@@ -351,6 +438,7 @@ static void get_task(void *p)
     esp_http_client_config_t c = {.url = j->url, .event_handler = get_ev, .user_data = j, .timeout_ms = 12000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048};
     esp_http_client_handle_t h = esp_http_client_init(&c);
     j->status = -1;
+    if (h && j->auth[0]) esp_http_client_set_header(h, "Authorization", j->auth);
     if (h && esp_http_client_perform(h) == ESP_OK) j->status = esp_http_client_get_status_code(h);
     if (h) esp_http_client_cleanup(h);
     hal_ui_post(get_ui, j);
@@ -360,6 +448,13 @@ void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud)
 {
     get_job_t *j = (get_job_t *)calloc(1, sizeof(get_job_t));
     snprintf(j->url, sizeof j->url, "%s", url); j->cb = cb; j->ud = ud;
+    xTaskCreate(get_task, "hget", 8192, j, 5, NULL);
+}
+void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud)
+{
+    get_job_t *j = (get_job_t *)calloc(1, sizeof(get_job_t));
+    snprintf(j->url, sizeof j->url, "%s", url); j->cb = cb; j->ud = ud;
+    if (bearer && *bearer) snprintf(j->auth, sizeof j->auth, "Bearer %s", bearer);
     xTaskCreate(get_task, "hget", 8192, j, 5, NULL);
 }
 

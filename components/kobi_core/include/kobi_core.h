@@ -25,6 +25,7 @@ typedef struct {
     int  shape;           /* 0..5（Bloub 卵石 云朵 软方 胶囊 水滴） */
     int  personality;     /* 0 温柔 1 活泼 2 平静 3 调皮 */
     int  voice;           /* 0 软糯 1 清亮 2 温和 3 元气 */
+    int  lang;            /* 0 简体中文 1 English 2 自动（AI 回复语言） */
     /* OpenAI 兼容 API */
     char ai_base[160];
     char ai_key[200];
@@ -74,6 +75,8 @@ bool wx_cache_valid(time_t fetched_at, time_t now);   /* 30 分钟缓存 */
 #define AI_EMO_N 7
 /* 构造 messages JSON（含系统提示 + 最近历史）。roles: 0=user 1=assistant */
 char *ai_build_messages(const char *kobi_name, const char *const *texts, const int *roles, int n);
+/* r2：带语言（0 中文 1 英文 2 自动）与长期记忆 */
+char *ai_build_messages2(const char *kobi_name, int lang, const char *const *memories, int nmem, const char *const *texts, const int *roles, int n);
 /* 构造 chat/completions 请求体（stream=true） */
 char *ai_build_chat_body(const char *model, const char *messages_json);
 /* SSE 增量解析器 */

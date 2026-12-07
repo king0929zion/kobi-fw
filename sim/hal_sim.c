@@ -50,16 +50,27 @@ bool hal_ble_enabled(void) { return s_b; }
 void hal_ble_scan_async(int sec, hal_ble_cb_t cb, void *ud)
 {
     (void)sec;
-    static const hal_ble_dev_t d[] = {{"Kobi Buds", "A4:C1:38:11:22:33", -48}, {"Mi Band 8", "C8:0F:10:AA:BB:01", -63}, {"", "5F:21:9A:0C:44:E2", -80}};
-    cb(d, 3, true, ud);
+    static const hal_ble_dev_t d[] = {{"Kobi Buds", "A4:C1:38:11:22:33", -48, 0}, {"书房音箱", "D2:11:5E:60:7A:10", -55, 0}, {"Mi Band 8", "C8:0F:10:AA:BB:01", -63, 1}, {"Zion 的手机", "5F:21:9A:0C:44:E2", -70, 1}};
+    cb(d, 4, true, ud);
 }
 
+static hal_result_cb_t s_pcb; static void *s_pud;
+void hal_ble_pair_async(const char *addr, uint8_t t, hal_passkey_cb_t pk, hal_result_cb_t cb, void *ud) { (void)addr; (void)t; s_pcb = cb; s_pud = ud; if (pk) pk(123456, ud); else hal_ble_passkey_reply(true); }
+void hal_ble_passkey_reply(bool accept) { if (s_pcb) { hal_result_cb_t c = s_pcb; s_pcb = NULL; c(accept, accept ? "" : "已取消配对", s_pud); } }
+void hal_ble_unpair(const char *addr, uint8_t t) { (void)addr; (void)t; }
 /* ---------- HTTP：模拟器从本地 fixture 读 ---------- */
 static char *slurp(const char *p, size_t *n)
 {
     FILE *f = fopen(p, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
     char *b = malloc(l + 1); fread(b, 1, l, f); b[l] = 0; fclose(f); if (n) *n = l; return b;
+}
+void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud)
+{
+    /* 模拟器没有网络：/models 返回固定列表（仅用于界面截图与流程测试） */
+    (void)bearer;
+    if (strstr(url, "/models")) { const char *b = "{\"data\":[{\"id\":\"gpt-4o-mini\"},{\"id\":\"gpt-4o\"}]}"; cb(200, b, strlen(b), ud); return; }
+    cb(-1, NULL, 0, ud);
 }
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud)
 {

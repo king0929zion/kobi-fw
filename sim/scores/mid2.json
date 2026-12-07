@@ -1,0 +1,452 @@
+{
+ "light": {
+  "01-desktop": {
+   "mae": 1.13,
+   "ssim": 0.9988,
+   "score": 1.24
+  },
+  "02-ai": {
+   "mae": 2.47,
+   "ssim": 0.9628,
+   "score": 6.18
+  },
+  "03-apps": {
+   "mae": 6.44,
+   "ssim": 0.9096,
+   "score": 15.48
+  },
+  "04-control": {
+   "mae": 9.63,
+   "ssim": 0.9045,
+   "score": 19.18
+  },
+  "05-notif": {
+   "mae": 3.0,
+   "ssim": 0.9673,
+   "score": 6.28
+  },
+  "06-clock": {
+   "mae": 12.64,
+   "ssim": 0.8609,
+   "score": 26.55
+  },
+  "07-weather": {
+   "mae": 15.92,
+   "ssim": 0.7768,
+   "score": 38.23
+  },
+  "08-notes": {
+   "mae": 10.08,
+   "ssim": 0.7986,
+   "score": 30.23
+  },
+  "09-noteEdit": {
+   "mae": 6.82,
+   "ssim": 0.8917,
+   "score": 17.65
+  },
+  "10-timer": {
+   "mae": 18.09,
+   "ssim": 0.747,
+   "score": 43.39
+  },
+  "11-timerSet": {
+   "mae": 7.58,
+   "ssim": 0.8324,
+   "score": 24.34
+  },
+  "12-calendar": {
+   "mae": 10.22,
+   "ssim": 0.7908,
+   "score": 31.13
+  },
+  "13-eventEdit": {
+   "mae": 9.18,
+   "ssim": 0.7795,
+   "score": 31.22
+  },
+  "14-calc": {
+   "mae": 7.56,
+   "ssim": 0.8291,
+   "score": 24.65
+  },
+  "15-pomo": {
+   "mae": 15.79,
+   "ssim": 0.8349,
+   "score": 32.3
+  },
+  "16-pomoSet": {
+   "mae": 12.93,
+   "ssim": 0.6779,
+   "score": 45.13
+  },
+  "17-draw": {
+   "mae": 3.31,
+   "ssim": 0.9211,
+   "score": 11.2
+  },
+  "18-drawGallery": {
+   "mae": 2.56,
+   "ssim": 0.9808,
+   "score": 4.48
+  },
+  "19-store": {
+   "mae": 16.47,
+   "ssim": 0.6663,
+   "score": 49.84
+  },
+  "20-storeDetail": {
+   "mae": 21.11,
+   "ssim": 0.7676,
+   "score": 44.35
+  },
+  "21-storeSearch": {
+   "mae": 7.52,
+   "ssim": 0.7661,
+   "score": 30.91
+  },
+  "22-storeApps": {
+   "mae": 4.07,
+   "ssim": 0.9457,
+   "score": 9.5
+  },
+  "23-settings": {
+   "mae": 5.79,
+   "ssim": 0.9216,
+   "score": 13.63
+  },
+  "24-personal": {
+   "mae": 4.45,
+   "ssim": 0.9565,
+   "score": 8.8
+  },
+  "25-appearance": {
+   "mae": 16.08,
+   "ssim": 0.7881,
+   "score": 37.27
+  },
+  "26-kname": {
+   "mae": 10.39,
+   "ssim": 0.8694,
+   "score": 23.45
+  },
+  "27-persona": {
+   "mae": 8.75,
+   "ssim": 0.7995,
+   "score": 28.8
+  },
+  "28-voice": {
+   "mae": 5.89,
+   "ssim": 0.9087,
+   "score": 15.02
+  },
+  "29-aisvc": {
+   "mae": 4.75,
+   "ssim": 0.9497,
+   "score": 9.78
+  },
+  "30-models": {
+   "mae": 3.23,
+   "ssim": 0.9796,
+   "score": 5.26
+  },
+  "31-defmodel": {
+   "mae": 6.77,
+   "ssim": 0.8825,
+   "score": 18.52
+  },
+  "32-voicesvc": {
+   "mae": 4.23,
+   "ssim": 0.9599,
+   "score": 8.24
+  },
+  "33-stt": {
+   "mae": 5.89,
+   "ssim": 0.9147,
+   "score": 14.42
+  },
+  "34-tts": {
+   "mae": 6.33,
+   "ssim": 0.8999,
+   "score": 16.34
+  },
+  "35-memory": {
+   "mae": 3.62,
+   "ssim": 0.9695,
+   "score": 6.67
+  },
+  "36-chats": {
+   "mae": 3.07,
+   "ssim": 0.9723,
+   "score": 5.84
+  },
+  "37-ltm": {
+   "mae": 6.35,
+   "ssim": 0.9059,
+   "score": 15.77
+  },
+  "38-network": {
+   "mae": 3.66,
+   "ssim": 0.969,
+   "score": 6.77
+  },
+  "39-wifi": {
+   "mae": 10.31,
+   "ssim": 0.7818,
+   "score": 32.13
+  },
+  "40-bt": {
+   "mae": 6.56,
+   "ssim": 0.9119,
+   "score": 15.37
+  },
+  "41-display": {
+   "mae": 11.1,
+   "ssim": 0.7723,
+   "score": 33.86
+  },
+  "42-storage": {
+   "mae": 15.67,
+   "ssim": 0.7061,
+   "score": 45.06
+  },
+  "43-about": {
+   "mae": 9.68,
+   "ssim": 0.871,
+   "score": 22.58
+  },
+  "44-update": {
+   "mae": 3.16,
+   "ssim": 0.9755,
+   "score": 5.61
+  },
+  "45-keyboard": null,
+  "46-kbpw": null,
+  "47-city": null
+ },
+ "dark": {
+  "01-desktop": {
+   "mae": 2.73,
+   "ssim": 0.9943,
+   "score": 3.3
+  },
+  "02-ai": {
+   "mae": 3.93,
+   "ssim": 0.9592,
+   "score": 8.01
+  },
+  "03-apps": {
+   "mae": 6.35,
+   "ssim": 0.8938,
+   "score": 16.98
+  },
+  "04-control": {
+   "mae": 13.49,
+   "ssim": 0.8801,
+   "score": 25.48
+  },
+  "05-notif": {
+   "mae": 3.27,
+   "ssim": 0.9667,
+   "score": 6.6
+  },
+  "06-clock": {
+   "mae": 12.41,
+   "ssim": 0.8563,
+   "score": 26.78
+  },
+  "07-weather": {
+   "mae": 20.0,
+   "ssim": 0.7196,
+   "score": 48.04
+  },
+  "08-notes": {
+   "mae": 9.99,
+   "ssim": 0.7764,
+   "score": 32.35
+  },
+  "09-noteEdit": {
+   "mae": 7.33,
+   "ssim": 0.8833,
+   "score": 19.0
+  },
+  "10-timer": {
+   "mae": 23.43,
+   "ssim": 0.7233,
+   "score": 51.1
+  },
+  "11-timerSet": {
+   "mae": 9.2,
+   "ssim": 0.7963,
+   "score": 29.57
+  },
+  "12-calendar": {
+   "mae": 10.35,
+   "ssim": 0.7837,
+   "score": 31.98
+  },
+  "13-eventEdit": {
+   "mae": 9.56,
+   "ssim": 0.7383,
+   "score": 35.73
+  },
+  "14-calc": {
+   "mae": 8.28,
+   "ssim": 0.785,
+   "score": 29.79
+  },
+  "15-pomo": {
+   "mae": 19.26,
+   "ssim": 0.8071,
+   "score": 38.55
+  },
+  "16-pomoSet": {
+   "mae": 15.73,
+   "ssim": 0.6167,
+   "score": 54.06
+  },
+  "17-draw": {
+   "mae": 3.31,
+   "ssim": 0.9211,
+   "score": 11.2
+  },
+  "18-drawGallery": {
+   "mae": 2.89,
+   "ssim": 0.9725,
+   "score": 5.64
+  },
+  "19-store": {
+   "mae": 19.8,
+   "ssim": 0.6105,
+   "score": 58.75
+  },
+  "20-storeDetail": {
+   "mae": 36.86,
+   "ssim": 0.6522,
+   "score": 71.64
+  },
+  "21-storeSearch": {
+   "mae": 9.36,
+   "ssim": 0.7523,
+   "score": 34.13
+  },
+  "22-storeApps": {
+   "mae": 4.32,
+   "ssim": 0.9375,
+   "score": 10.57
+  },
+  "23-settings": {
+   "mae": 5.72,
+   "ssim": 0.9061,
+   "score": 15.11
+  },
+  "24-personal": {
+   "mae": 4.38,
+   "ssim": 0.9539,
+   "score": 8.98
+  },
+  "25-appearance": {
+   "mae": 17.8,
+   "ssim": 0.7452,
+   "score": 43.28
+  },
+  "26-kname": {
+   "mae": 13.03,
+   "ssim": 0.8201,
+   "score": 31.02
+  },
+  "27-persona": {
+   "mae": 10.58,
+   "ssim": 0.7747,
+   "score": 33.1
+  },
+  "28-voice": {
+   "mae": 5.44,
+   "ssim": 0.899,
+   "score": 15.54
+  },
+  "29-aisvc": {
+   "mae": 4.66,
+   "ssim": 0.9475,
+   "score": 9.91
+  },
+  "30-models": {
+   "mae": 3.27,
+   "ssim": 0.972,
+   "score": 6.07
+  },
+  "31-defmodel": {
+   "mae": 6.77,
+   "ssim": 0.8751,
+   "score": 19.25
+  },
+  "32-voicesvc": {
+   "mae": 4.21,
+   "ssim": 0.955,
+   "score": 8.71
+  },
+  "33-stt": {
+   "mae": 6.16,
+   "ssim": 0.9076,
+   "score": 15.4
+  },
+  "34-tts": {
+   "mae": 6.86,
+   "ssim": 0.8905,
+   "score": 17.81
+  },
+  "35-memory": {
+   "mae": 3.74,
+   "ssim": 0.9645,
+   "score": 7.29
+  },
+  "36-chats": {
+   "mae": 3.38,
+   "ssim": 0.9643,
+   "score": 6.94
+  },
+  "37-ltm": {
+   "mae": 6.12,
+   "ssim": 0.8815,
+   "score": 17.97
+  },
+  "38-network": {
+   "mae": 3.8,
+   "ssim": 0.9639,
+   "score": 7.42
+  },
+  "39-wifi": {
+   "mae": 15.45,
+   "ssim": 0.6979,
+   "score": 45.66
+  },
+  "40-bt": {
+   "mae": 8.76,
+   "ssim": 0.8713,
+   "score": 21.63
+  },
+  "41-display": {
+   "mae": 14.8,
+   "ssim": 0.7414,
+   "score": 40.66
+  },
+  "42-storage": {
+   "mae": 16.88,
+   "ssim": 0.6798,
+   "score": 48.9
+  },
+  "43-about": {
+   "mae": 8.85,
+   "ssim": 0.8577,
+   "score": 23.08
+  },
+  "44-update": {
+   "mae": 3.63,
+   "ssim": 0.9668,
+   "score": 6.96
+  },
+  "45-keyboard": null,
+  "46-kbpw": null,
+  "47-city": null
+ }
+}

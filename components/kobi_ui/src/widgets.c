@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 kobi_settings_t g_set;
 
@@ -10,28 +11,59 @@ uint32_t kui_ms(void) { return lv_tick_get(); }
 float kui_now(void) { return lv_tick_get() / 1000.f; }
 float kui_rnd(float a, float b) { return a + (b - a) * (float)rand() / (float)RAND_MAX; }
 
-/* ---------- 共享样式：按压形变用弹簧近似的过渡 ---------- */
+/* ---------- 共享样式：按压形变 = 原型 CSS 的弹簧缓动（core.js springEasing） ----------
+ * fast {k:1400,z:.62} 350 ms（圆角、尺寸，带约 7% 回弹）；颜色用不回弹的同时长曲线（LVGL 颜色插值不能越界）。
+ * 不再过渡 transform_scale：缩放会让 LVGL 生成离屏图层，C5 无 GPU，按压缩放改为只做圆角形变。 */
 static lv_style_transition_dsc_t s_tr_fast;
-static const lv_style_prop_t s_tr_props[] = {LV_STYLE_RADIUS, LV_STYLE_BG_COLOR, LV_STYLE_TRANSFORM_SCALE_X, LV_STYLE_TRANSFORM_SCALE_Y, 0};
+static const lv_style_prop_t s_tr_props[] = {LV_STYLE_RADIUS, LV_STYLE_BG_COLOR, LV_STYLE_WIDTH, LV_STYLE_HEIGHT, LV_STYLE_TEXT_COLOR, LV_STYLE_IMAGE_RECOLOR, 0};
 static bool s_tr_init;
-static int32_t spring_path(const lv_anim_t *a)
+#define SPN 64
+static int16_t s_spr_tab[3][SPN + 1];   /* fast def slow，值 ×1024 */
+static const uint16_t s_spr_dur[3] = {350, 400, 550};
+static void spr_tables(void)
 {
-    /* 临界附近阻尼的弹簧曲线（z=.9），比 ease-out 更“软” */
-    int32_t t = lv_map(a->act_time, 0, a->duration, 0, 1024);
-    float x = t / 1024.f;
-    float w = 9.f;
-    float y = 1.f - (1.f + w * x) * __builtin_expf(-w * x) ;
-    int32_t v = (int32_t)(y * 1024.f);
-    return lv_map(v, 0, 1024, a->start_value, a->end_value);
+    static const float K[3] = {1400, 700, 300}, Z[3] = {.62f, .78f, .85f};
+    for (int s = 0; s < 3; s++) {
+        float x = 0, v = 0, c = 2 * Z[s] * sqrtf(K[s]), T = s_spr_dur[s] / 1000.f, h = 1 / 2400.f, t = 0;
+        for (int i = 0; i <= SPN; i++) {
+            float tt = T * i / SPN;
+            while (t < tt) { float f = -K[s] * (x - 1) - c * v; v += f * h; x += v * h; t += h; }
+            s_spr_tab[s][i] = (int16_t)(x * 1024);
+        }
+        s_spr_tab[s][SPN] = 1024;
+    }
 }
+int32_t kui_spring_value(int kind, int32_t t_ms)   /* 0..1024（可略超 1024） */
+{
+    if (!s_tr_init) { spr_tables(); }
+    if (t_ms >= s_spr_dur[kind]) return 1024;
+    if (t_ms <= 0) return 0;
+    int32_t f = t_ms * SPN * 16 / s_spr_dur[kind]; int i = f / 16, r = f % 16;
+    return s_spr_tab[kind][i] + (s_spr_tab[kind][i + 1] - s_spr_tab[kind][i]) * r / 16;
+}
+uint16_t kui_spring_dur(int kind) { return s_spr_dur[kind]; }
+typedef struct { lv_obj_t *obj; lv_style_prop_t prop; } trans_hdr_t;   /* LVGL 9.5 lv_obj_style.c 的 trans_t 头部 */
+static int32_t spring_path_k(const lv_anim_t *a, int kind)
+{
+    int32_t y = kui_spring_value(kind, a->act_time * s_spr_dur[kind] / LV_MAX(1, a->duration));
+    lv_style_prop_t pr = a->var ? ((const trans_hdr_t *)a->var)->prop : 0;
+    bool color = pr == LV_STYLE_BG_COLOR || pr == LV_STYLE_TEXT_COLOR || pr == LV_STYLE_IMAGE_RECOLOR || pr == LV_STYLE_BORDER_COLOR;
+    if (color && y > 1024) y = 1024;
+    return a->start_value + (int32_t)(((int64_t)(a->end_value - a->start_value) * y) >> 10);
+}
+static int32_t spring_path(const lv_anim_t *a) { return spring_path_k(a, 0); }
+int32_t kui_spring_path_def(const lv_anim_t *a) { return spring_path_k(a, 1); }
+int32_t kui_spring_path_fast(const lv_anim_t *a) { return spring_path_k(a, 0); }
 static const lv_style_transition_dsc_t *tr(void)
 {
     if (!s_tr_init) {
-        lv_style_transition_dsc_init(&s_tr_fast, s_tr_props, spring_path, 220, 0, NULL);
+        spr_tables();
+        lv_style_transition_dsc_init(&s_tr_fast, s_tr_props, spring_path, 350, 0, NULL);
         s_tr_init = true;
     }
     return &s_tr_fast;
 }
+const lv_style_transition_dsc_t *kui_tr_fast(void) { return tr(); }
 
 lv_obj_t *kui_obj(lv_obj_t *parent)
 {
@@ -389,14 +421,15 @@ void kui_toast(const char *txt)
 }
 
 /* ---------- 确认弹窗 ---------- */
+static void menu_del(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 typedef struct { kui_confirm_cb_t cb; void *ud; lv_obj_t *scrim; } conf_t;
 static void conf_btn(lv_event_t *e)
 {
     conf_t *c = (conf_t *)lv_event_get_user_data(e);
     bool yes = lv_obj_get_user_data(lv_event_get_current_target(e)) != NULL;
     kui_confirm_cb_t cb = c->cb; void *ud = c->ud;
+    c->cb = NULL;
     lv_obj_delete_async(c->scrim);
-    lv_free(c);
     if (cb) cb(yes, ud);
 }
 void kui_confirm(const char *title, const char *text, const char *yes, bool danger, kui_confirm_cb_t cb, void *ud)
@@ -406,6 +439,8 @@ void kui_confirm(const char *title, const char *text, const char *yes, bool dang
     lv_obj_t *sc = kui_obj(nav_overlay());
     c->scrim = sc;
     lv_obj_set_size(sc, KUI_W, KUI_H);
+    lv_obj_add_flag(sc, KUI_FLAG_MODAL);
+    lv_obj_add_event_cb(sc, menu_del, LV_EVENT_DELETE, c);
     lv_obj_add_flag(sc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(sc, T.dark ? lv_color_black() : lv_color_hex(0x120C1E), 0);
     lv_obj_set_style_bg_opa(sc, T.dark ? 140 : 97, 0);
@@ -426,8 +461,10 @@ void kui_confirm(const char *title, const char *text, const char *yes, bool dang
     lv_obj_set_style_pad_column(row, 6, 0);
     lv_obj_t *no = kui_btn(row, NULL, "取消", BTN_TEXT, conf_btn, c);
     lv_obj_set_user_data(no, NULL);
-    lv_obj_t *ok = kui_btn(row, NULL, yes ? yes : "确定", danger ? BTN_DANGER : BTN_FILLED, conf_btn, c);
+    lv_obj_t *ok = kui_btn(row, NULL, yes ? yes : "确定", danger ? BTN_DANGER : BTN_PTONAL, conf_btn, c);
     lv_obj_set_user_data(ok, (void *)1);
+    lv_obj_add_flag(d, LV_OBJ_FLAG_CLICKABLE);
+    { int tx, ty; kui_tap_point(&tx, &ty); kui_pop_open(d, sc, tx, ty, .72f); }
 }
 int kui_slider_get(lv_obj_t *s)
 {
@@ -439,18 +476,21 @@ int kui_slider_get(lv_obj_t *s)
 typedef struct { void (*cb)(int, void *); void *ud; lv_obj_t *scrim; } menu_t;
 static void menu_item(lv_event_t *e)
 {
-    menu_t *m = (menu_t *)lv_obj_get_user_data(lv_obj_get_parent(lv_obj_get_parent(lv_event_get_current_target(e))));
+    menu_t *m = (menu_t *)lv_obj_get_user_data(lv_event_get_current_target(e));
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     void (*cb)(int, void *) = m->cb; void *ud = m->ud;
-    lv_obj_delete_async(m->scrim); lv_free(m);
+    m->cb = NULL;
+    lv_obj_delete_async(m->scrim);
     if (cb) cb(i, ud);
 }
 static void menu_scrim(lv_event_t *e)
 {
     if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
     menu_t *m = (menu_t *)lv_obj_get_user_data(lv_event_get_current_target(e));
-    lv_obj_delete_async(m->scrim); lv_free(m);
+    m->cb = NULL;
+    lv_obj_delete_async(m->scrim);
 }
+
 void kui_menu(int x, int y, const char *const *labels, const char *const *icons, int n, int danger_idx, void (*cb)(int, void *), void *ud)
 {
     menu_t *m = (menu_t *)lv_malloc(sizeof(menu_t));
@@ -458,27 +498,39 @@ void kui_menu(int x, int y, const char *const *labels, const char *const *icons,
     lv_obj_t *sc = kui_obj(nav_overlay());
     m->scrim = sc;
     lv_obj_set_size(sc, KUI_W, KUI_H); lv_obj_add_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(sc, KUI_FLAG_MODAL);
+    lv_obj_add_event_cb(sc, menu_del, LV_EVENT_DELETE, m);
     lv_obj_set_user_data(sc, m);
     lv_obj_add_event_cb(sc, menu_scrim, LV_EVENT_CLICKED, NULL);
     lv_obj_t *p = kui_obj(sc);
-    lv_obj_set_size(p, 150, LV_SIZE_CONTENT);
-    if (x > KUI_W - 154) x = KUI_W - 154;
-    if (x < 4) x = 4;
-    if (y + n * 38 + 8 > KUI_H - 4) y = KUI_H - 4 - n * 38 - 8;
-    lv_obj_set_pos(p, x, y);
-    lv_obj_set_style_radius(p, 16, 0); lv_obj_set_style_bg_color(p, T.sc_high, 0); lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_ver(p, 4, 0);
-    lv_obj_set_style_shadow_width(p, 12, 0); lv_obj_set_style_shadow_opa(p, 40, 0); lv_obj_set_style_shadow_color(p, lv_color_hex(0x281450), 0);
+    /* 原型 .menu：sc 底、圆角 16、内边距 4、项高 36（圆角 10，按下 sc-highest + 圆角 14） */
+    lv_obj_set_size(p, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_width(p, 116, 0);
+    int ox = x, oy = y;
+    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(p, 16, 0); lv_obj_set_style_bg_color(p, T.sc, 0); lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(p, 4, 0);
     lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
     for (int i = 0; i < n; i++) {
         lv_obj_t *r = kui_obj(p); lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(r, lv_pct(100), 38); lv_obj_set_style_pad_hor(r, 12, 0);
-        lv_obj_set_style_bg_color(r, T.on_surface, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 20, LV_STATE_PRESSED);
+        lv_obj_set_size(r, LV_SIZE_CONTENT, 36); lv_obj_set_style_pad_left(r, 10, 0); lv_obj_set_style_pad_right(r, 14, 0);
+        lv_obj_set_style_min_width(r, 108, 0);
+        lv_obj_set_style_radius(r, 10, 0); lv_obj_set_style_radius(r, 14, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(r, T.sc_highest, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_transition(r, kui_tr_fast(), 0); lv_obj_set_style_transition(r, kui_tr_fast(), LV_STATE_PRESSED);
+        lv_obj_set_user_data(r, m);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(r, 10, 0);
+        lv_obj_set_style_pad_column(r, 8, 0);
         lv_color_t c = i == danger_idx ? T.error : T.on_surface;
         if (icons && icons[i] && icons[i][0]) kui_icon(r, icons[i], 18, i == danger_idx ? T.error : T.on_surface_var);
         kui_label(r, labels[i], F_BODY_M, c);
         lv_obj_add_event_cb(r, menu_item, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
+    /* 位置：限制在屏内（原型 min(max(6,x),320-w-6)），从触点弹出（scale .6→1 → 裁剪框展开） */
+    lv_obj_update_layout(p);
+    int w = lv_obj_get_width(p), h = lv_obj_get_height(p);
+    int px = LV_MIN(LV_MAX(6, x), KUI_W - w - 6), py = LV_MIN(LV_MAX(6, y), KUI_H - h - 6);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(p); i++) lv_obj_set_width(lv_obj_get_child(p, (int32_t)i), w - 8);
+    lv_obj_set_pos(p, px, py);
+    kui_pop_open(p, NULL, ox, oy, .6f);
 }

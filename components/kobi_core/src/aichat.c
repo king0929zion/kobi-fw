@@ -6,10 +6,23 @@
 
 char *ai_build_messages(const char *kobi_name, const char *const *texts, const int *roles, int n)
 {
+    return ai_build_messages2(kobi_name, 0, NULL, 0, texts, roles, n);
+}
+char *ai_build_messages2(const char *kobi_name, int lang, const char *const *memories, int nmem, const char *const *texts, const int *roles, int n)
+{
     cJSON *arr = cJSON_CreateArray();
-    char sys[400];
-    snprintf(sys, sizeof sys, "你是桌宠 %s，回答简短口语化。回复第一行以 [emo:calm|happy|curious|puzzled|surprised|aggrieved] 标记情绪，标记不会展示给用户。",
+    char sys[1400];
+    int k = snprintf(sys, sizeof sys, "你是桌宠 %s，回答简短口语化。回复第一行以 [emo:calm|happy|curious|puzzled|surprised|aggrieved] 标记情绪，标记不会展示给用户。",
              kobi_name && kobi_name[0] ? kobi_name : "Kobi");
+    /* 语言（设置 › 性格与语言）：0 简体中文 1 English 2 自动 */
+    static const char *const LR[] = {"请用简体中文回答。", "Always reply in English.", "使用用户提问所用的语言回答。"};
+    if (lang >= 0 && lang <= 2 && k < (int)sizeof sys) k += snprintf(sys + k, sizeof sys - k, "%s", LR[lang]);
+    /* 长期记忆（设置 › 对话记忆 › 长期记忆，开关打开时） */
+    if (memories && nmem > 0 && k < (int)sizeof sys) {
+        k += snprintf(sys + k, sizeof sys - k, "你记得关于用户的这些事：");
+        for (int i = 0; i < nmem && k < (int)sizeof sys - 8; i++) if (memories[i] && memories[i][0]) k += snprintf(sys + k, sizeof sys - k, "%s%s", i ? "；" : "", memories[i]);
+        if (k < (int)sizeof sys) snprintf(sys + k, sizeof sys - k, "。");
+    }
     cJSON *m = cJSON_CreateObject();
     cJSON_AddStringToObject(m, "role", "system");
     cJSON_AddStringToObject(m, "content", sys);

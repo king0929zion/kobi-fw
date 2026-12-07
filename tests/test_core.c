@@ -102,7 +102,7 @@ int main(void)
     CHECK(!strcmp(mk, "sk-…abcd"));
     kobi_mask_key("", mk, sizeof mk); CHECK(!strcmp(mk, "未配置"));
     kobi_settings_load(&r, NULL);
-    CHECK(r.brightness == 80 && !strcmp(r.kobi_name, "Kobi"));
+    CHECK(r.brightness == 100 && !strcmp(r.kobi_name, "Kobi"));
     snprintf(r.ai_base, sizeof r.ai_base, "ftp://x"); CHECK(!kobi_settings_ai_ready(&r));
 
     /* ===== AI ===== */
@@ -207,6 +207,14 @@ int main(void)
     CHECK(calc_quadratic(0, 1, 1, &q) == -1);
 
 
+    /* ---- r2：语言与长期记忆进入系统提示 ---- */
+    { const char *mem[] = {"喜欢晚上画画", "住在上海"}; const char *t[] = {"hi"}; int r[] = {0};
+      char *m = ai_build_messages2("Kobi", 1, mem, 2, t, r, 1);
+      CHECK(m && strstr(m, "Always reply in English") && strstr(m, "喜欢晚上画画；住在上海") && strstr(m, "\"hi\""));
+      free(m);
+      m = ai_build_messages2("Kobi", 0, NULL, 0, t, r, 1); CHECK(m && strstr(m, "请用简体中文回答") && !strstr(m, "你记得")); free(m);
+      kobi_settings_t st; kobi_settings_defaults(&st); st.lang = 2; nkv = 0; kobi_settings_save(&st, &KV); kobi_settings_t st2; kobi_settings_load(&st2, &KV); CHECK(st2.lang == 2);
+    }
     /* ---- r2：多服务商 AI 配置 ---- */
     { ai_cfg_t c; ai_cfg_defaults(&c);
       CHECK(c.n == 0 && !ai_cfg_default(&c) && !strcmp(c.stt.preset, "same"));
