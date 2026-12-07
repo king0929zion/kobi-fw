@@ -160,7 +160,9 @@ void kui_pop_open(lv_obj_t *panel, lv_obj_t *scrim, int ox, int oy, float s0)
 lv_obj_t *kui_sec(lv_obj_t *parent, const char *t)
 {
     lv_obj_t *l = kui_label(parent, t, &kobi_font_b11, T.primary);
-    lv_obj_set_style_pad_left(l, 10, 0); lv_obj_set_style_pad_top(l, 8, 0); lv_obj_set_style_pad_bottom(l, 4, 0);
+    /* r3.2：原型 .sec 11px/600、padding 8 20 4、行高 1.35 → 总高 26.8；文字基线距顶约 17px（量尺校正） */
+    lv_obj_set_style_pad_left(l, 10, 0); lv_obj_set_style_pad_top(l, 17 - (kobi_font_b11.line_height - kobi_font_b11.base_line), 0);
+    lv_obj_set_style_pad_bottom(l, 27 - 17 - kobi_font_b11.base_line, 0);
     return l;
 }
 
