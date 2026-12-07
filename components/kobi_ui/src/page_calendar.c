@@ -30,7 +30,13 @@ static void ev_load(void)
     s_loaded = true;
     char *s = kui_load_file("events.json", 256 * 1024, &s_corrupt);
     if (!s) {
-        if (kui_demo_on()) { struct tm t; hal_time_now(&t); E[0] = (ev_t){1, "项目周会", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, 15, 0, 15, 0, 0}; NE = 1; }   /* 05：演示数据 */
+        if (kui_demo_on()) {   /* 05：演示数据；r3.2 与原型 CalSvc.init 一致：今天 15:00 每周「项目周会」提前 15 分钟提醒 + 后天 18:30「取快递」 */
+            struct tm t; hal_time_now(&t);
+            E[0] = (ev_t){1, "项目周会", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, 15, 0, 15, 2, 0};
+            struct tm t2 = t; t2.tm_mday += 2; t2.tm_hour = 12; mktime(&t2);
+            E[1] = (ev_t){2, "取快递", t2.tm_year + 1900, t2.tm_mon + 1, t2.tm_mday, 18, 30, 0, 0, 0};
+            NE = 2;
+        }
         return;
     }
     int nb = 0; free(s_bad); s_bad = NULL;
@@ -75,17 +81,19 @@ static void cal_draw(void)
     struct tm t; hal_time_now(&t);
     int ty = t.tm_year + 1900, tm_ = t.tm_mon + 1, td = t.tm_mday;
     int first = (wday(vy, vm, 1) + 6) % 7, days = dim(vy, vm), rows = (first + days + 6) / 7;
-    int rh = LV_MIN(29, 146 / rows), cw = 304 / 7;
+    /* r3.2：原型量尺——列宽 304/7（小数）、行距 28.8、日期圆 24、事件点在圆顶下 21.4 */
+    float rhf = rows > 5 ? 146.f / rows : 28.8f; int rh = (int)rhf;
     for (int i = 0; i < rows * 7; i++) {
         int dn = i - first + 1;
         if (dn < 1 || dn > days) continue;
         lv_obj_t *c = kui_obj(s_grid);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(c, (i % 7) * cw, (i / 7) * rh); lv_obj_set_size(c, cw, rh);
+        int x0 = (int)((i % 7) * 304.f / 7 + .5f), x1 = (int)((i % 7 + 1) * 304.f / 7 + .5f), y0 = (int)((i / 7) * rhf + 1.4f + .5f);
+        lv_obj_set_pos(c, x0, y0); lv_obj_set_size(c, x1 - x0, rh);
         bool sel = vy == sy && vm == sm && dn == sd, isT = vy == ty && vm == tm_ && dn == td;
         const char *f = fest(vm, dn);
         int cs = rh - 2 < 24 ? rh - 2 : 24;
-        lv_obj_t *n = kui_obj(c); lv_obj_set_size(n, cs, cs); lv_obj_align(n, LV_ALIGN_CENTER, 0, -1);
+        lv_obj_t *n = kui_obj(c); lv_obj_set_size(n, cs, cs); lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_set_style_radius(n, cs / 2, 0);
         if (sel) { lv_obj_set_style_bg_color(n, T.primary, 0); lv_obj_set_style_bg_opa(n, LV_OPA_COVER, 0); }
         else if (isT) { lv_obj_set_style_border_width(n, 1, 0); lv_obj_set_style_border_color(n, T.primary, 0); }
@@ -94,7 +102,7 @@ static void cal_draw(void)
         lv_obj_center(l);
         bool has = false;
         for (int k = 0; k < NE && !has; k++) has = on_day(&E[k], vy, vm, dn);
-        if (has) { lv_obj_t *dot = kui_obj(c); lv_obj_set_size(dot, 4, 4); lv_obj_set_style_radius(dot, 2, 0); lv_obj_set_style_bg_color(dot, sel ? T.primary : T.secondary, 0); lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0); lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, 0, -1); }
+        if (has) { lv_obj_t *dot = kui_obj(c); lv_obj_set_size(dot, 4, 4); lv_obj_set_style_radius(dot, 2, 0); lv_obj_set_style_bg_color(dot, sel ? T.primary : T.secondary, 0); lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0); lv_obj_align(dot, LV_ALIGN_TOP_MID, 0, cs - 2); }
         lv_obj_add_event_cb(c, day_cb, LV_EVENT_CLICKED, (void *)(intptr_t)dn);
     }
     lv_obj_clean(s_evs);
@@ -113,7 +121,7 @@ static void cal_draw(void)
         snprintf(b, sizeof b, "%02d:%02d", E[k].hh, E[k].mm);
         kui_label(r, b, F_BODY_S, T.on_surface_var);
         lv_obj_t *tl = kui_label(r, E[k].title, F_BODY_M, T.on_surface); lv_obj_set_flex_grow(tl, 1); lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
-        if (E[k].remind >= 0) { lv_obj_t *bi = kui_icon(r, "bell", 16, T.on_surface_var); lv_obj_set_style_image_opa(bi, 128, 0); }
+        if (E[k].remind >= 0) { lv_obj_t *bi = kui_icon(r, "bell", 12, T.on_surface); lv_obj_set_style_image_opa(bi, 128, 0); }
         lv_obj_add_event_cb(r, ev_cb, LV_EVENT_CLICKED, (void *)(intptr_t)E[k].id);
     }
 }
@@ -145,7 +153,7 @@ static void cal_create(lv_obj_t *root, void *p)
     b = kui_ibtn(right, "add", 20, IB_PLAIN, add_cb, NULL); lv_obj_set_size(b, 32, 32);
     lv_obj_t *wk = kui_obj(root); lv_obj_set_pos(wk, 8, 38); lv_obj_set_size(wk, 304, 14);
     const char *W[] = {"一", "二", "三", "四", "五", "六", "日"};
-    for (int i = 0; i < 7; i++) { lv_obj_t *l = kui_label(wk, W[i], &kobi_font_r11, T.on_surface_var); lv_obj_set_width(l, 43); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_x(l, i * 43); }
+    for (int i = 0; i < 7; i++) { lv_obj_t *l = kui_label(wk, W[i], &kobi_font_b10, T.on_surface_var); int x0 = (int)(i * 304.f / 7 + .5f); lv_obj_set_width(l, (int)((i + 1) * 304.f / 7 + .5f) - x0); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_x(l, x0); }
     s_grid = kui_obj(root); lv_obj_set_pos(s_grid, 8, 53); lv_obj_set_size(s_grid, 304, 146);
     lv_obj_add_flag(s_grid, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_grid, swipe, LV_EVENT_PRESSED, NULL); lv_obj_add_event_cb(s_grid, swipe, LV_EVENT_RELEASED, NULL);

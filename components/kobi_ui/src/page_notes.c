@@ -94,7 +94,7 @@ static void notes_load(void)
     char *s = kui_load_file("notes.json", 1024 * 1024, &s_corrupt);
     if (!s) {
         if (!kui_demo_on()) return;   /* 05：首次为空状态；演示数据仅在用户打开「演示数据」时加载 */
-        note_t *n = add_note(); n->id = 1; snprintf(n->title, sizeof n->title, "周末清单"); n->pinned = true; n->ts = now_t() - 86400;
+        note_t *n = add_note(); n->id = 1; snprintf(n->title, sizeof n->title, "周末清单"); n->pinned = true; n->ts = now_t() - 72000;   /* 与原型一致：20 小时前 */
         n->b[0] = (blk_t){true, true, strdup("买咖啡豆")}; n->b[1] = (blk_t){true, false, strdup("给植物浇水")}; n->b[2] = (blk_t){false, false, strdup("记得把画板里的小猫画完。")}; n->nb = 3;
         n = add_note(); n->id = 2; snprintf(n->title, sizeof n->title, "灵感"); n->ts = now_t() - 7200;
         n->b[0] = (blk_t){false, false, strdup("Kobi 的待机动作可以再多一点歪头。")}; n->nb = 1;
@@ -167,25 +167,24 @@ static void list_draw(void)
         shown++;
         lv_obj_t *c = kui_obj(s_list);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
+        /* r3.2：按原型量尺绝对定位（原型卡片：有置顶图标 69.5 高、无 67 高；标题/正文/时间三行） */
+        int pin = n->pinned ? 1 : 0;
+        lv_obj_set_size(c, lv_pct(100), pin ? 70 : 67);
         lv_obj_set_style_bg_color(c, T.sc_low, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(c, 16, 0); lv_obj_set_style_radius(c, 10, LV_STATE_PRESSED);
-        lv_obj_set_style_pad_hor(c, 12, 0); lv_obj_set_style_pad_ver(c, 11, 0);
-        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c, 2, 0);
-        lv_obj_t *tr = kui_obj(c); lv_obj_set_size(tr, lv_pct(100), LV_SIZE_CONTENT);
-        lv_obj_t *t = kui_label(tr, n->title[0] ? n->title : "无标题", &kobi_font_b12, T.on_surface);
-        lv_label_set_long_mode(t, LV_LABEL_LONG_DOT); lv_obj_set_width(t, 240);
-        if (n->pinned) { lv_obj_t *pi = kui_icon(tr, "pinf", 16, T.primary); lv_obj_align(pi, LV_ALIGN_RIGHT_MID, 0, 0); }
+        lv_obj_t *t = kui_label(c, n->title[0] ? n->title : "无标题", &kobi_font_b12, T.on_surface);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_DOT); lv_obj_set_width(t, pin ? 256 : 276); lv_obj_set_pos(t, 12, pin ? 10 : 9);
+        if (pin) { lv_obj_t *pi = kui_icon(c, "pinf", 14, T.primary); lv_obj_set_pos(pi, 274, 9); }
         char snip[200] = {0}; size_t L = 0; int nc = 0, nd = 0;
         for (int k = 0; k < n->nb && L < 150; k++) {
             if (n->b[k].check) { nc++; if (n->b[k].c) nd++; }
-            L += snprintf(snip + L, sizeof snip - L, "%s%s  ", n->b[k].check ? (n->b[k].c ? "☑ " : "☐ ") : "", n->b[k].v);
+            L += snprintf(snip + L, sizeof snip - L, "%s%s ", n->b[k].check ? (n->b[k].c ? "☑ " : "☐ ") : "", n->b[k].v);
         }
-        lv_obj_t *s = kui_label(c, snip, F_BODY_S, T.on_surface_var);
-        lv_label_set_long_mode(s, LV_LABEL_LONG_DOT); lv_obj_set_width(s, lv_pct(100)); lv_obj_set_height(s, LV_SIZE_CONTENT); lv_obj_set_style_max_height(s, 32, 0);
+        lv_obj_t *sl = kui_label(c, snip, &kobi_font_r11, T.on_surface_var);
+        lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT); lv_obj_set_size(sl, 276, 16); lv_obj_set_pos(sl, 12, pin ? 29 : 27);
         char meta[40]; kui_rel_time(n->ts, meta, sizeof meta);
         if (nc) { size_t ml = strlen(meta); snprintf(meta + ml, sizeof meta - ml, " · %d/%d", nd, nc); }
-        lv_obj_t *ml = kui_label(c, meta, &kobi_font_b11, T.outline); lv_obj_set_style_margin_top(ml, 1, 0);
+        lv_obj_t *ml = kui_label(c, meta, &kobi_font_b10, T.outline); lv_obj_set_pos(ml, 12, pin ? 47 : 45);
         lv_obj_add_event_cb(c, open_note, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)n->id);
         lv_obj_add_event_cb(c, long_note, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)n->id);
     }
@@ -206,7 +205,7 @@ static void notes_create(lv_obj_t *root, void *p)
     kui_bar(root, "便签", &right);
     kui_ibtn(right, "search", 20, IB_PLAIN, search_cb, NULL);
     s_list = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_row(s_list, 6, 0);
+    lv_obj_set_style_pad_row(s_list, 6, 0); lv_obj_set_style_pad_top(s_list, 2, 0);   /* 原型首卡 y=42 */
     list_draw();
     kui_fab(root, "add", add_cb, NULL);
 }

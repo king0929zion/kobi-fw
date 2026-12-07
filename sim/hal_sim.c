@@ -33,6 +33,7 @@ void hal_time_now(struct tm *o)
 {
     memset(o, 0, sizeof *o);
     o->tm_year = 126; o->tm_mon = 11; o->tm_mday = 6; o->tm_hour = sim_hour; o->tm_min = sim_min; o->tm_wday = 0; o->tm_isdst = 0;
+    struct tm c = *o; mktime(&c); o->tm_yday = c.tm_yday; o->tm_wday = c.tm_wday;   /* r3.2：补全 yday/wday（相对时间「昨天」依赖） */
 }
 bool hal_time_synced(void) { return true; }
 int hal_time_source(void) { return 2; }

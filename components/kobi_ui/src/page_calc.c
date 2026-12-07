@@ -110,10 +110,20 @@ static lv_obj_t *grid(lv_obj_t *parent, int x)
 {
     lv_obj_t *g = kui_obj(parent);
     lv_obj_set_pos(g, x + 8, 66); lv_obj_set_size(g, 304, 170);
-    lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(g, 4, 0); lv_obj_set_style_pad_row(g, 4, 0);
     lv_obj_add_flag(g, LV_OBJ_FLAG_EVENT_BUBBLE);
     return g;
+}
+/* r3.2：按原型量尺逐键定位（原型键高 31.4、行距 34.4、列距 4，小数像素四舍五入到行的上下边） */
+static void grid_place(lv_obj_t *g, int cols, int kw)
+{
+    uint32_t n = lv_obj_get_child_count(g);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *b = lv_obj_get_child(g, i);
+        int r = i / cols, c = i % cols;
+        int y0 = (int)(34.4f * r + .5f), y1 = (int)(34.4f * r + 31.4f + .5f);
+        lv_obj_set_pos(b, c * (kw + 4), y0); lv_obj_set_size(b, kw, y1 - y0);
+        lv_obj_set_style_radius(b, (y1 - y0) / 2 + 1, 0);
+    }
 }
 
 /* ---------- 一元二次 ---------- */
@@ -246,7 +256,7 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_add_flag(s_rl, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(s_rl, res_cb, LV_EVENT_CLICKED, NULL);
     s_dl = kui_label(root, "", F_BODY_M, T.primary); lv_obj_set_pos(s_dl, 60, 42);
     s_degb = kui_obj(root); lv_obj_add_flag(s_degb, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_degb, 40, 22); lv_obj_set_pos(s_degb, 8, 38);
+    lv_obj_set_size(s_degb, 41, 22); lv_obj_set_pos(s_degb, 8, 40);
     lv_obj_set_style_radius(s_degb, 11, 0); lv_obj_set_style_bg_color(s_degb, T.primary_c, 0); lv_obj_set_style_bg_opa(s_degb, LV_OPA_COVER, 0);
     lv_obj_t *dl = kui_label(s_degb, s_deg ? "DEG" : "RAD", &kobi_font_b12, T.on_primary_c); lv_obj_center(dl);
     lv_obj_add_event_cb(s_degb, deg_cb, LV_EVENT_CLICKED, NULL);
@@ -261,6 +271,7 @@ static void create(lv_obj_t *root, void *param)
         kt_t kt = i == 0 ? K_AC : i == 19 ? K_EQ : (i % 4 == 3 || i == 2) ? K_OP : i == 1 ? K_FN : K_NUM;
         mkkey(g, B[i], kt, 73, 30);
     }
+    grid_place(g, 4, 73);
     static const char *S[] = {"(", ")", ",", "|x|", "⌫", "AC", "x²", "xʸ", "√", "ⁿ√x", "1/x", "÷", "lg", "ln", "logₐb", "eˣ", "10ˣ", "×",
                               "sin", "cos", "tan", "π", "e", "−", "sin⁻¹", "cos⁻¹", "tan⁻¹", "Ans", "+", "="};
     g = grid(s_track, 320);
@@ -268,6 +279,7 @@ static void create(lv_obj_t *root, void *param)
         kt_t kt = !strcmp(S[i], "AC") ? K_AC : !strcmp(S[i], "=") ? K_EQ : (i % 6 == 5 || !strcmp(S[i], "+")) ? K_OP : K_FN;
         mkkey(g, S[i], kt, 47, 30);
     }
+    grid_place(g, 6, 47);
     lv_obj_t *qp = kui_obj(s_track); lv_obj_set_pos(qp, 640, 0); lv_obj_set_size(qp, 320, 240);
     lv_obj_add_flag(qp, LV_OBJ_FLAG_EVENT_BUBBLE);
     quad_build(qp);
