@@ -644,3 +644,97 @@ int calc_quadratic(double a, double b, double c, calc_quad_t *q)
     q->n = 2;
     return 2;
 }
+
+/* ================= r3：± 与 1/x（作用于末尾操作数；算完后作用于整个算式），再按一次还原 ================= */
+#define MINUS "\xE2\x88\x92"
+#define DIVS  "\xC3\xB7"
+static bool is_num_ch(char c) { return (c >= '0' && c <= '9') || c == '.'; }
+static int match_open(const char *s, int close)
+{
+    int d = 0;
+    for (int i = close; i >= 0; i--) { if (s[i] == ')') d++; else if (s[i] == '(') { if (--d == 0) return i; } }
+    return -1;
+}
+static int match_close(const char *s, int open)
+{
+    int d = 0;
+    for (int i = open; s[i]; i++) { if (s[i] == '(') d++; else if (s[i] == ')') { if (--d == 0) return i; } }
+    return -1;
+}
+static bool ends_with_at(const char *s, int pos, const char *t) { int l = (int)strlen(t); return pos >= l && !strncmp(s + pos - l, t, l); }
+/* 末尾操作数的起点；找不到返回 -1 */
+static int last_operand(const char *s, int n)
+{
+    if (!n) return -1;
+    if (s[n - 1] == ')') {
+        int a = match_open(s, n - 1); if (a < 0) return -1;
+        static const char *const FN[] = {"sin\xE2\x81\xBB\xC2\xB9", "cos\xE2\x81\xBB\xC2\xB9", "tan\xE2\x81\xBB\xC2\xB9", "sin", "cos", "tan", "log", "root", "lg", "ln", "\xE2\x88\x9A", "e^", "10^", NULL};
+        for (int i = 0; FN[i]; i++) if (ends_with_at(s, a, FN[i])) return a - (int)strlen(FN[i]);
+        return a;
+    }
+    if (is_num_ch(s[n - 1])) { int a = n; while (a > 0 && is_num_ch(s[a - 1])) a--; return a; }
+    if (ends_with_at(s, n, "Ans")) return n - 3;
+    if (ends_with_at(s, n, "\xCF\x80")) return n - 2;   /* π */
+    if (s[n - 1] == 'e') return n - 1;
+    return -1;
+}
+static bool wrapped(const char *s, int a, int n, const char *pre)
+{
+    int pl = (int)strlen(pre);
+    return n - a > pl + 1 && !strncmp(s + a, pre, pl) && s[n - 1] == ')' && match_close(s, a) == n - 1;
+}
+static bool simple_operand(const char *s)
+{
+    if (!strcmp(s, "Ans") || !strcmp(s, "\xCF\x80") || !strcmp(s, "e")) return true;
+    if (!*s) return false;
+    for (; *s; s++) if (!is_num_ch(*s)) return false;
+    return true;
+}
+static bool splice(char *expr, size_t cap, int a, int b, const char *mid)
+{
+    char out[512];
+    int n = snprintf(out, sizeof out, "%.*s%s%s", a, expr, mid, expr + b);
+    if (n < 0 || (size_t)n >= cap || n >= (int)sizeof out) return false;
+    memcpy(expr, out, (size_t)n + 1); return true;
+}
+bool calc_toggle(char *expr, size_t cap, int kind)
+{
+    int n = (int)strlen(expr), a = last_operand(expr, n);
+    if (a < 0) return false;
+    char op[256]; int ol = n - a; if (ol >= (int)sizeof op) return false;
+    memcpy(op, expr + a, ol); op[ol] = 0;
+    char mid[300];
+    if (kind == 0) {
+        if (wrapped(expr, a, n, "(" MINUS)) { snprintf(mid, sizeof mid, "%.*s", ol - 5, op + 4); return splice(expr, cap, a, n, mid); }
+        int ml = 3;
+        if (a >= ml && !strncmp(expr + a - ml, MINUS, ml)) {
+            int p = a - ml;   /* 一元负号：在开头、左括号或运算符之后 */
+            bool unary = p == 0 || expr[p - 1] == '(' || ends_with_at(expr, p, "+") || ends_with_at(expr, p, MINUS) || ends_with_at(expr, p, "\xC3\x97") || ends_with_at(expr, p, DIVS) || ends_with_at(expr, p, "^");
+            if (unary) return splice(expr, cap, p, a, "");
+        }
+        if (a == 0 || expr[a - 1] == '(') return splice(expr, cap, a, a, MINUS);
+        snprintf(mid, sizeof mid, "(" MINUS "%s)", op); return splice(expr, cap, a, n, mid);
+    }
+    if (wrapped(expr, a, n, "(1" DIVS)) { snprintf(mid, sizeof mid, "%.*s", ol - 5, op + 4); return splice(expr, cap, a, n, mid); }
+    snprintf(mid, sizeof mid, "(1" DIVS "%s)", op); return splice(expr, cap, a, n, mid);
+}
+bool calc_toggle_whole(char *expr, size_t cap, int kind)
+{
+    int n = (int)strlen(expr); if (!n) return false;
+    char t[300];
+    if (kind == 0) {
+        if (!strncmp(expr, MINUS "(", 4) && match_close(expr, 3) == n - 1) { snprintf(t, sizeof t, "%.*s", n - 5, expr + 4); }
+        else if (!strncmp(expr, MINUS, 3) && simple_operand(expr + 3)) snprintf(t, sizeof t, "%s", expr + 3);
+        else if (simple_operand(expr)) snprintf(t, sizeof t, MINUS "%s", expr);
+        else snprintf(t, sizeof t, MINUS "(%s)", expr);
+    } else {
+        if (wrapped(expr, 0, n, "(1" DIVS)) {
+            snprintf(t, sizeof t, "%.*s", n - 5, expr + 4);
+            int tl = (int)strlen(t);
+            if (tl > 2 && t[0] == '(' && match_close(t, 0) == tl - 1) { memmove(t, t + 1, tl - 2); t[tl - 2] = 0; }
+        } else if (simple_operand(expr)) snprintf(t, sizeof t, "(1" DIVS "%s)", expr);
+        else snprintf(t, sizeof t, "(1" DIVS "(%s))", expr);
+    }
+    if (strlen(t) >= cap) return false;
+    strcpy(expr, t); return true;
+}

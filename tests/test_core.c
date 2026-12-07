@@ -97,6 +97,8 @@ int main(void)
     CHECK(!strcmp(r.ai_base, "https://api.example.com/v1"));
     CHECK(!strcmp(r.city, "杭州"));
     CHECK(fabsf(r.city_lat - 30.29365f) < 1e-4f);
+    CHECK(r.ai_key[0] == 0);               /* r3：Key 只存 ai.json，不再写 NVS */
+    snprintf(r.ai_key, sizeof r.ai_key, "%s", s.ai_key);
     CHECK(kobi_settings_ai_ready(&r));
     char mk[40]; kobi_mask_key(r.ai_key, mk, sizeof mk);
     CHECK(!strcmp(mk, "sk-…abcd"));

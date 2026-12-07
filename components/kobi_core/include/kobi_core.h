@@ -14,6 +14,8 @@ typedef struct {
     void  (*set_str)(const char *key, const char *val);
     int32_t (*get_i32)(const char *key, int32_t def);
     void  (*set_i32)(const char *key, int32_t v);
+    void  (*erase)(const char *key);      /* r3：可为空 */
+    void  (*commit)(void);                /* r3：批量提交，可为空 */
 } kv_backend_t;
 
 typedef struct {
@@ -38,11 +40,24 @@ typedef struct {
     char city[48];
     float city_lat, city_lon;
     int  idle_off_s;      /* 自动熄屏秒数 */
+    /* r3 */
+    int  ui_lang;         /* 界面语言 0 简体中文 1 English（与 AI 回复语言 lang 分开） */
+    bool dnd_alarm;       /* 勿扰时到点提醒仍响 */
+    bool keep_on_timer;   /* 计时运行时保持亮屏 */
+    int  ctx_budget;      /* 上下文预算（字符），0 = 默认 6000 */
+    int  max_tokens;      /* 输出上限，0 = 不限 */
+    int  tz;              /* 时区偏移（分钟，东八区 480） */
+    char ota_url[160];    /* OTA 元数据地址（可配置） */
+    bool demo;            /* 演示数据（便签/日程/记忆样例）仅在用户打开时加载 */
 } kobi_settings_t;
 
 void kobi_settings_defaults(kobi_settings_t *s);
 void kobi_settings_load(kobi_settings_t *s, const kv_backend_t *kv);
 void kobi_settings_save(const kobi_settings_t *s, const kv_backend_t *kv);
+/* r3：只写与 old 不同的键并批量提交；返回写入键数。ai_key 不再写入 NVS（唯一存储 /data/ai.json） */
+int  kobi_settings_save_diff(const kobi_settings_t *old_s, const kobi_settings_t *s, const kv_backend_t *kv);
+/* r3：旧版 NVS 里的 ai_key 读出后由调用方迁移到 ai.json，再调用此函数擦除；返回是否擦除 */
+bool kobi_settings_drop_legacy_key(const kv_backend_t *kv);
 void kobi_settings_sanitize(kobi_settings_t *s);
 bool kobi_settings_ai_ready(const kobi_settings_t *s);   /* Base/Key/模型都已配置 */
 /* 打码显示 Key：sk-…abcd */
@@ -80,8 +95,17 @@ char *ai_build_messages2(const char *kobi_name, int lang, const char *const *mem
 /* 构造 chat/completions 请求体（stream=true） */
 char *ai_build_chat_body(const char *model, const char *messages_json);
 /* SSE 增量解析器 */
-typedef struct { char line[2048]; size_t len; bool done; } sse_parser_t;
+#define SSE_EVENT_MAX (64 * 1024)
+typedef struct {
+    char *line; size_t len, cap, budget;
+    bool done, finished, overflow, skipping, api_error;
+    int n_content, n_reasoning, bad_json;
+    char finish[16];
+} sse_parser_t;
+enum { SSE_END_OK = 0, SSE_END_CUT = 1, SSE_END_OVERFLOW = 2, SSE_END_API_ERROR = 3 };
 void sse_init(sse_parser_t *p);
+void sse_free(sse_parser_t *p);
+int  sse_end_status(const sse_parser_t *p);
 /* 输入一段网络数据，每解析出一段 content 调用 on_delta */
 void sse_feed(sse_parser_t *p, const char *data, size_t len, void (*on_delta)(const char *d, void *ud), void *ud);
 /* 去掉回复开头的 [emo:xxx] 标记；返回情绪 id（未找到返回 NULL，tag 不完整时 *pending=true） */
@@ -128,8 +152,10 @@ int  ai_parse_models(const char *json, char (*out)[64], int max);
 /* ===================== 聊天记录（多会话，存 /data/chats.json） ===================== */
 #define CL_MAX_SESS 24
 #define CL_MAX_MSG  60
-typedef struct { bool ai; char *text; } cl_msg_t;
-typedef struct { uint32_t id; int64_t ts; char title[64]; int n; cl_msg_t m[CL_MAX_MSG]; } cl_session_t;
+#define CL_MSG_MAX  8192      /* 单条消息上限（字节），会话文件 ≤ 60×8 KiB，读取上限 1 MiB */
+#define CL_SESS_READ_MAX (1024 * 1024)
+typedef struct { bool ai, cut; char *text; } cl_msg_t;
+typedef struct { uint32_t id; int64_t ts; char title[64]; int n; int cnt; bool loaded; cl_msg_t m[CL_MAX_MSG]; } cl_session_t;
 typedef struct { cl_session_t *s[CL_MAX_SESS]; int n; uint32_t next_id; } chatlog_t;   /* s[0] 为最新 */
 void cl_init(chatlog_t *c);
 void cl_free(chatlog_t *c);
@@ -140,6 +166,19 @@ void cl_add(cl_session_t *s, bool ai, const char *text, int64_t ts);  /* 标题�
 bool cl_delete(chatlog_t *c, uint32_t id);
 cl_session_t *cl_find(chatlog_t *c, uint32_t id);
 void cl_drop_empty(chatlog_t *c);
+/* r3：恢复最新 max 条（返回起始下标）；按会话存储 chats/s<id>.json + 只含标题与条数的索引 chats/index.json */
+int  cl_restore_from(int n, int max);
+char *cl_sess_to_json(const cl_session_t *s);
+bool cl_sess_load_json(cl_session_t *s, const char *json);
+char *cl_index_to_json(const chatlog_t *c);
+bool cl_index_from_json(chatlog_t *c, const char *json);
+extern bool cl_store_readonly;     /* 索引读取失败：禁止写回，保护原档 */
+int  cl_store_load_index(chatlog_t *c, const char *dir);
+bool cl_store_load_sess(cl_session_t *s, const char *dir);
+int  cl_store_save_sess(const chatlog_t *c, const cl_session_t *s, const char *dir);
+int  cl_store_save_index(const chatlog_t *c, const char *dir);
+void cl_store_delete_sess(const char *dir, uint32_t id);
+int  cl_store_migrate(const char *dir);
 
 /* ===================== 拼音输入法 ===================== */
 typedef struct { char text[40]; int consume; } py_cand_t;

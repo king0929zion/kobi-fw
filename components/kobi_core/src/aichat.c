@@ -52,7 +52,8 @@ char *ai_build_chat_body(const char *model, const char *messages_json)
     return s;
 }
 
-void sse_init(sse_parser_t *p) { memset(p, 0, sizeof(*p)); }
+void sse_init(sse_parser_t *p) { memset(p, 0, sizeof(*p)); p->budget = SSE_EVENT_MAX; }
+void sse_free(sse_parser_t *p) { free(p->line); p->line = NULL; p->cap = p->len = 0; }
 
 static void sse_line(sse_parser_t *p, char *ln, void (*on_delta)(const char *, void *), void *ud)
 {
@@ -65,26 +66,51 @@ static void sse_line(sse_parser_t *p, char *ln, void (*on_delta)(const char *, v
     if (!*ln) return;
     if (strcmp(ln, "[DONE]") == 0) { p->done = true; return; }
     cJSON *o = cJSON_Parse(ln);
-    if (!o) return;
+    if (!o) { p->bad_json++; return; }
+    cJSON *err = cJSON_GetObjectItem(o, "error");
+    if (err) { p->api_error = true; cJSON_Delete(o); return; }
     cJSON *ch = cJSON_GetArrayItem(cJSON_GetObjectItem(o, "choices"), 0);
     cJSON *delta = cJSON_GetObjectItem(ch, "delta");
     cJSON *c = cJSON_GetObjectItem(delta, "content");
-    if (cJSON_IsString(c) && c->valuestring[0]) on_delta(c->valuestring, ud);
+    cJSON *rc = cJSON_GetObjectItem(delta, "reasoning_content");
+    if (!cJSON_IsString(rc)) rc = cJSON_GetObjectItem(delta, "reasoning");
+    if (cJSON_IsString(c) && c->valuestring[0]) { p->n_content++; on_delta(c->valuestring, ud); }
+    else if (cJSON_IsString(rc) && rc->valuestring[0]) p->n_reasoning++;
+    cJSON *fr = cJSON_GetObjectItem(ch, "finish_reason");
+    if (cJSON_IsString(fr) && fr->valuestring[0]) { p->finished = true; snprintf(p->finish, sizeof p->finish, "%s", fr->valuestring); }
     cJSON_Delete(o);
 }
 
+/* r3：单条事件行按需扩容，上限 p->budget（默认 64 KiB）；超限时整条丢弃并置 overflow（调用方明确报错），不再静默截断 */
 void sse_feed(sse_parser_t *p, const char *data, size_t len, void (*on_delta)(const char *d, void *ud), void *ud)
 {
     for (size_t i = 0; i < len; i++) {
         char ch = data[i];
         if (ch == '\n') {
-            p->line[p->len] = 0;
-            sse_line(p, p->line, on_delta, ud);
+            if (p->skipping) { p->skipping = false; p->len = 0; continue; }
+            if (p->line) { p->line[p->len] = 0; sse_line(p, p->line, on_delta, ud); }
             p->len = 0;
-        } else if (p->len + 1 < sizeof p->line) {
-            p->line[p->len++] = ch;
+            continue;
         }
+        if (p->skipping) continue;
+        if (p->len + 2 > p->cap) {
+            if (p->len + 2 > p->budget) { p->overflow = true; p->skipping = true; p->len = 0; continue; }
+            size_t nc = p->cap ? p->cap * 2 : 1024;
+            if (nc > p->budget) nc = p->budget;
+            char *nb = (char *)realloc(p->line, nc);
+            if (!nb) { p->overflow = true; p->skipping = true; p->len = 0; continue; }
+            p->line = nb; p->cap = nc;
+        }
+        p->line[p->len++] = ch;
     }
+}
+/* 流结束时的判定：0 正常完成；1 中断（没有 [DONE] / finish_reason）；2 事件超长；3 服务端错误事件 */
+int sse_end_status(const sse_parser_t *p)
+{
+    if (p->overflow) return SSE_END_OVERFLOW;
+    if (p->api_error) return SSE_END_API_ERROR;
+    if (p->done || p->finished) return SSE_END_OK;
+    return SSE_END_CUT;
 }
 
 const char *ai_strip_emo(const char *raw, const char **visible, bool *pending)

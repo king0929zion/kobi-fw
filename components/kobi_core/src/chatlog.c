@@ -1,6 +1,7 @@
 /* 聊天记录：多会话（原型 AI.sessions），JSON 持久化到 /data/chats.json */
 #include "kobi_core.h"
 #include "cJSON.h"
+#include "kobi_r3.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +41,11 @@ void cl_add(cl_session_t *s, bool ai, const char *text, int64_t ts)
 {
     if (!s || !text) return;
     if (s->n == CL_MAX_MSG) { free(s->m[0].text); memmove(&s->m[0], &s->m[1], sizeof(cl_msg_t) * (CL_MAX_MSG - 1)); s->n--; }
-    s->m[s->n].ai = ai; s->m[s->n].text = dup(text); s->n++;
+    s->m[s->n].ai = ai; s->m[s->n].text = dup(text);
+    if (s->m[s->n].text && strlen(s->m[s->n].text) > CL_MSG_MAX) {   /* r3：单条上限，保证会话文件读写大小对称 */
+        char *t = s->m[s->n].text; size_t k = CL_MSG_MAX; while (k && (t[k] & 0xC0) == 0x80) k--; t[k] = 0;
+    }
+    s->n++; s->cnt = s->n; s->loaded = true;
     s->ts = ts;
     if (!s->title[0] && !ai) take_chars(s->title, sizeof s->title, text, 16);
 }
@@ -112,6 +117,7 @@ bool cl_from_json(chatlog_t *c, const char *json)
             s->m[s->n].text = dup(t->valuestring); s->n++;
         }
         if (!s->id || !s->n) { sess_free(s); continue; }
+        s->loaded = true; s->cnt = s->n;
         if (s->id > maxid) maxid = s->id;
         c->s[c->n++] = s;
     }
@@ -147,8 +153,159 @@ char *text_placeholder(const char *s, bool (*has_glyph)(uint32_t cp, void *ud), 
         /* 变体选择符、零宽字符：直接去掉，不占位 */
         if ((cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0x200B || cp == 0x200C || cp == 0x200D) continue;
         if (keep) { memcpy(o + n, q, (size_t)(p - q)); n += (size_t)(p - q); }
-        else { memcpy(o + n, "\xE2\x96\xA1", 3); n += 3; }
+        else {
+            const char *alt = text_alt_for(cp);   /* r3：常见 emoji / 符号给出可读替代 */
+            if (alt && strlen(alt) <= 8) { size_t al = strlen(alt); memcpy(o + n, alt, al); n += al; }
+            else { memcpy(o + n, "\xE2\x96\xA1", 3); n += 3; }
+        }
     }
     o[n] = 0;
     return o;
+}
+
+/* ================= r3：恢复范围、按会话存储与索引 ================= */
+int cl_restore_from(int n, int max) { return n > max ? n - max : 0; }
+
+static cJSON *sess_obj(const cl_session_t *s, bool msgs)
+{
+    cJSON *x = cJSON_CreateObject();
+    cJSON_AddNumberToObject(x, "id", s->id); cJSON_AddNumberToObject(x, "ts", (double)s->ts);
+    cJSON_AddStringToObject(x, "title", s->title); cJSON_AddNumberToObject(x, "cnt", s->n ? s->n : s->cnt);
+    if (msgs) {
+        cJSON *m = cJSON_AddArrayToObject(x, "msgs");
+        for (int k = 0; k < s->n; k++) {
+            cJSON *y = cJSON_CreateObject();
+            cJSON_AddStringToObject(y, "r", s->m[k].ai ? "a" : "u");
+            cJSON_AddStringToObject(y, "t", s->m[k].text ? s->m[k].text : "");
+            if (s->m[k].cut) cJSON_AddBoolToObject(y, "cut", 1);
+            cJSON_AddItemToArray(m, y);
+        }
+    }
+    return x;
+}
+char *cl_sess_to_json(const cl_session_t *s) { cJSON *x = sess_obj(s, true); char *r = cJSON_PrintUnformatted(x); cJSON_Delete(x); return r; }
+bool cl_sess_load_json(cl_session_t *s, const char *json)
+{
+    cJSON *x = json ? cJSON_Parse(json) : NULL;
+    if (!cJSON_IsObject(x)) { cJSON_Delete(x); return false; }
+    for (int i = 0; i < s->n; i++) free(s->m[i].text);
+    s->n = 0;
+    const cJSON *m = cJSON_GetObjectItemCaseSensitive(x, "msgs"), *y;
+    cJSON_ArrayForEach(y, m) {
+        const cJSON *r = cJSON_GetObjectItemCaseSensitive(y, "r"), *t = cJSON_GetObjectItemCaseSensitive(y, "t");
+        if (!cJSON_IsString(t) || s->n >= CL_MAX_MSG) continue;
+        s->m[s->n].ai = cJSON_IsString(r) && r->valuestring[0] == 'a';
+        s->m[s->n].cut = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(y, "cut"));
+        s->m[s->n].text = dup(t->valuestring); s->n++;
+    }
+    s->loaded = true; s->cnt = s->n;
+    cJSON_Delete(x);
+    return true;
+}
+char *cl_index_to_json(const chatlog_t *c)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "next", c->next_id); cJSON_AddNumberToObject(o, "v", 3);
+    cJSON *a = cJSON_AddArrayToObject(o, "sessions");
+    for (int i = 0; i < c->n; i++) if (c->s[i]->n || c->s[i]->cnt) cJSON_AddItemToArray(a, sess_obj(c->s[i], false));
+    char *r = cJSON_PrintUnformatted(o); cJSON_Delete(o); return r;
+}
+bool cl_index_from_json(chatlog_t *c, const char *json)
+{
+    cl_free(c); cl_init(c);
+    cJSON *o = json ? cJSON_Parse(json) : NULL;
+    if (!cJSON_IsObject(o)) { cJSON_Delete(o); return false; }
+    const cJSON *nx = cJSON_GetObjectItemCaseSensitive(o, "next"), *x; uint32_t maxid = 0;
+    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(o, "sessions")) {
+        if (c->n >= CL_MAX_SESS) break;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(x, "id"), *ts = cJSON_GetObjectItemCaseSensitive(x, "ts"), *ti = cJSON_GetObjectItemCaseSensitive(x, "title"), *cn = cJSON_GetObjectItemCaseSensitive(x, "cnt");
+        if (!cJSON_IsNumber(id) || !(uint32_t)id->valuedouble) continue;
+        cl_session_t *s = (cl_session_t *)calloc(1, sizeof *s); if (!s) break;
+        s->id = (uint32_t)id->valuedouble; s->ts = cJSON_IsNumber(ts) ? (int64_t)ts->valuedouble : 0;
+        if (cJSON_IsString(ti)) snprintf(s->title, sizeof s->title, "%s", ti->valuestring);
+        s->cnt = cJSON_IsNumber(cn) ? cn->valueint : 0;
+        if (s->id > maxid) maxid = s->id;
+        c->s[c->n++] = s;
+    }
+    c->next_id = cJSON_IsNumber(nx) && (uint32_t)nx->valuedouble > maxid ? (uint32_t)nx->valuedouble : maxid + 1;
+    cJSON_Delete(o);
+    return true;
+}
+
+/* ================= r3：聊天存储（目录 <dir>/chats/：index.json + s<id>.json），原子写，读失败禁止覆盖 ================= */
+#include "kobi_r3.h"
+#include <sys/stat.h>
+bool cl_store_readonly;
+static void sp(char *o, size_t c, const char *dir, const char *f) { snprintf(o, c, "%s/chats/%s", dir, f); }
+static void sess_path(char *o, size_t c, const char *dir, uint32_t id) { char f[24]; snprintf(f, sizeof f, "s%u.json", (unsigned)id); sp(o, c, dir, f); }
+int cl_store_load_index(chatlog_t *c, const char *dir)   /* c 须已 cl_init（会先释放原内容） */
+{
+    char p[160]; snprintf(p, sizeof p, "%s/chats", dir); mkdir(p, 0755);
+    sp(p, sizeof p, dir, "index.json");
+    kfs_recover(p);
+    kfs_err_t e; char *j = kfs_read_valid(p, 256 * 1024, kfs_json_valid, NULL, &e, NULL);
+    cl_store_readonly = false;
+    if (!j) {
+        cl_init(c);
+        if (e != KFS_NOTFOUND) { cl_store_readonly = true; return -1; }   /* 索引坏了：不覆盖，等用户处理 */
+        return 0;
+    }
+    bool ok = cl_index_from_json(c, j); free(j);
+    if (!ok) { cl_store_readonly = true; return -1; }
+    return c->n;
+}
+bool cl_store_load_sess(cl_session_t *s, const char *dir)
+{
+    if (s->loaded) return true;
+    char p[160]; sess_path(p, sizeof p, dir, s->id); kfs_recover(p);
+    kfs_err_t e; char *j = kfs_read_valid(p, CL_SESS_READ_MAX, kfs_json_valid, NULL, &e, NULL);
+    if (!j) { if (e == KFS_NOTFOUND) { s->loaded = true; s->n = 0; return true; } return false; }   /* 读失败：保持未加载，禁止写回 */
+    bool ok = cl_sess_load_json(s, j); free(j); return ok;
+}
+int cl_store_save_sess(const chatlog_t *c, const cl_session_t *s, const char *dir)
+{
+    if (cl_store_readonly) return KFS_READONLY;
+    if (!s->loaded) return KFS_INVALID;          /* 未成功读取的会话绝不写回（避免空历史覆盖原档） */
+    char p[160]; sess_path(p, sizeof p, dir, s->id);
+    char *j = cl_sess_to_json(s); kfs_err_t e = j ? kfs_write_str(p, j) : KFS_IOERR; free(j);
+    if (e) return e;
+    char *ix = cl_index_to_json(c); sp(p, sizeof p, dir, "index.json"); e = ix ? kfs_write_str(p, ix) : KFS_IOERR; free(ix);
+    return e;
+}
+int cl_store_save_index(const chatlog_t *c, const char *dir)
+{
+    if (cl_store_readonly) return KFS_READONLY;
+    char p[160]; sp(p, sizeof p, dir, "index.json");
+    char *ix = cl_index_to_json(c); kfs_err_t e = ix ? kfs_write_str(p, ix) : KFS_IOERR; free(ix); return e;
+}
+void cl_store_delete_sess(const char *dir, uint32_t id)
+{
+    char p[160], b[170]; sess_path(p, sizeof p, dir, id); remove(p); snprintf(b, sizeof b, "%s.bak", p); remove(b);
+}
+/* r2 的整库 chats.json（可超过 512 KiB）迁移为按会话存储；成功后改名 chats.json.migrated。返回迁移会话数，失败 -1（原档不动） */
+int cl_store_migrate(const char *dir)
+{
+    char p[160], d[170]; snprintf(p, sizeof p, "%s/chats.json", dir);
+    if (!kfs_exists(p)) return 0;
+    kfs_err_t e; char *j = kfs_read(p, 8 * 1024 * 1024, NULL, &e);
+    if (!j) return -1;
+    chatlog_t c; cl_init(&c);
+    bool ok = cl_from_json(&c, j); free(j);
+    if (!ok) { cl_free(&c); return -1; }
+    snprintf(d, sizeof d, "%s/chats", dir); mkdir(d, 0755);
+    bool was_ro = cl_store_readonly; cl_store_readonly = false;
+    int n = 0;
+    for (int i = 0; i < c.n; i++) {
+        cl_session_t *s = c.s[i];
+        for (int k = 0; k < s->n; k++) if (s->m[k].text && strlen(s->m[k].text) > CL_MSG_MAX) { char *t = s->m[k].text; size_t q = CL_MSG_MAX; while (q && (t[q] & 0xC0) == 0x80) q--; t[q] = 0; }
+        char sp2[160]; sess_path(sp2, sizeof sp2, dir, s->id);
+        char *sj = cl_sess_to_json(s); e = sj ? kfs_write_str(sp2, sj) : KFS_IOERR; free(sj);
+        if (e) { cl_free(&c); cl_store_readonly = was_ro; return -1; }
+        n++;
+    }
+    e = cl_store_save_index(&c, dir);
+    cl_free(&c); cl_store_readonly = was_ro;
+    if (e) return -1;
+    snprintf(d, sizeof d, "%s/chats.json.migrated", dir); remove(d); rename(p, d);
+    return n;
 }

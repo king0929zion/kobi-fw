@@ -1,0 +1,205 @@
+/* r3：原子文件、GET 响应预算、FAT 挂载策略、备份清单、CRC */
+#include "kobi_r3.h"
+#include "cJSON.h"
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <errno.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+int kfs_fault_stage = -1;
+bool kfs_readonly = false;
+static int s_stage;
+static bool hit(void) { s_stage++; return kfs_fault_stage >= 0 && s_stage == kfs_fault_stage; }
+
+bool kfs_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+long kfs_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (long)st.st_size : -1; }
+
+kfs_err_t kfs_write(const char *path, const void *data, size_t len)
+{
+    if (kfs_readonly) return KFS_READONLY;
+    char tmp[160], bak[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path); snprintf(bak, sizeof bak, "%s.bak", path);
+    s_stage = 0;
+    if (hit()) return KFS_IOERR;                                  /* 1 打开前掉电 */
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return KFS_IOERR;
+    size_t half = len / 2;
+    if (hit()) { fwrite(data, 1, half, f); fclose(f); return KFS_IOERR; }   /* 2 写一半掉电 */
+    if (len && fwrite(data, 1, len, f) != len) { fclose(f); remove(tmp); return KFS_IOERR; }
+    if (fflush(f) != 0) { fclose(f); remove(tmp); return KFS_IOERR; }
+    if (hit()) { fclose(f); return KFS_IOERR; }                   /* 3 fsync 前掉电 */
+    fsync(fileno(f));
+    if (hit()) { fclose(f); return KFS_IOERR; }                   /* 4 关闭前掉电 */
+    if (fclose(f) != 0) { remove(tmp); return KFS_IOERR; }
+    if (kfs_size(tmp) != (long)len) { remove(tmp); return KFS_IOERR; }   /* 写满 / 截断：不替换 */
+    if (hit()) return KFS_IOERR;                                  /* 5 旧档改名前掉电 */
+    if (kfs_exists(path)) {
+        remove(bak);
+        if (rename(path, bak) != 0) { remove(tmp); return KFS_IOERR; }
+    }
+    if (hit()) return KFS_IOERR;                                  /* 6 新档改名前掉电（此时只有 .bak + .tmp） */
+    if (rename(tmp, path) != 0) { rename(bak, path); return KFS_IOERR; }
+    return KFS_OK;
+}
+kfs_err_t kfs_write_str(const char *path, const char *s) { return kfs_write(path, s, s ? strlen(s) : 0); }
+
+static char *read_raw(const char *path, size_t max, size_t *len, kfs_err_t *err)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { *err = KFS_NOTFOUND; return NULL; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 0) { fclose(f); *err = KFS_IOERR; return NULL; }
+    if ((size_t)n > max) { fclose(f); *err = KFS_TOOBIG; return NULL; }
+    char *b = (char *)malloc((size_t)n + 1);
+    if (!b) { fclose(f); *err = KFS_IOERR; return NULL; }
+    size_t r = fread(b, 1, (size_t)n, f);
+    fclose(f);
+    if (r != (size_t)n) { free(b); *err = KFS_IOERR; return NULL; }
+    b[r] = 0; if (len) *len = r; *err = KFS_OK;
+    return b;
+}
+char *kfs_read(const char *path, size_t max, size_t *len, kfs_err_t *err)
+{
+    kfs_err_t e; char *b = read_raw(path, max, len, &e);
+    if (err) *err = e;
+    return b;
+}
+bool kfs_json_valid(const char *s, size_t n)
+{
+    (void)n;
+    cJSON *o = cJSON_Parse(s); bool ok = o != NULL; cJSON_Delete(o); return ok;
+}
+char *kfs_read_valid(const char *path, size_t max, bool (*valid)(const char *, size_t), size_t *len, kfs_err_t *err, bool *from_bak)
+{
+    if (from_bak) *from_bak = false;
+    size_t l = 0; kfs_err_t e;
+    char *b = read_raw(path, max, &l, &e);
+    if (b && (!valid || valid(b, l)) && l) { if (len) *len = l; if (err) *err = KFS_OK; return b; }
+    kfs_err_t first = b ? KFS_INVALID : e;
+    free(b);
+    if (first == KFS_TOOBIG) { if (err) *err = first; return NULL; }   /* 太大：不回退旧档，交给调用方迁移 */
+    char bak[160]; snprintf(bak, sizeof bak, "%s.bak", path);
+    b = read_raw(bak, max, &l, &e);
+    if (b && (!valid || valid(b, l)) && l) { if (len) *len = l; if (err) *err = KFS_OK; if (from_bak) *from_bak = true; return b; }
+    free(b);
+    if (err) *err = first;
+    return NULL;
+}
+bool kfs_recover(const char *path)
+{
+    char tmp[160], bak[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path); snprintf(bak, sizeof bak, "%s.bak", path);
+    bool did = false;
+    if (!kfs_exists(path) && kfs_exists(bak)) { did = rename(bak, path) == 0; }
+    if (kfs_exists(tmp)) remove(tmp);   /* 未完成的新档：丢弃（主档或 .bak 仍完整） */
+    return did;
+}
+const char *kfs_err_text(kfs_err_t e)
+{
+    switch (e) {
+    case KFS_OK: return "";
+    case KFS_NOTFOUND: return "文件不存在";
+    case KFS_TOOBIG: return "文件过大";
+    case KFS_INVALID: return "内容损坏";
+    case KFS_READONLY: return "数据分区异常，已停止写入";
+    default: return "读写失败";
+    }
+}
+
+/* ---------------- GET 响应预算 ---------------- */
+void rb_init(rbuf_t *r, size_t budget) { memset(r, 0, sizeof *r); r->budget = budget; }
+bool rb_append(rbuf_t *r, const void *d, size_t n)
+{
+    if (r->over) return false;
+    if (r->len + n > r->budget) { r->over = true; free(r->buf); r->buf = NULL; r->len = r->cap = 0; return false; }
+    if (r->len + n + 1 > r->cap) {
+        size_t nc = (r->len + n + 1) * 2; if (nc > r->budget + 1) nc = r->budget + 1;
+        char *nb = (char *)realloc(r->buf, nc);
+        if (!nb) { r->over = true; free(r->buf); r->buf = NULL; r->len = r->cap = 0; return false; }
+        r->buf = nb; r->cap = nc;
+    }
+    memcpy(r->buf + r->len, d, n); r->len += n; r->buf[r->len] = 0;
+    return true;
+}
+void rb_free(rbuf_t *r) { free(r->buf); memset(r, 0, sizeof *r); }
+size_t rb_budget_for(const char *url)
+{
+    if (strstr(url, "geocoding")) return RB_GEOCODE;
+    if (strstr(url, "open-meteo")) return RB_WEATHER;
+    if (strstr(url, "/models")) return RB_MODELS;
+    return RB_DEFAULT;
+}
+
+/* ---------------- FAT 挂载策略 ---------------- */
+fm_decision_t fat_mount_decide(bool mount_ok, bool ever_mounted, bool blank)
+{
+    if (mount_ok) return FM_MOUNTED;
+    if (!ever_mounted && blank) return FM_FORMAT_FIRST;   /* 真正的首次：空分区 */
+    return FM_READONLY_ERROR;                            /* 已有卷异常：不格式化，停写，等用户决定 */
+}
+
+/* ---------------- CRC32 ---------------- */
+uint32_t crc32_buf(uint32_t crc, const void *d, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)d; crc = ~crc;
+    while (n--) { crc ^= *p++; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1))); }
+    return ~crc;
+}
+
+/* ---------------- 备份 ---------------- */
+const bk_file_t BK_FILES[] = {
+    {"notes.json", BK_NOTES}, {"events.json", BK_EVENTS}, {"arts.json", BK_ARTS}, {"draw_draft.json", BK_ARTS},
+    {"chats/index.json", BK_CHATS}, {"ltm.json", BK_CHATS}, {"ai.json", BK_CREDS}, {"voicememo.json", BK_NOTES},
+};
+const int BK_FILE_N = sizeof BK_FILES / sizeof BK_FILES[0];
+char *bk_strip_secrets(const char *ai_json)
+{
+    cJSON *o = cJSON_Parse(ai_json); if (!o) return NULL;
+    cJSON *p; cJSON_ArrayForEach(p, cJSON_GetObjectItem(o, "providers")) cJSON_DeleteItemFromObject(p, "key");
+    cJSON *v; if ((v = cJSON_GetObjectItem(o, "stt"))) cJSON_DeleteItemFromObject(v, "key");
+    if ((v = cJSON_GetObjectItem(o, "tts"))) cJSON_DeleteItemFromObject(v, "key");
+    char *s = cJSON_PrintUnformatted(o); cJSON_Delete(o); return s;
+}
+char *bk_manifest_json(const bk_manifest_t *m)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "ver", m->ver); cJSON_AddNumberToObject(o, "ts", (double)m->ts);
+    cJSON *a = cJSON_AddArrayToObject(o, "files");
+    for (int i = 0; i < m->n; i++) {
+        cJSON *f = cJSON_CreateObject();
+        cJSON_AddStringToObject(f, "n", m->f[i].name); cJSON_AddNumberToObject(f, "len", (double)m->f[i].len);
+        cJSON_AddNumberToObject(f, "crc", (double)m->f[i].crc); cJSON_AddNumberToObject(f, "cnt", m->f[i].count);
+        cJSON_AddItemToArray(a, f);
+    }
+    char *s = cJSON_PrintUnformatted(o); cJSON_Delete(o); return s;
+}
+bool bk_manifest_parse(const char *json, bk_manifest_t *m)
+{
+    memset(m, 0, sizeof *m);
+    cJSON *o = cJSON_Parse(json); if (!o) return false;
+    cJSON *v = cJSON_GetObjectItem(o, "ver"), *ts = cJSON_GetObjectItem(o, "ts"), *f;
+    if (!cJSON_IsString(v) || !cJSON_IsNumber(ts)) { cJSON_Delete(o); return false; }
+    snprintf(m->ver, sizeof m->ver, "%s", v->valuestring); m->ts = (int64_t)ts->valuedouble;
+    cJSON_ArrayForEach(f, cJSON_GetObjectItem(o, "files")) {
+        if (m->n >= 24) break;
+        cJSON *n = cJSON_GetObjectItem(f, "n"), *l = cJSON_GetObjectItem(f, "len"), *c = cJSON_GetObjectItem(f, "crc");
+        if (!cJSON_IsString(n) || !cJSON_IsNumber(l) || !cJSON_IsNumber(c) || strstr(n->valuestring, "..")) { cJSON_Delete(o); return false; }
+        bk_entry_t *e = &m->f[m->n++];
+        snprintf(e->name, sizeof e->name, "%s", n->valuestring); e->len = (long)l->valuedouble; e->crc = (uint32_t)c->valuedouble;
+        cJSON *cn = cJSON_GetObjectItem(f, "cnt"); e->count = cJSON_IsNumber(cn) ? cn->valueint : 0;
+    }
+    cJSON_Delete(o);
+    return true;
+}
+int bk_count_items(const char *name, const char *json)
+{
+    cJSON *o = cJSON_Parse(json); if (!o) return 0;
+    int n = 0;
+    if (cJSON_IsArray(o)) n = cJSON_GetArraySize(o);
+    else if (cJSON_GetObjectItem(o, "sessions")) n = cJSON_GetArraySize(cJSON_GetObjectItem(o, "sessions"));
+    else if (cJSON_GetObjectItem(o, "strokes")) n = 1;
+    (void)name;
+    cJSON_Delete(o); return n;
+}

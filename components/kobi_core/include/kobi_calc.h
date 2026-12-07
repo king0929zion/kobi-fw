@@ -29,6 +29,10 @@ void calc_present(const calc_val_t *v, bool prefer_dec, char *exact, size_t ce, 
 typedef struct { int n; double x1, x2, delta, vx, vy; char s_x1[40], s_x2[40], s_delta[40], s_axis[40], s_vy[40]; } calc_quadx_t;
 /* 系数为表达式字符串（有理数）；返回根个数，a=0 返回 -1，系数不是有理数返回 -2 */
 int calc_quad_x(const char *a, const char *b, const char *c, calc_quadx_t *r);
+/* r3：kind 0 = ±（变号），1 = 1/x（倒数）。作用于末尾操作数，再按一次还原（5 → −5 → 5；4 → (1÷4) → 4） */
+bool calc_toggle(char *expr, size_t cap, int kind);
+/* 算完结果后按：作用于整个算式（2+3 → −(2+3) → 2+3） */
+bool calc_toggle_whole(char *expr, size_t cap, int kind);
 #ifdef __cplusplus
 }
 #endif
