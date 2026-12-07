@@ -468,7 +468,7 @@ TEST(t5_backup_restore_pull_card)
     int n = bk_create(data, dst, BK_NOTES | BK_EVENTS | BK_ARTS | BK_CHATS, 1765000000);   /* 默认不含凭据 */
     CHECK(n >= 4);
     snprintf(p, sizeof p, "%s/ai.json", dst); CHECK(!kfs_exists(p));
-    bk_manifest_t m; CHECK(bk_read_manifest(dst, &m) && m.n == n && !strcmp(m.ver, "r3"));
+    bk_manifest_t m; CHECK(bk_read_manifest(dst, &m) && m.n == n && !strcmp(m.ver, KOBI_FW_VERSION));
     char err[96];
     CHECK(bk_restore(dst, fresh, BK_NOTES | BK_EVENTS | BK_CHATS, err, sizeof err) == n);
     snprintf(p, sizeof p, "%s/notes.json", fresh); char *r = kfs_read(p, 1000, NULL, NULL); CHECK(r && strstr(r, "\"id\":2")); free(r);
@@ -493,7 +493,7 @@ TEST(t5_selftest_report_has_version)
 {
     st_item_t it[2] = {{"lcd", "屏幕四色", ST_PASS, ""}, {"mic", "录音", ST_FAIL, "无输入电平"}};
     char *r = selftest_report(it, 2, KOBI_FW_VERSION, KOBI_BOARD_ID, "2026-12-07 14:30");
-    CHECK(strstr(r, "\"firmware\":\t\"r3\"") || strstr(r, "\"firmware\": \"r3\""));
+    CHECK(strstr(r, "\"firmware\":\t\"" KOBI_FW_VERSION "\"") || strstr(r, "\"firmware\": \"" KOBI_FW_VERSION "\""));
     CHECK(strstr(r, "\"fail\":\t1") || strstr(r, "\"fail\": 1")); CHECK(strstr(r, "无输入电平")); free(r);
 }
 TEST(t5_rain_window)

@@ -113,8 +113,8 @@ FPS desktop-idle: 1000 ms 内刷新 37 帧（LVGL 定时 37.0 fps），送屏 10
 FPS desk-to-apps: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 75671 像素/帧，主机渲染 0.87 ms/帧
 FPS sub-transition-in: 600 ms 内刷新 20 帧（LVGL 定时 33.3 fps），送屏 76800 像素/帧，主机渲染 0.80 ms/帧
 FPS sub-transition-back: 600 ms 内刷新 29 帧（LVGL 定时 48.3 fps），送屏 55315 像素/帧，主机渲染 0.83 ms/帧
-FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52711 像素/帧，主机渲染 1.11 ms/帧
+FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52711 像素/帧，主机渲染 1.10 ms/帧
 FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 0.97 ms/帧
 FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.36 ms/帧
-FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.44 ms/帧
+FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.45 ms/帧
 FPS desk-to-ai: 600 ms 内刷新 28 帧（LVGL 定时 46.7 fps），送屏 55886 像素/帧，主机渲染 0.62 ms/帧

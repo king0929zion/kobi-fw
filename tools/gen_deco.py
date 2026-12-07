@@ -16,16 +16,19 @@ RING = 10                   # 浅描边宽度（素材像素，约等于成品 2
 RING_RGB = (244, 241, 248)
 
 # id, 中文名, 宽度(单位), 贴纸锚点(0..1), 锚点放在相对身体中心的位置(单位, y 向下), 旋转(度)
-DECOS = [   # r3 二调：按参考图比例放大（身体直径 = 200 单位）；帽檐压在 y≈-80，高于眼睛上沿（眼睛上沿实测 -65～-80）
-    ('firehat', '消防帽', 204, (0.50, 0.80), (0, -80), -5),
-    ('chili',   '辣椒',   140, (0.42, 0.78), (6, -95), -8),
-    ('propeller','竹蜻蜓', 150, (0.45, 0.96), (0, -97), 0),
-    ('cowboy',  '牛仔帽', 220, (0.50, 0.74), (0, -84), -6),
-    ('duck',    '小黄鸭', 100, (0.52, 0.93), (4, -94), 0),
-    ('splash',  '水花',   110, (0.42, 0.88), (30, -90), 10),
-    ('pencil',  '铅笔',   118, (0.50, 0.50), (102, -62), 0),
-    ('cat',     '小白猫', 110, (0.50, 0.86), (30, -94), 8),
-    ('scarf',   '围巾',   220, (0.42, 0.42), (6, 58), 4),
+# r3.1 左右镜像：参考图角色眼睛朝左，Kobi 眼睛朝右，所以全部装饰以身体竖直中线镜像——
+#   贴纸图像水平翻转（MIRROR），锚点 x → 1−x，水平偏移取反，旋转角取反。下表已是镜像后的值（r3 原值见注释）。
+MIRROR = True
+DECOS = [   # 身体直径 = 200 单位；帽檐压在 y≈-80，高于眼睛上沿（眼睛上沿实测 -65～-80）
+    ('firehat', '消防帽', 204, (0.50, 0.80), (0, -80), 5),       # r3: (0.50,0.80) (0,-80) -5
+    ('chili',   '辣椒',   140, (0.58, 0.78), (-6, -95), 8),      # r3: (0.42,0.78) (6,-95) -8   蒂朝左
+    ('propeller','竹蜻蜓', 150, (0.55, 0.96), (0, -97), 0),      # r3: (0.45,0.96) (0,-97) 0
+    ('cowboy',  '牛仔帽', 220, (0.50, 0.74), (0, -84), 6),       # r3: (0.50,0.74) (0,-84) -6
+    ('duck',    '小黄鸭', 100, (0.48, 0.93), (-4, -94), 0),      # r3: (0.52,0.93) (4,-94) 0    鸭头朝右
+    ('splash',  '水花',   110, (0.58, 0.88), (-30, -90), -10),   # r3: (0.42,0.88) (30,-90) 10  头顶偏左
+    ('pencil',  '铅笔',   118, (0.50, 0.50), (-102, -62), 0),    # r3: (0.50,0.50) (102,-62) 0  左上斜插
+    ('cat',     '小白猫', 110, (0.50, 0.86), (-30, -94), -8),    # r3: (0.50,0.86) (30,-94) 8   头顶偏左
+    ('scarf',   '围巾',   220, (0.58, 0.42), (-6, 58), -4),      # r3: (0.42,0.42) (6,58) 4     尾巴左下
 ]
 
 def extract(cell):
@@ -76,6 +79,15 @@ def extract(cell):
     img = np.dstack([np.clip(out_c, 0, 255), out_a]).astype(np.uint8)
     return Image.fromarray(img, 'RGBA')
 
+def shrink(st, tw):
+    """预乘缩放，避免描边处出现白边"""
+    th = max(8, round(st.height * tw / st.width))
+    arr = np.asarray(st).astype(np.float64); al = arr[..., 3:4] / 255
+    pm = Image.fromarray(np.dstack([arr[..., :3] * al, arr[..., 3:]]).astype(np.uint8), 'RGBA').resize((tw, th), Image.LANCZOS)
+    p = np.asarray(pm).astype(np.float64); a2 = p[..., 3:4] / 255
+    rgb = np.where(a2 > 0, p[..., :3] / np.maximum(a2, 1e-6), 0)
+    return Image.fromarray(np.dstack([np.clip(rgb, 0, 255), p[..., 3:]]).astype(np.uint8), 'RGBA')
+
 def to_rgb565a8(im):
     a = np.asarray(im).astype(np.uint16)
     r, g, b, al = a[..., 0], a[..., 1], a[..., 2], a[..., 3]
@@ -85,24 +97,21 @@ def to_rgb565a8(im):
 _s = Image.open(SRC).convert('RGBA'); src = Image.new('RGB', _s.size, 'white'); src.paste(_s, mask=_s.split()[3]); W, H = src.size   # 素材自带透明底：先铺白再统一处理
 cw, ch = W // 3, H // 3
 lines = ['/* 自动生成：tools/gen_deco.py（角色装饰贴纸，RGB565A8，无阴影无光晕） */', '#include "kobi_deco.h"', '']
-meta = []
+meta = []; proto = []
 for i, (did, name, wu, anc, pos, rot) in enumerate(DECOS):
     cell = src.crop(((i % 3) * cw, (i // 3) * ch, (i % 3 + 1) * cw, (i // 3 + 1) * ch))
     st = extract(cell)
+    if MIRROR: st = st.transpose(Image.FLIP_LEFT_RIGHT)
     st.save(os.path.join(OUTP, f'{did}.png'))
-    tw = max(8, round(wu * PX_PER_UNIT)); th = max(8, round(st.height * tw / st.width))
-    # 预乘缩放，避免描边处出现白边
-    arr = np.asarray(st).astype(np.float64); al = arr[..., 3:4] / 255
-    pm = Image.fromarray(np.dstack([arr[..., :3] * al, arr[..., 3:]]).astype(np.uint8), 'RGBA').resize((tw, th), Image.LANCZOS)
-    p = np.asarray(pm).astype(np.float64); a2 = p[..., 3:4] / 255
-    rgb = np.where(a2 > 0, p[..., :3] / np.maximum(a2, 1e-6), 0)
-    small = Image.fromarray(np.dstack([np.clip(rgb, 0, 255), p[..., 3:]]).astype(np.uint8), 'RGBA')
+    tw = max(8, round(wu * PX_PER_UNIT))
+    small = shrink(st, tw); th = small.height
     small.save(os.path.join(OUTP, f'{did}_small.png'))
     data = to_rgb565a8(small)
     lines.append(f'static const uint8_t deco_{did}_map[{len(data)}] = {{')
     for o in range(0, len(data), 24): lines.append('  ' + ','.join(f'0x{b:02x}' for b in data[o:o + 24]) + ',')
     lines.append('};')
     meta.append((did, name, tw, th, wu, anc, pos, rot))
+    proto.append((did, name, wu, anc, pos, rot, st))
     print(f'{did:10s} {name} {tw}x{th}')
 lines.append('const kobi_deco_t KOBI_DECOS[KOBI_DECO_N] = {')
 for did, name, tw, th, wu, anc, pos, rot in meta:
@@ -112,3 +121,17 @@ lines.append('};')
 open(OUTC, 'w').write('\n'.join(lines) + '\n')
 json.dump([{'id': d, 'name': n, 'w_units': wu, 'anchor': a, 'pos': p, 'rot': r} for d, n, tw, th, wu, a, p, r in meta],
           open(os.path.join(OUTP, 'deco.json'), 'w'), ensure_ascii=False, indent=1)
+
+# 原型同步：kobi-os/src/deco.js 用同一份参数表与同一批（已镜像）贴纸，宽 = max(96, 0.9×单位) 像素
+import base64, io
+PROTO = '/workspace/work/kobi-os/src/deco.js'
+if os.path.exists(PROTO):
+    lines_js = open(PROTO, encoding='utf-8').read().split('\n')
+    arr = []
+    for did, name, wu, anc, pos, rot, st in proto:
+        im = shrink(st, max(96, round(wu * 0.9))); bio = io.BytesIO(); im.save(bio, 'PNG', optimize=True)
+        arr.append({'id': did, 'name': name, 'w_units': wu, 'anchor': list(anc), 'pos': list(pos), 'rot': rot,
+                    'ar': round(im.height / im.width, 4), 'src': 'data:image/png;base64,' + base64.b64encode(bio.getvalue()).decode()})
+    i = next(k for k, l in enumerate(lines_js) if l.startswith('const DECOS='))
+    lines_js[i] = 'const DECOS=' + json.dumps(arr, ensure_ascii=False) + ';'
+    open(PROTO, 'w', encoding='utf-8').write('\n'.join(lines_js)); print('原型 deco.js 已同步')

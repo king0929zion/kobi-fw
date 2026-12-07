@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define KOBI_FW_VERSION "r3"
+#define KOBI_FW_VERSION "r3.1"
 #define KOBI_BOARD_ID   "esp32c5-touch-lcd-2.8"
 
 /* ===================== 原子文件（01） =====================

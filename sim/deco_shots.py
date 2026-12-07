@@ -18,7 +18,7 @@ font = ImageFont.truetype(F, 16); big = ImageFont.truetype(F, 20)
 W, H, G = 320, 240, 12
 img = Image.new('RGB', (9 * (W + G) + G, 3 * (H + 30) + 3 * (H + 30) // 3 + 70), '#E9E6EF')
 d = ImageDraw.Draw(img)
-d.text((G, 12), 'Kobi OS r3 · 角色装饰（固件模拟器截图）· 第一行浅色桌面，第二行深色桌面，第三行：选择页（浅 / 深）与 AI、时钟、番茄钟同步', fill='#333', font=big)
+d.text((G, 12), 'Kobi OS r3.1 · 角色装饰（左右镜像，固件模拟器截图）· 第一行浅色桌面，第二行深色桌面，第三行：选择页（浅 / 深）与 AI、时钟、番茄钟同步', fill='#333', font=big)
 for row, th in enumerate(('light', 'dark')):
     for i in range(9):
         x, y = G + i * (W + G), 50 + row * (H + 30)
