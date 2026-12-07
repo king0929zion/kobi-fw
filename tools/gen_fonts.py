@@ -1,4 +1,4 @@
-# 生成 LVGL 字体：GB2312 一级字（3755 个常用字）+ 原型中出现的全部字符 + ASCII
+# 生成 LVGL 字体：GB2312 全部 6763 字（一级 3755 + 二级 3008）+ 原型中出现的全部字符 + ASCII；□ 作为生僻字占位
 # 字体：Noto Sans SC（Regular/Bold/Light，SIL OFL），4bpp，RLE 压缩
 import os, re, subprocess, glob, sys
 SRC='/workspace/work/kobi-os/src'
@@ -15,11 +15,11 @@ for f in glob.glob('/workspace/work/kobi-fw/components/kobi_ui/src/*.c')+glob.gl
     for ch in open(f,encoding='utf8').read():
         if ord(ch)>=0x80: proto.add(ch)
 gb=set()
-for hi in range(0xB0,0xD8):
+for hi in range(0xB0,0xF8):
     for lo in range(0xA1,0xFF):
         try: gb.add(bytes([hi,lo]).decode('gb2312'))
         except: pass
-extra=set('，。、；：？！“”‘’（）《》【】—…·～￥％℃°↑↓←→√π±×÷≈≠≤≥∞²³¹⁰ⁿ₀₁₂ₐ⁻')
+extra=set('□，。、；：？！“”‘’（）《》【】—…·～￥％℃°↑↓←→√π±×÷≈≠≤≥∞²³¹⁰ⁿ₀₁₂ₐ⁻')
 def write(path,chars):
     open(path,'w',encoding='utf8').write(''.join(sorted(chars)))
 full=proto|gb|extra
@@ -32,7 +32,8 @@ jobs=[
  ('kobi_font_r16','Regular',16,small),('kobi_font_r20','Regular',20,small),('kobi_font_b12','Bold',12,full),('kobi_font_b14','Bold',14,full),('kobi_font_b16','Bold',16,small),('kobi_font_b20','Bold',20,small),
 ]
 digits='0123456789:°.-+−% '
-big=[('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits)]
+calcset='0123456789.+-−×÷=()[]{}√π∠°^²³⁻¹ⁿ/,:;!|eEsincotaglbxyABCDEFMRrSv ±≈≤≥∞_·…%错误'
+big=[('kobi_font_r26','Regular',26,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_r28','Regular',28,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits)]
 procs=[]
 ONLY=[x for x in os.environ.get('ONLY','').split(',') if x]
 jobs=[j for j in jobs if not ONLY or j[0] in ONLY]

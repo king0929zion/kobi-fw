@@ -88,6 +88,69 @@ void ai_join_url(char *out, size_t cap, const char *base, const char *path);
 /* 按句子切分：返回从 from 开始第一句结束的位置（找不到返回 -1） */
 int ai_next_sentence_end(const char *text, int from);
 
+
+/* ===================== AI 服务商（多个 OpenAI 兼容服务商，存 /data/ai.json） ===================== */
+#define PROV_MAX 8
+typedef struct { const char *id, *name, *base, *model; } ai_preset_t;
+extern const ai_preset_t AI_PRESETS[];      /* OpenAI DeepSeek 通义千问 Moonshot 自定义 */
+extern const int AI_PRESET_N;
+extern const ai_preset_t STT_PRESETS[], TTS_PRESETS[];
+extern const int STT_PRESET_N, TTS_PRESET_N;
+typedef struct { char id[12]; char preset[12]; char name[32]; char base[160]; char key[200]; char model[64]; bool tested; } ai_prov_t;
+/* 语音服务：preset "same" = 沿用默认对话服务商的地址和 Key */
+typedef struct { char preset[12]; char base[160]; char key[200]; char model[64]; bool stream; } ai_voice_cfg_t;
+typedef struct {
+    ai_prov_t p[PROV_MAX]; int n;
+    char def_id[12];
+    ai_voice_cfg_t stt, tts;
+} ai_cfg_t;
+void ai_cfg_defaults(ai_cfg_t *c);
+char *ai_cfg_to_json(const ai_cfg_t *c);              /* 调用者 free */
+bool ai_cfg_from_json(ai_cfg_t *c, const char *json);  /* 失败时保持默认 */
+/* 新增或更新（按 id）；id 为空时自动生成。返回下标，满了返回 -1 */
+int  ai_cfg_upsert(ai_cfg_t *c, ai_prov_t *p, uint32_t seed);
+bool ai_cfg_remove(ai_cfg_t *c, const char *id);       /* 删掉默认时默认改为第一个可用 */
+const ai_prov_t *ai_cfg_find(const ai_cfg_t *c, const char *id);
+bool ai_prov_ready(const ai_prov_t *p);                 /* 地址/Key/模型齐全且 URL 合法 */
+const ai_prov_t *ai_cfg_default(const ai_cfg_t *c);     /* 默认服务商；不可用时退回第一个可用；都没有返回 NULL */
+/* 旧版单一配置迁移：settings 里有 Key 且没有服务商时建一条 */
+bool ai_cfg_migrate(ai_cfg_t *c, const char *base, const char *key, const char *model);
+/* 语音服务最终地址/Key/模型；不可用返回 false */
+bool ai_voice_resolve(const ai_cfg_t *c, const ai_voice_cfg_t *v, char *base, size_t bc, char *key, size_t kc, char *model, size_t mc);
+void ai_cfg_apply_preset(ai_prov_t *p, const ai_preset_t *ps);
+const char *ai_host_of(const char *url, char *out, size_t cap);   /* https://api.x.com/v1 → api.x.com */
+/* 解析 /models 返回，返回模型数 */
+int  ai_parse_models(const char *json, char (*out)[64], int max);
+
+/* ===================== 聊天记录（多会话，存 /data/chats.json） ===================== */
+#define CL_MAX_SESS 24
+#define CL_MAX_MSG  60
+typedef struct { bool ai; char *text; } cl_msg_t;
+typedef struct { uint32_t id; int64_t ts; char title[64]; int n; cl_msg_t m[CL_MAX_MSG]; } cl_session_t;
+typedef struct { cl_session_t *s[CL_MAX_SESS]; int n; uint32_t next_id; } chatlog_t;   /* s[0] 为最新 */
+void cl_init(chatlog_t *c);
+void cl_free(chatlog_t *c);
+char *cl_to_json(const chatlog_t *c);
+bool cl_from_json(chatlog_t *c, const char *json);
+cl_session_t *cl_new_session(chatlog_t *c, int64_t ts);   /* 超出上限时丢弃最旧的 */
+void cl_add(cl_session_t *s, bool ai, const char *text, int64_t ts);  /* 标题取第一句提问前 16 字 */
+bool cl_delete(chatlog_t *c, uint32_t id);
+cl_session_t *cl_find(chatlog_t *c, uint32_t id);
+void cl_drop_empty(chatlog_t *c);
+
+/* ===================== 拼音输入法 ===================== */
+typedef struct { char text[40]; int consume; } py_cand_t;
+/* 候选：整句（DP 组句）> 完整词 > 前缀词 > 前几个音节组成的词 > 首音节单字。返回候选数 */
+int  py_candidates(const char *buf, py_cand_t *out, int max);
+/* 切分音节，用 ' 连接显示（nihao → ni'hao） */
+void py_split_display(const char *buf, char *out, size_t cap);
+bool py_is_syllable(const char *s, int len);
+
+/* ===================== 文本工具 ===================== */
+/* 把 has_glyph 返回 false 的字符替换为 □（生僻字占位）；返回新字符串，调用者 free */
+char *text_placeholder(const char *s, bool (*has_glyph)(uint32_t cp, void *ud), void *ud);
+uint32_t utf8_next(const char **p);
+
 #ifdef __cplusplus
 }
 #endif

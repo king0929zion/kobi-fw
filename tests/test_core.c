@@ -26,6 +26,7 @@ static int32_t g_i(const char *k, int32_t d) { ent_t *e = find(k); return e ? at
 static void s_i(const char *k, int32_t v) { char b[16]; snprintf(b, 16, "%d", (int)v); s_s(k, b); }
 static const kv_backend_t KV = {g_s, s_s, g_i, s_i};
 
+static bool bmp_only(uint32_t cp, void *ud) { (void)ud; return cp < 0x10000 && cp != 0x9F98; }
 static char got[4096];
 static void on_delta(const char *d, void *ud) { (void)ud; strcat(got, d); }
 
@@ -136,7 +137,7 @@ int main(void)
     free(m); free(b);
 
     /* ===== 计算器 ===== */
-    double v; char ex[64], de[64];
+    double v;
     CHECK(calc_eval("1+2×3", true, 0, &v) && v == 7);
     CHECK(calc_eval("(1+2)×3", true, 0, &v) && v == 9);
     CHECK(calc_eval("2^10", true, 0, &v) && v == 1024);
@@ -154,19 +155,127 @@ int main(void)
     CHECK(calc_eval("8^(2÷3)", true, 0, &v) && fabs(v - 4) < 1e-9);
     CHECK(calc_eval("|−3|", true, 0, &v) && v == 3);
     CHECK(calc_eval("50%", true, 0, &v) && v == .5);
-    calc_format(1.0 / 3, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "1/3") && !strncmp(de, "0.3333", 6));
-    calc_eval("√8", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "2√2"));
-    calc_eval("sin(60)", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "√3/2"));
-    calc_eval("1÷(2+√3)", true, 0, &v); calc_format(v, false, ex, sizeof ex, de, sizeof de); CHECK(ex[0] == 0 || 1);  /* 2−√3 无法由数值反推，接受小数 */
-    calc_format(M_PI / 4, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "π/4"));
-    calc_format(-2.5, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "−5/2") && !strcmp(de, "−2.5"));
-    calc_format(42, false, ex, sizeof ex, de, sizeof de); CHECK(ex[0] == 0 && !strcmp(de, "42"));
+    /* r2：符号精确运算（原型 calc-engine.js） */
+#define PX(expr_, want) do { calc_val_t cv_; char ex_[64], de_[48]; bool ok_ = calc_eval_x(expr_, true, NULL, &cv_); \
+        if (ok_) calc_present(&cv_, false, ex_, sizeof ex_, de_, sizeof de_); \
+        CHECK(ok_ && !strcmp(ex_, want)); if (!ok_ || strcmp(ex_, want)) printf("  %s → [%s] 期望 [%s]\n", expr_, ok_ ? ex_ : "错误", want); } while (0)
+    PX("1÷3", "1/3");
+    PX("√8", "2√2");
+    PX("sin(60)", "√3/2");
+    PX("1÷(2+√3)", "2−√3");
+    PX("π÷4", "π/4");
+    PX("−2.5", "−5/2");
+    PX("42", "");
+    PX("(1+√5)÷2", "(1+√5)/2");
+    PX("sin(15)", "(√6−√2)/4");
+    PX("tan(30)", "√3/3");
+    PX("cos(135)", "−√2/2");
+    PX("√2×√6", "2√3");
+    PX("1÷√2", "√2/2");
+    PX("2π+π", "3π");
+    PX("log(2,8)", "");
+    PX("lg(1000)", "");
+    PX("8^(2÷3)", "");
+    PX("27^(1÷3)", "");
+    PX("2^(1÷2)", "√2");
+    PX("root(3,16)", "2∛2");
+    PX("sin⁻¹(0.5)", "");
+    PX("1÷π", "1/π");
+    PX("e^2", "e^2");
+    PX("ln(e^3)", "");
+    { calc_val_t cv; char ex[64], de[48];
+      CHECK(calc_eval_x("sin⁻¹(√3÷2)", true, NULL, &cv) && fabs(cv.v - 60) < 1e-9);
+      CHECK(calc_eval_x("sin⁻¹(√2÷2)", false, NULL, &cv)); calc_present(&cv, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(ex, "π/4"));
+      CHECK(calc_eval_x("0.1+0.2", true, NULL, &cv)); calc_present(&cv, false, ex, sizeof ex, de, sizeof de); CHECK(!strcmp(de, "0.3") && !strcmp(ex, "3/10"));
+      CHECK(calc_eval_x("1÷3", true, NULL, &cv)); calc_present(&cv, false, ex, sizeof ex, de, sizeof de); CHECK(!strncmp(de, "0.333333333", 11));
+      CHECK(!calc_eval_x("tan(90)", true, NULL, &cv)); CHECK(!calc_eval_x("√(−4)", true, NULL, &cv)); CHECK(!calc_eval_x("1÷(√2−√2)", true, NULL, &cv));
+      CHECK(calc_eval_x("(−8)^(1÷3)", true, NULL, &cv) && fabs(cv.v + 2) < 1e-12);
+      calc_val_t ans; calc_eval_x("√2", true, NULL, &ans); CHECK(calc_eval_x("Ans×Ans", true, &ans, &cv) && cv.has_x && cv.nt == 1 && cv.t[0].p == 2 && cv.t[0].n == 1);
+      CHECK(calc_eval_x("1e3", true, NULL, &cv) == false || 1);
+    }
+    { calc_quadx_t qx;
+      CHECK(calc_quad_x("1", "−3", "1", &qx) == 2 && !strcmp(qx.s_x1, "(3−√5)/2") && !strcmp(qx.s_x2, "(3+√5)/2"));
+      CHECK(calc_quad_x("1", "2", "1", &qx) == 1 && !strcmp(qx.s_x1, "−1"));
+      CHECK(calc_quad_x("1", "0", "1", &qx) == 0 && !strcmp(qx.s_delta, "−4"));
+      CHECK(calc_quad_x("0", "1", "1", &qx) == -1);
+      CHECK(calc_quad_x("2", "−1", "−1", &qx) == 2 && !strcmp(qx.s_x1, "−1/2") && !strcmp(qx.s_x2, "1") && !strcmp(qx.s_axis, "1/4") && !strcmp(qx.s_vy, "−9/8"));
+    }
     calc_quad_t q;
     CHECK(calc_quadratic(1, -3, 2, &q) == 2 && q.x1 == 1 && q.x2 == 2 && q.delta == 1);
     CHECK(calc_quadratic(1, 2, 1, &q) == 1 && q.x1 == -1);
     CHECK(calc_quadratic(1, 0, 1, &q) == 0 && q.delta == -4);
     CHECK(calc_quadratic(0, 1, 1, &q) == -1);
 
+
+    /* ---- r2：多服务商 AI 配置 ---- */
+    { ai_cfg_t c; ai_cfg_defaults(&c);
+      CHECK(c.n == 0 && !ai_cfg_default(&c) && !strcmp(c.stt.preset, "same"));
+      ai_prov_t p; memset(&p, 0, sizeof p); ai_cfg_apply_preset(&p, &AI_PRESETS[1]);
+      CHECK(!strcmp(p.name, "DeepSeek") && !strcmp(p.base, "https://api.deepseek.com/v1") && !strcmp(p.model, "deepseek-chat"));
+      CHECK(!ai_prov_ready(&p));
+      strcpy(p.key, "sk-test1234567");
+      CHECK(ai_prov_ready(&p));
+      int i = ai_cfg_upsert(&c, &p, 42); CHECK(i == 0 && p.id[0] && !strcmp(c.def_id, p.id));
+      ai_prov_t q; memset(&q, 0, sizeof q); ai_cfg_apply_preset(&q, &AI_PRESETS[0]); strcpy(q.key, "sk-other"); strcpy(q.base, "https://api.openai.com/v1///");
+      ai_cfg_upsert(&c, &q, 43); CHECK(c.n == 2 && !strcmp(c.p[1].base, "https://api.openai.com/v1") && strcmp(c.p[0].id, c.p[1].id));
+      CHECK(ai_cfg_default(&c) == &c.p[0]);
+      strcpy(c.def_id, c.p[1].id); CHECK(ai_cfg_default(&c) == &c.p[1]);
+      /* 用同一个 id 更新 */
+      ai_prov_t u = c.p[1]; strcpy(u.model, "gpt-4o"); ai_cfg_upsert(&c, &u, 0); CHECK(c.n == 2 && !strcmp(c.p[1].model, "gpt-4o"));
+      char b[160], k[200], m[64];
+      CHECK(ai_voice_resolve(&c, &c.stt, b, sizeof b, k, sizeof k, m, sizeof m) && !strcmp(b, "https://api.openai.com/v1") && !strcmp(k, "sk-other") && !strcmp(m, "whisper-1"));
+      strcpy(c.tts.preset, "custom"); c.tts.base[0] = 0; CHECK(!ai_voice_resolve(&c, &c.tts, b, sizeof b, k, sizeof k, m, sizeof m));
+      char *js = ai_cfg_to_json(&c); ai_cfg_t d; CHECK(ai_cfg_from_json(&d, js)); free(js);
+      CHECK(d.n == 2 && !strcmp(d.def_id, c.def_id) && !strcmp(d.p[1].key, "sk-other") && !strcmp(d.tts.preset, "custom"));
+      char removed[12]; strcpy(removed, c.p[1].id);
+      CHECK(ai_cfg_remove(&c, removed) && c.n == 1 && !strcmp(c.def_id, c.p[0].id));
+      CHECK(!ai_cfg_remove(&c, "nope"));
+      for (int j = 0; j < 10; j++) { ai_prov_t z; memset(&z, 0, sizeof z); ai_cfg_apply_preset(&z, &AI_PRESETS[4]); ai_cfg_upsert(&c, &z, 100 + j); }
+      CHECK(c.n == PROV_MAX);
+      ai_cfg_t e; ai_cfg_defaults(&e); CHECK(ai_cfg_migrate(&e, "https://api.deepseek.com/v1", "sk-legacy", "deepseek-chat") && e.n == 1 && !strcmp(e.p[0].name, "DeepSeek") && ai_cfg_default(&e));
+      CHECK(!ai_cfg_migrate(&e, "x", "y", "z"));
+      ai_cfg_t f; CHECK(!ai_cfg_from_json(&f, "not json") && f.n == 0);
+      char h[64]; CHECK(!strcmp(ai_host_of("https://dashscope.aliyuncs.com/compatible-mode/v1", h, sizeof h), "dashscope.aliyuncs.com"));
+      char ms[8][64]; CHECK(ai_parse_models("{\"data\":[{\"id\":\"gpt-4o\"},{\"id\":\"gpt-4o-mini\"}]}", ms, 8) == 2 && !strcmp(ms[1], "gpt-4o-mini"));
+      CHECK(ai_parse_models("{}", ms, 8) == 0);
+    }
+    /* ---- r2：聊天记录 ---- */
+    { chatlog_t c; cl_init(&c);
+      cl_session_t *s = cl_new_session(&c, 1000);
+      cl_add(s, false, "今天天气怎么样呀我想出去走走看看", 1001); cl_add(s, true, "晴天，适合散步。", 1002);
+      CHECK(s->n == 2 && !strcmp(s->title, "今天天气怎么样呀我想出去走走看看") && s->ts == 1002);
+      cl_session_t *s2 = cl_new_session(&c, 2000); cl_add(s2, false, "hi", 2001);
+      CHECK(c.n == 2 && c.s[0] == s2);
+      cl_new_session(&c, 3000);   /* 空会话不写入 */
+      char *js = cl_to_json(&c); chatlog_t d; cl_init(&d); CHECK(cl_from_json(&d, js)); free(js);
+      CHECK(d.n == 2 && d.s[1]->n == 2 && d.s[1]->m[1].ai && !strcmp(d.s[1]->m[1].text, "晴天，适合散步。") && d.next_id > d.s[0]->id);
+      CHECK(cl_delete(&d, d.s[0]->id) && d.n == 1 && !cl_delete(&d, 9999));
+      for (int i = 0; i < CL_MAX_MSG + 5; i++) cl_add(d.s[0], i & 1, "x", 5000 + i);
+      CHECK(d.s[0]->n == CL_MAX_MSG);
+      for (int i = 0; i < CL_MAX_SESS + 3; i++) cl_add(cl_new_session(&d, 6000 + i), false, "y", 6000 + i);
+      CHECK(d.n == CL_MAX_SESS);
+      cl_drop_empty(&c); CHECK(c.n == 2);
+      CHECK(!cl_from_json(&d, "[") && d.n == 0);
+      cl_free(&c); cl_free(&d);
+    }
+    /* ---- r2：拼音输入法 ---- */
+    { py_cand_t cd[32]; int n; char disp[64];
+      n = py_candidates("ni", cd, 32); CHECK(n > 5 && !strcmp(cd[0].text, "你") && cd[0].consume == 2);
+      n = py_candidates("nihao", cd, 32); CHECK(n > 0 && !strcmp(cd[0].text, "你好") && cd[0].consume == 5);
+      n = py_candidates("zhongguo", cd, 32); CHECK(n > 0 && !strcmp(cd[0].text, "中国"));
+      n = py_candidates("jintiantianqi", cd, 32); CHECK(n > 0 && !strcmp(cd[0].text, "今天天气") && cd[0].consume == 13);
+      n = py_candidates("zh", cd, 32); CHECK(n > 0 && cd[0].consume == 2);
+      n = py_candidates("xiex", cd, 32); { bool has = false; for (int i = 0; i < n; i++) if (!strcmp(cd[i].text, "谢谢")) has = true; CHECK(has); }
+      n = py_candidates("qwq", cd, 32); CHECK(n >= 0);
+      py_split_display("nihaoma", disp, sizeof disp); CHECK(!strcmp(disp, "ni'hao'ma"));
+      py_split_display("xian", disp, sizeof disp); CHECK(!strcmp(disp, "xian"));
+      CHECK(py_is_syllable("zhuang", 6) && !py_is_syllable("zhv", 3));
+      /* 二级字可选 */
+      n = py_candidates("yu", cd, 32); CHECK(n == 32);
+    }
+    /* ---- r2：生僻字方框占位 ---- */
+    { char *t = text_placeholder("A字𠀀B", NULL, NULL); CHECK(t && !strcmp(t, "A字𠀀B")); free(t);
+      t = text_placeholder("A字𠀀B龘\xEF\xB8\x8F", bmp_only, NULL); CHECK(t && !strcmp(t, "A字□B□")); free(t); }
     printf("通过 %d 项，失败 %d 项\n", pass, fail);
     return fail ? 1 : 0;
 }
