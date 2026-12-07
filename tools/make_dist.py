@@ -4,7 +4,7 @@
 import os, sys, shutil, hashlib, subprocess
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B=sys.argv[1] if len(sys.argv)>1 else '/home/sandbox/kobi-build'
-R='r3'; V='r3.1'   # r3.1：角色装饰左右镜像
+R='r3'; V='r3.2'   # r3.2：对照原型修复（公平对照条件下浅色/深色全部页面 ≤18）
 D=os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
 parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_table/partition-table.bin','partition-table.bin'),
        (0xf000,'ota_data_initial.bin','ota_data_initial.bin'),(0x20000,'kobi_os_fw.bin',f'kobi-os-fw-{V}-app.bin')]
@@ -22,6 +22,8 @@ for a,b in gaps:
     if any(x!=0xFF for x in m[a:b]): print('间隙非 0xFF',hex(a),hex(b)); ok=False
 print('合并镜像',len(m),'B；全部一致' if ok else '存在不一致'); 
 names=[dst for _,_,dst in parts]+[os.path.basename(merged)]
+for cp in (f'compare-{V}.png',f'compare-{V}-dark.png'):
+    if os.path.exists(os.path.join(ROOT,cp)): shutil.copy(os.path.join(ROOT,cp),os.path.join(D,cp))
 with open(os.path.join(D,'SHA256SUMS.txt'),'w') as f:
     for n in names: f.write(hashlib.sha256(open(os.path.join(D,n),'rb').read()).hexdigest()+'  '+n+'\n')
 # r3：合并镜像覆盖范围核实（从 0x0 到 app 末尾，中间间隙填 0xFF —— NVS 0x9000–0xF000 落在范围内会被抹成空白）
@@ -33,8 +35,8 @@ CD=(0x12000,0xE000)
 blank=os.path.join(D,'coredump-blank.bin'); open(blank,'wb').write(b'\xff'*CD[1])
 up_args=f'0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin {CD[0]:#x} coredump-blank.bin 0x20000 kobi-os-fw-{V}-app.bin'
 sh=f'''#!/bin/sh
-# Kobi OS r2 / r3 → r3.1 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
-# 用法：sh upgrade-to-r3.1.sh /dev/cu.usbmodem1101
+# Kobi OS r2 / r3 / r3.1 → {V} 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
+# 用法：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
 # 只写 bootloader(0x2000)、分区表(0x8000)、ota_data(0xF000)、coredump(0x12000，写空白)、app(0x20000)；
 # 不碰 NVS(0x9000–0xEFFF) 和 FAT(/data，0x1420000 起)。不要先 erase_flash。
 set -e
@@ -44,14 +46,14 @@ esptool.py --chip esp32c5 -p "$PORT" -b 460800 write_flash --flash_mode dio --fl
 echo "完成。按 RESET 或重新插拔 USB。"
 '''
 bat=f'''@echo off
-REM Kobi OS r2/r3 -> r3.1 升级（保留设置和 /data 数据）。用法：upgrade-to-r3.1.bat COM5
+REM Kobi OS r2/r3/r3.1 -> {V} 升级（保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
 REM 只写 bootloader / 分区表 / ota_data / coredump(空白) / app，不碰 NVS(0x9000) 和 FAT(/data)。不要先 erase_flash。
-if "%1"=="" (echo 用法: upgrade-to-r3.1.bat COM5 & exit /b 1)
+if "%1"=="" (echo 用法: upgrade-to-{V}.bat COM5 & exit /b 1)
 cd /d "%~dp0"
 esptool.py --chip esp32c5 -p %1 -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB {up_args}
 echo 完成。按 RESET 或重新插拔 USB。
 '''
-open(os.path.join(D,'upgrade-to-r3.1.sh'),'w').write(sh); open(os.path.join(D,'upgrade-to-r3.1.bat'),'w',newline='\r\n').write(bat)
+open(os.path.join(D,f'upgrade-to-{V}.sh'),'w').write(sh); open(os.path.join(D,f'upgrade-to-{V}.bat'),'w',newline='\r\n').write(bat)
 readme=f'''Kobi OS {V} 烧录包 · 两种用法（详见 FLASHING.md）
 
 A. 全新安装 / 从 r1 或出厂固件安装（清空全部数据）
@@ -61,9 +63,9 @@ A. 全新安装 / 从 r1 或出厂固件安装（清空全部数据）
          所以会覆盖 NVS(0x9000)：设置、Wi-Fi、蓝牙配对都会清空。/data(FAT) 不在合并镜像范围内，
          但全新安装前的 erase_flash 会把它一并擦掉。
 
-B. 从 r2 或 r3 升级（保留设置和 /data 里的便签、日程、画作、聊天）
-   macOS / Linux：sh upgrade-to-r3.1.sh /dev/cu.usbmodem1101
-   Windows：      upgrade-to-r3.1.bat COM5
+B. 从 r2、r3 或 r3.1 升级（保留设置和 /data 里的便签、日程、画作、聊天）
+   macOS / Linux：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
+   Windows：      upgrade-to-{V}.bat COM5
    等价命令：
    esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \\
      {up_args}
@@ -80,7 +82,7 @@ with open(os.path.join(D,'SHA256SUMS.txt'),'a') as f:
 import zipfile, json, datetime
 fz=os.path.join(D,f'kobi-os-fw-{V}-flash.zip')
 with zipfile.ZipFile(fz,'w',zipfile.ZIP_DEFLATED) as z:
-    for n in names+['SHA256SUMS.txt','coredump-blank.bin','upgrade-to-r3.1.sh','upgrade-to-r3.1.bat','README-flash.txt']: z.write(os.path.join(D,n),n)
+    for n in names+['SHA256SUMS.txt','coredump-blank.bin',f'upgrade-to-{V}.sh',f'upgrade-to-{V}.bat','README-flash.txt']: z.write(os.path.join(D,n),n)
     z.write(os.path.join(ROOT,'FLASHING.md'),'FLASHING.md')
 sz=os.path.join(D,f'kobi-fw-{V}-src.zip')
 subprocess.run(['git','-C',ROOT,'archive','--format=zip','-o',sz,'HEAD'],check=True)
@@ -90,9 +92,9 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'sdkconfig_sha256':hashlib.sha256(cfg).hexdigest(),'partitions_sha256':hashlib.sha256(pt).hexdigest(),
      'app_size':os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin')),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':'r3.1：角色装饰以身体竖直中线左右镜像（贴纸图像水平翻转、水平偏移与旋转取反），其余与 r3 相同',
+     'hardware_verified':False,'changes':'r3.2：对照 HTML 原型逐页修复（公平对照：冻结时刻、同一份模拟数据）；分区表与 r3/r3.1 相同；对照图 compare-r3.2*.png',
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_from_r2_or_r3':'upgrade-to-r3.1.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
+     'upgrade_from_r2_r3_r31':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':'开发密钥（main/ota_pub.pem），正式发布前必须替换'}
 json.dump(rel,open(os.path.join(D,f'RELEASE-{V}.json'),'w'),ensure_ascii=False,indent=1)
 # 最终校验文件：目录里除 SHA256SUMS.txt 外的全部产物（含升级脚本、源码包、发布记录、烧录包）
