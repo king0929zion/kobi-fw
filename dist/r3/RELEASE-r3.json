@@ -1,8 +1,8 @@
 {
  "firmware": "r3",
  "board": "esp32c5-touch-lcd-2.8",
- "built": "2026-12-07T07:26:58",
- "git": "afed81c",
+ "built": "2026-12-07T07:35:58",
+ "git": "64e82d4",
  "sdkconfig_sha256": "8e1ea4c54daab1391f9687958864469006f585ea5d11d0f743d6425693a7ac8f",
  "partitions_sha256": "fcc3c926d5802f961964ecb484a69e3a6a393c562587a4ee194d6f94f49067c2",
  "app_size": 7221472,
