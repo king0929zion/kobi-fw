@@ -7,3 +7,4 @@ sim/out/
 sdkconfig.old
 *.ppm
 dist/*.zip
+dist/r1/

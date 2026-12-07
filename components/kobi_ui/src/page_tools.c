@@ -388,8 +388,8 @@ static void pomo_create(lv_obj_t *root, void *p)
     s_pk = kobi_create(root, 104);
     kobi_set_pos(s_pk, 86, 131, 1);
     lv_obj_t *rc = kui_obj(root);
-    lv_obj_set_pos(rc, 172, 64); lv_obj_set_size(rc, 140, 140);
-    lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(rc, 6, 0);
+    lv_obj_set_pos(rc, 172, 66); lv_obj_set_size(rc, 140, 160);
+    lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(rc, 10, 0);
     lv_obj_t *phr = kui_obj(rc); lv_obj_set_size(phr, lv_pct(100), 22);
     lv_obj_set_flex_flow(phr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(phr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(phr, 8, 0);
@@ -401,8 +401,9 @@ static void pomo_create(lv_obj_t *root, void *p)
     s_tm = kui_label(rc, "", &kobi_font_d46, T.on_surface);
     lv_obj_t *br = kui_obj(rc); lv_obj_set_size(br, lv_pct(100), 48);
     lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(br, 8, 0);
-    s_pmain = xbtn(br, "play", "开始", 88, 48, true, pomo_main, &s_pmain_ic, &s_pmain_l);
-    lv_obj_t *rs = xbtn(br, "restart", NULL, 48, 48, false, pomo_reset, NULL, NULL);
+    lv_obj_set_style_margin_top(br, 14, 0);
+    s_pmain = xbtn(br, "play", "开始", 83, 47, true, pomo_main, &s_pmain_ic, &s_pmain_l);
+    lv_obj_t *rs = xbtn(br, "restart", NULL, 47, 47, false, pomo_reset, NULL, NULL);
     (void)rs;
     s_pomo_phase_end = pomo_phase_end;
     s_pkey = -1; s_pt = 4;
@@ -431,7 +432,7 @@ static void pset_create(lv_obj_t *root, void *p)
     svc_init();
     kui_bar(root, "专注设置", NULL);
     lv_obj_t *b = kui_obj(root);
-    lv_obj_set_pos(b, 12, 44); lv_obj_set_size(b, 296, 194);
+    lv_obj_set_pos(b, 18, 47); lv_obj_set_size(b, 284, 192);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(b, 0, 0);
     const char *lab[] = {"专注", "短休息", "长休息"};
     int vals[] = {PS.focus, PS.shortb, PS.longb}, mn[] = {5, 1, 5}, mx[] = {60, 30, 45};
@@ -442,7 +443,7 @@ static void pset_create(lv_obj_t *root, void *p)
         char vb[8]; snprintf(vb, sizeof vb, "%d", vals[i]);
         s_pv[i] = kui_label(h, vb, &kobi_font_b16, i == 0 ? T.tertiary : T.secondary);
         lv_obj_align_to(s_pv[i], u, LV_ALIGN_OUT_LEFT_BOTTOM, -3, 1);
-        lv_obj_t *s = kui_slider(b, 296, (vals[i] - mn[i]) * 100 / (mx[i] - mn[i]), NULL, ps_cb, (void *)(intptr_t)i);
+        lv_obj_t *s = kui_slider(b, 284, (vals[i] - mn[i]) * 100 / (mx[i] - mn[i]), NULL, ps_cb, (void *)(intptr_t)i);
         lv_obj_set_height(s, 28);
         /* 细轨道 + tertiary/secondary 配色 */
         lv_color_t a = i == 0 ? T.tertiary : T.secondary, bb = i == 0 ? T.tertiary_c : T.secondary_c;
@@ -455,8 +456,11 @@ static void pset_create(lv_obj_t *root, void *p)
         }
         if (i < 2) { lv_obj_t *ln = kui_obj(b); lv_obj_set_size(ln, lv_pct(100), 1); lv_obj_set_style_bg_color(ln, T.outline_var, 0); lv_obj_set_style_bg_opa(ln, 120, 0); lv_obj_set_style_margin_ver(ln, 3, 0); }
     }
-    lv_obj_t *note = kui_label(b, "每完成 4 轮专注，进入一次长休息", &kobi_font_r11, T.on_surface_var);
-    lv_obj_set_style_pad_top(note, 5, 0);
-    lv_obj_set_width(note, lv_pct(100)); lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *nr = kui_obj(b); lv_obj_set_size(nr, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_top(nr, 3, 0);
+    lv_obj_set_flex_flow(nr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(nr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(nr, 4, 0);
+    kui_icon(nr, "restart", 11, T.on_surface_var);
+    kui_label(nr, "每完成 4 轮专注，进入一次长休息", &kobi_font_r11, T.on_surface_var);
 }
 const kui_page_def_t PAGE_POMOSET = {"pomoSet", pset_create, NULL, false};

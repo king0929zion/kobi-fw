@@ -164,7 +164,7 @@ static void list_draw(void)
         lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_set_style_bg_color(c, T.sc_low, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(c, 16, 0); lv_obj_set_style_radius(c, 10, LV_STATE_PRESSED);
-        lv_obj_set_style_pad_hor(c, 12, 0); lv_obj_set_style_pad_ver(c, 9, 0);
+        lv_obj_set_style_pad_hor(c, 12, 0); lv_obj_set_style_pad_ver(c, 11, 0);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c, 2, 0);
         lv_obj_t *tr = kui_obj(c); lv_obj_set_size(tr, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_t *t = kui_label(tr, n->title[0] ? n->title : "无标题", &kobi_font_b12, T.on_surface);
@@ -176,10 +176,10 @@ static void list_draw(void)
             L += snprintf(snip + L, sizeof snip - L, "%s%s  ", n->b[k].check ? (n->b[k].c ? "☑ " : "☐ ") : "", n->b[k].v);
         }
         lv_obj_t *s = kui_label(c, snip, F_BODY_S, T.on_surface_var);
-        lv_label_set_long_mode(s, LV_LABEL_LONG_DOT); lv_obj_set_width(s, lv_pct(100)); lv_obj_set_height(s, 30);
+        lv_label_set_long_mode(s, LV_LABEL_LONG_DOT); lv_obj_set_width(s, lv_pct(100)); lv_obj_set_height(s, LV_SIZE_CONTENT); lv_obj_set_style_max_height(s, 32, 0);
         char meta[40]; kui_rel_time(n->ts, meta, sizeof meta);
         if (nc) { size_t ml = strlen(meta); snprintf(meta + ml, sizeof meta - ml, " · %d/%d", nd, nc); }
-        kui_label(c, meta, &kobi_font_r11, T.outline);
+        lv_obj_t *ml = kui_label(c, meta, &kobi_font_b11, T.outline); lv_obj_set_style_margin_top(ml, 1, 0);
         lv_obj_add_event_cb(c, open_note, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)n->id);
         lv_obj_add_event_cb(c, long_note, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)n->id);
     }

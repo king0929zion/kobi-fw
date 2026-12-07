@@ -123,6 +123,19 @@ kobi_t *kobi_create(lv_obj_t *parent, int size)
     return k;
 }
 
+/* 静态小样（外观选择格子用）：直接定形、渲染一帧后暂停计时器，不占 CPU */
+kobi_t *kobi_create_static(lv_obj_t *parent, int size, int shape, float cx, float cy)
+{
+    kobi_t *k = kobi_create(parent, size);
+    if (!k) return NULL;
+    kobi_engine_init(&k->eng, shape, 0);
+    k->eng.deform = deform; k->eng.deform_ud = k;
+    k->x = cx; k->y = cy;
+    render(k);
+    kobi_set_running(k, false);
+    return k;
+}
+
 void kobi_destroy(kobi_t *k)
 {
     if (!k) return;

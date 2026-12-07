@@ -138,6 +138,7 @@ static void ss_draw(void);
 static void sq_done(const char *t, void *ud) { (void)ud; if (t) { snprintf(s_sq, sizeof s_sq, "%s", t); if (s_sres) ss_draw(); } }
 static void sq_cb(lv_event_t *e) { (void)e; kui_keyboard_open("搜索应用", s_sq, false, sq_done, NULL); }
 static void chip_cb(lv_event_t *e) { snprintf(s_sq, sizeof s_sq, "%s", (const char *)lv_event_get_user_data(e)); ss_draw(); }
+static void chip_fix(lv_obj_t *c, const char *icon);
 static void ss_draw(void)
 {
     lv_label_set_text(s_sqv, s_sq[0] ? s_sq : "搜索应用");
@@ -145,17 +146,28 @@ static void ss_draw(void)
     lv_obj_clean(s_sres);
     if (!s_sq[0]) {
         static const char *rec[] = {"时钟", "白噪音"}, *hot[] = {"2048", "单词卡", "呼吸练习"};
-        lv_obj_t *l = kui_label(s_sres, "最近搜索", &kobi_font_b12, T.primary); lv_obj_set_style_pad_left(l, 14, 0);
+        lv_obj_t *l = kui_label(s_sres, "最近搜索", &kobi_font_b12, T.primary); lv_obj_set_style_pad_left(l, 20, 0); lv_obj_set_style_margin_top(l, 2, 0);
         lv_obj_t *r = kui_obj(s_sres); lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_hor(r, 14, 0); lv_obj_set_style_pad_column(r, 6, 0);
-        for (int i = 0; i < 2; i++) { lv_obj_t *c = kui_btn(r, "hist", rec[i], BTN_OUTLINE, chip_cb, (void *)rec[i]); lv_obj_set_height(c, 28); lv_obj_set_style_radius(c, 8, 0); }
-        l = kui_label(s_sres, "热门", &kobi_font_b12, T.primary); lv_obj_set_style_pad_left(l, 14, 0);
+        for (int i = 0; i < 2; i++) { lv_obj_t *c = kui_btn(r, "hist", rec[i], BTN_OUTLINE, chip_cb, (void *)rec[i]); chip_fix(c, "hist"); }
+        l = kui_label(s_sres, "热门", &kobi_font_b12, T.primary); lv_obj_set_style_pad_left(l, 20, 0); lv_obj_set_style_margin_top(l, 6, 0);
         r = kui_obj(s_sres); lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_hor(r, 14, 0); lv_obj_set_style_pad_column(r, 6, 0);
-        for (int i = 0; i < 3; i++) { lv_obj_t *c = kui_btn(r, "trend", hot[i], BTN_OUTLINE, chip_cb, (void *)hot[i]); lv_obj_set_height(c, 28); lv_obj_set_style_radius(c, 8, 0); }
+        for (int i = 0; i < 3; i++) { lv_obj_t *c = kui_btn(r, "trend", hot[i], BTN_OUTLINE, chip_cb, (void *)hot[i]); chip_fix(c, "trend"); }
         return;
     }
     int n = 0;
     for (int i = 0; i < NSA; i++) if (strstr(SA[i].name, s_sq) || strstr(SA[i].desc, s_sq) || strstr(SA[i].cat, s_sq)) { srow(s_sres, i); n++; }
     if (!n) { lv_obj_t *e = kui_obj(s_sres); lv_obj_set_size(e, lv_pct(100), 120); lv_obj_t *i = kui_icon(e, "search", 24, T.on_surface_var); lv_obj_center(i); }
+}
+static void chip_fix(lv_obj_t *c, const char *icon)
+{
+    /* 原型芯片：高 32、紧凑内边距、圆角 10、文字色 on_surface，图标 14 */
+    lv_obj_set_height(c, 32); lv_obj_set_style_radius(c, 10, 0);
+    lv_obj_set_style_pad_hor(c, 11, 0); lv_obj_set_style_pad_column(c, 6, 0);
+    for (uint32_t k = 0; k < lv_obj_get_child_count(c); k++) {
+        lv_obj_t *ch = lv_obj_get_child(c, k);
+        if (lv_obj_check_type(ch, &lv_label_class)) lv_obj_set_style_text_color(ch, T.on_surface, 0);
+        else { lv_obj_set_size(ch, 14, 14); kui_icon_set(ch, icon, 14); }
+    }
 }
 static void ss_create(lv_obj_t *root, void *p)
 {

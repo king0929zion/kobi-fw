@@ -1,8 +1,9 @@
-# Kobi OS 分区表（32MB Flash）
+# Kobi OS 分区表 r2（32MB Flash）
+# r2 起应用分区由 7M 扩到 10M（r1 为 7M），升级需整片烧录合并镜像
 # Name,    Type, SubType,  Offset,    Size
 nvs,       data, nvs,      0x9000,    0x6000
 otadata,   data, ota,      0xf000,    0x2000
 phy_init,  data, phy,      0x11000,   0x1000
-ota_0,     app,  ota_0,    0x20000,   7M
-ota_1,     app,  ota_1,    ,          7M
-storage,   data, fat,      ,          8M
+ota_0,     app,  ota_0,    0x20000,   10M
+ota_1,     app,  ota_1,    ,          10M
+storage,   data, fat,      ,          0xBE0000

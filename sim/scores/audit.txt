@@ -14,7 +14,7 @@ AUDIT light-12-calendar: 对象 128 个，阴影/描边违规 0 处
 AUDIT light-13-eventEdit: 对象 37 个，阴影/描边违规 0 处
 AUDIT light-14-calc: 对象 183 个，阴影/描边违规 0 处
 AUDIT light-15-pomo: 对象 31 个，阴影/描边违规 0 处
-AUDIT light-16-pomoSet: 对象 41 个，阴影/描边违规 0 处
+AUDIT light-16-pomoSet: 对象 43 个，阴影/描边违规 0 处
 AUDIT light-17-draw: 对象 33 个，阴影/描边违规 0 处
 AUDIT light-18-drawGallery: 对象 16 个，阴影/描边违规 0 处
 AUDIT light-19-store: 对象 109 个，阴影/描边违规 0 处
@@ -24,7 +24,7 @@ AUDIT light-22-storeApps: 对象 13 个，阴影/描边违规 0 处
 AUDIT light-23-settings: 对象 28 个，阴影/描边违规 0 处
 AUDIT light-24-personal: 对象 22 个，阴影/描边违规 0 处
 AUDIT light-25-appearance: 对象 30 个，阴影/描边违规 0 处
-AUDIT light-26-kname: 对象 15 个，阴影/描边违规 0 处
+AUDIT light-26-kname: 对象 17 个，阴影/描边违规 0 处
 AUDIT light-27-persona: 对象 33 个，阴影/描边违规 0 处
 AUDIT light-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT light-29-aisvc: 对象 22 个，阴影/描边违规 0 处
@@ -69,7 +69,7 @@ AUDIT dark-12-calendar: 对象 128 个，阴影/描边违规 0 处
 AUDIT dark-13-eventEdit: 对象 37 个，阴影/描边违规 0 处
 AUDIT dark-14-calc: 对象 183 个，阴影/描边违规 0 处
 AUDIT dark-15-pomo: 对象 31 个，阴影/描边违规 0 处
-AUDIT dark-16-pomoSet: 对象 41 个，阴影/描边违规 0 处
+AUDIT dark-16-pomoSet: 对象 43 个，阴影/描边违规 0 处
 AUDIT dark-17-draw: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-18-drawGallery: 对象 16 个，阴影/描边违规 0 处
 AUDIT dark-19-store: 对象 109 个，阴影/描边违规 0 处
@@ -79,7 +79,7 @@ AUDIT dark-22-storeApps: 对象 13 个，阴影/描边违规 0 处
 AUDIT dark-23-settings: 对象 28 个，阴影/描边违规 0 处
 AUDIT dark-24-personal: 对象 22 个，阴影/描边违规 0 处
 AUDIT dark-25-appearance: 对象 30 个，阴影/描边违规 0 处
-AUDIT dark-26-kname: 对象 15 个，阴影/描边违规 0 处
+AUDIT dark-26-kname: 对象 17 个，阴影/描边违规 0 处
 AUDIT dark-27-persona: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT dark-29-aisvc: 对象 22 个，阴影/描边违规 0 处

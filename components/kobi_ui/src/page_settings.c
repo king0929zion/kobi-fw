@@ -95,20 +95,23 @@ static void skin_cb(lv_event_t *e)
     if (KOBI) kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]);
     skin_draw();
 }
+static kobi_t *s_mini[6];
+static void mini_free(void) { for (int i = 0; i < 6; i++) { kobi_destroy(s_mini[i]); s_mini[i] = NULL; } }
 static void skin_draw(void)
 {
+    mini_free();
     lv_obj_clean(s_skin_grid);
     for (int i = 0; i < 6; i++) {
         bool on = g_set.shape == i;
         lv_obj_t *b = kui_obj(s_skin_grid);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(b, 76, 56);
+        lv_obj_set_size(b, 84, 58);
         lv_obj_set_style_radius(b, on ? 16 : 14, 0);
         lv_obj_set_style_bg_color(b, on ? T.primary_c : T.sc_low, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_t *l = kui_label(b, SKIN_NAMES[i], &kobi_font_b12, on ? T.on_primary_c : T.on_surface);
         lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -6);
-        lv_obj_t *ic = kui_icon(b, "kobi", 20, on ? T.on_primary_c : T.on_surface);
-        lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 8);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        s_mini[i] = kobi_create_static(b, 36, SKIN_IDX[i], 42, 21);   /* 与原型一致：格子里画该形状的实心小样 */
         lv_obj_add_event_cb(b, skin_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
@@ -116,46 +119,65 @@ static void appear_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "角色外观", NULL);
-    s_prev_k = kobi_create(root, 120);
-    kobi_set_pos(s_prev_k, 66, 136, 1);
+    s_prev_k = kobi_create(root, 126);
+    kobi_set_pos(s_prev_k, 70, 128, 1);
     kobi_set_shape(s_prev_k, SKIN_IDX[g_set.shape]);
     s_skin_grid = kui_obj(root);
-    lv_obj_set_pos(s_skin_grid, 132, 48); lv_obj_set_size(s_skin_grid, 176, 184);
+    lv_obj_set_pos(s_skin_grid, 136, 42); lv_obj_set_size(s_skin_grid, 176, 192);
     lv_obj_set_flex_flow(s_skin_grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(s_skin_grid, 6, 0); lv_obj_set_style_pad_row(s_skin_grid, 6, 0);
+    lv_obj_set_style_pad_column(s_skin_grid, 6, 0); lv_obj_set_style_pad_row(s_skin_grid, 7, 0);
     skin_draw();
 }
-static void appear_destroy(void) { kobi_destroy(s_prev_k); s_prev_k = NULL; s_skin_grid = NULL; }
+static void appear_destroy(void) { mini_free(); kobi_destroy(s_prev_k); s_prev_k = NULL; s_skin_grid = NULL; }
 const kui_page_def_t PAGE_APPEARANCE = {"appearance", appear_create, appear_destroy, false};
 
-/* 角色名称 */
-static lv_obj_t *s_name_l; static kobi_t *s_nk;
+/* 角色名称（原型：名称框 + 「保存」按钮；改名后按钮才可用，点保存才写入设置） */
+static lv_obj_t *s_name_l, *s_name_save; static kobi_t *s_nk; static char s_name_pend[24];
+static void name_save_state(void)
+{
+    if (!s_name_save) return;
+    bool dirty = s_name_pend[0] && strcmp(s_name_pend, g_set.kobi_name);
+    if (dirty) lv_obj_remove_state(s_name_save, LV_STATE_DISABLED); else lv_obj_add_state(s_name_save, LV_STATE_DISABLED);
+}
 static void name_done(const char *t, void *ud)
 {
     (void)ud;
     if (!t || !*t) return;
-    snprintf(g_set.kobi_name, sizeof g_set.kobi_name, "%s", t);
-    kui_settings_save();
-    if (s_name_l) lv_label_set_text(s_name_l, g_set.kobi_name);
-    if (s_nk) kobi_emote(s_nk, "happy", 1200);
+    snprintf(s_name_pend, sizeof s_name_pend, "%s", t);
+    if (s_name_l) lv_label_set_text(s_name_l, s_name_pend);
+    name_save_state();
 }
-static void name_edit(lv_event_t *e) { (void)e; kui_keyboard_open("角色名称", g_set.kobi_name, false, name_done, NULL); }
+static void name_save(lv_event_t *e)
+{
+    (void)e;
+    if (!s_name_pend[0]) return;
+    snprintf(g_set.kobi_name, sizeof g_set.kobi_name, "%s", s_name_pend);
+    kui_settings_save();
+    kui_toast("已保存");
+    if (s_nk) kobi_emote(s_nk, "happy", 1200);
+    name_save_state();
+}
+static void name_edit(lv_event_t *e) { (void)e; kui_keyboard_open("角色名称", s_name_pend[0] ? s_name_pend : g_set.kobi_name, false, name_done, NULL); }
 static void kname_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "角色名称", NULL);
-    s_nk = kobi_create(root, 120);
-    kobi_set_pos(s_nk, 70, 132, 1);
+    snprintf(s_name_pend, sizeof s_name_pend, "%s", g_set.kobi_name);
+    s_nk = kobi_create(root, 126);
+    kobi_set_pos(s_nk, 70, 128, 1);
     lv_obj_t *f = kui_obj(root);
     lv_obj_add_flag(f, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_pos(f, 140, 82); lv_obj_set_size(f, 164, 46);
+    lv_obj_set_pos(f, 136, 70); lv_obj_set_size(f, 170, 42);
     lv_obj_set_style_radius(f, 12, 0); lv_obj_set_style_bg_color(f, T.sc_high, 0); lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
-    lv_obj_t *cap = kui_label(f, "名称", &kobi_font_r11, T.on_surface_var); lv_obj_set_pos(cap, 12, 5);
-    s_name_l = kui_label(f, g_set.kobi_name, F_TITLE_M, T.on_surface); lv_obj_set_pos(s_name_l, 12, 21);
-    lv_obj_t *pen = kui_icon(f, "edit", 18, T.on_surface_var); lv_obj_align(pen, LV_ALIGN_RIGHT_MID, -10, 0);
+    lv_obj_t *cap = kui_label(f, "名称", &kobi_font_b10, T.on_surface_var); lv_obj_set_pos(cap, 12, 3);
+    s_name_l = kui_label(f, g_set.kobi_name, F_TITLE_L, T.on_surface); lv_obj_set_pos(s_name_l, 12, 16);
+    lv_obj_t *pen = kui_icon(f, "edit", 16, T.on_surface_var); lv_obj_align(pen, LV_ALIGN_RIGHT_MID, -10, 0);
     lv_obj_add_event_cb(f, name_edit, LV_EVENT_CLICKED, NULL);
+    s_name_save = kui_btn(root, NULL, "保存", BTN_FILLED, name_save, NULL);
+    lv_obj_set_pos(s_name_save, 136, 122); lv_obj_set_size(s_name_save, 170, 34);
+    name_save_state();
 }
-static void kname_destroy(void) { kobi_destroy(s_nk); s_nk = NULL; s_name_l = NULL; }
+static void kname_destroy(void) { kobi_destroy(s_nk); s_nk = NULL; s_name_l = NULL; s_name_save = NULL; }
 const kui_page_def_t PAGE_KNAME = {"kname", kname_create, kname_destroy, false};
 
 /* 连接式按钮组 */
@@ -332,22 +354,42 @@ static void wifi_sw(lv_event_t *e)
     wifi_draw();
 }
 static void wifi_scan(lv_event_t *e) { (void)e; if (!g_set.wifi_on) return; s_scanning = true; hal_wifi_scan_async(scan_got, NULL); wifi_draw(); }
-static void forget_cb(lv_event_t *e) { (void)e; char s[33]; hal_wifi_state(s, sizeof s); hal_wifi_forget(s); kui_toast("已忽略此网络"); wifi_draw(); }
+static void forget_do(int i, void *ud) { (void)ud; if (i != 1) return; char s[33]; hal_wifi_state(s, sizeof s); hal_wifi_forget(s); kui_toast("已忽略此网络"); if (s_wl) wifi_draw(); }
+static void forget_cb(lv_event_t *e)
+{
+    (void)e;
+    static const char *const L[] = {"取消", "忽略此网络"}; static const btn_style_t S[] = {BTN_TEXT, BTN_DANGER};
+    char s[33] = {0}; hal_wifi_state(s, sizeof s);
+    kui_dialog_show(kui_dialog(s, "断开并忘记此网络的密码？", L, S, 2, forget_do, NULL));
+}
 static void wifi_draw(void)
 {
     lv_obj_clean(s_wl);
     lv_obj_t *r = kui_row(s_wl, NULL, "Wi-Fi", NULL, false, NULL, NULL);
     lv_obj_set_style_radius(r, 16, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(r, 0), &kobi_font_b14, 0);
     kui_switch(r, g_set.wifi_on, wifi_sw, NULL);
     if (!g_set.wifi_on) return;
     char ss[33] = {0};
     hal_wifi_state_t st = hal_wifi_state(ss, sizeof ss);
     if (st == HAL_WIFI_CONNECTED || st == HAL_WIFI_CONNECTING) {
-        lv_obj_t *c = kui_row(s_wl, "wifi", ss, st == HAL_WIFI_CONNECTED ? "已连接" : "连接中…", false, NULL, NULL);
-        lv_obj_set_style_bg_color(c, T.primary_c, 0); lv_obj_set_style_radius(c, 16, 0);
-        if (st == HAL_WIFI_CONNECTED) { lv_obj_t *fb = kui_ibtn(c, "close", 18, IB_PLAIN, forget_cb, NULL); lv_obj_set_size(fb, 32, 32); }
+        /* 原型：主色卡片，两行（网络名粗体 / 状态），右侧箭头；点按可忽略此网络 */
+        lv_obj_t *c = kui_obj(s_wl);
+        lv_obj_set_size(c, lv_pct(100), 44); lv_obj_set_style_margin_top(c, 12, 0);
+        lv_obj_set_style_bg_color(c, T.primary_c, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0); lv_obj_set_style_radius(c, 16, 0);
+        lv_obj_set_style_pad_hor(c, 10, 0);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(c, 10, 0);
+        kui_icon(c, "wifi", 20, T.on_primary_c);
+        lv_obj_t *col = kui_obj(c); lv_obj_set_flex_grow(col, 1); lv_obj_set_height(col, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_t *nm = kui_label(col, ss, &kobi_font_b14, T.on_primary_c); lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT); lv_obj_set_width(nm, lv_pct(100));
+        lv_obj_t *sl = kui_label(col, st == HAL_WIFI_CONNECTED ? "已连接" : "连接中…", &kobi_font_r11, T.on_primary_c); lv_obj_set_style_text_opa(sl, 210, 0);
+        lv_obj_set_style_margin_top(sl, -3, 0);
+        kui_icon(c, "chev", 18, T.on_primary_c);
+        if (st == HAL_WIFI_CONNECTED) { lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(c, forget_cb, LV_EVENT_CLICKED, NULL); }
     }
-    lv_obj_t *h = kui_obj(s_wl); lv_obj_set_size(h, lv_pct(100), 24);
+    lv_obj_t *h = kui_obj(s_wl); lv_obj_set_size(h, lv_pct(100), 24); lv_obj_set_style_margin_top(h, 10, 0);
     lv_obj_t *hl = kui_label(h, "可用网络", &kobi_font_b12, T.primary); lv_obj_align(hl, LV_ALIGN_LEFT_MID, 10, 2);
     lv_obj_t *hr = kui_label(h, s_scanning ? "正在扫描…" : "", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_RIGHT_MID, -10, 2);
     for (int i = 0; i < s_naps; i++) {
@@ -559,9 +601,9 @@ static void display_create(lv_obj_t *root, void *p)
     lv_obj_set_style_pad_row(b, 6, 0);
     lv_obj_t *l1 = kui_label(b, "亮度", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l1, 2, 0); lv_obj_set_style_pad_top(l1, 2, 0);
     lv_obj_t *s1 = kui_slider(b, 292, g_set.brightness, "bright", d_bright, NULL); lv_obj_set_height(s1, 34);
-    lv_obj_t *l2 = kui_label(b, "媒体音量", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l2, 2, 0); lv_obj_set_style_pad_top(l2, 2, 0);
+    lv_obj_t *l2 = kui_label(b, "媒体音量", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l2, 2, 0); lv_obj_set_style_pad_top(l2, 4, 0);
     lv_obj_t *s2 = kui_slider(b, 292, g_set.volume, "vol", d_vol, NULL); lv_obj_set_height(s2, 34);
-    lv_obj_t *l3 = kui_label(b, "主题", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l3, 2, 0); lv_obj_set_style_pad_top(l3, 2, 0);
+    lv_obj_t *l3 = kui_label(b, "主题", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l3, 2, 0); lv_obj_set_style_pad_top(l3, 5, 0);
     kui_seg(b, THEMES, THEME_IC, 2, g_set.theme, 34, theme_cb);
 }
 static void display_destroy(void) { }
@@ -610,7 +652,7 @@ static void storage_draw(void)
     lv_obj_t *rl = kui_label(hd, r, F_BODY_S, T.on_surface_var); lv_obj_align(rl, LV_ALIGN_RIGHT_MID, 0, 2);
     /* 分段条：各段宽度按占比（最小 0.8%），2px 间隔，末段为剩余 */
     lv_obj_t *bar = kui_obj(s_stb); lv_obj_set_size(bar, lv_pct(100), 14);
-    lv_obj_set_style_margin_top(bar, 6, 0); lv_obj_set_style_margin_bottom(bar, 8, 0);
+    lv_obj_set_style_margin_top(bar, 6, 0); lv_obj_set_style_margin_bottom(bar, 6, 0);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(bar, 2, 0);
     for (int i = 0; i < 7; i++) {
         double fr = i < 6 ? (double)C[i].b / total : (double)(total > used ? total - used : 0) / total;
@@ -620,7 +662,7 @@ static void storage_draw(void)
         lv_obj_set_style_bg_color(sg, i < 6 ? C[i].c : T.sc_highest, 0); lv_obj_set_style_bg_opa(sg, LV_OPA_COVER, 0);
     }
     lv_obj_t *lg = kui_obj(s_stb); lv_obj_set_size(lg, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(lg, 3, 0); lv_obj_set_style_pad_column(lg, 12, 0);
+    lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(lg, 1, 0); lv_obj_set_style_pad_column(lg, 12, 0);
     for (int i = 0; i < 6; i++) {
         lv_obj_t *it = kui_obj(lg); lv_obj_set_size(it, 140, 18);
         lv_obj_set_flex_flow(it, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(it, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(it, 6, 0);

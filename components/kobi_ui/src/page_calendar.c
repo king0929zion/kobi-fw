@@ -105,7 +105,7 @@ static void cal_draw(void)
     struct tm t; hal_time_now(&t);
     int ty = t.tm_year + 1900, tm_ = t.tm_mon + 1, td = t.tm_mday;
     int first = (wday(vy, vm, 1) + 6) % 7, days = dim(vy, vm), rows = (first + days + 6) / 7;
-    int rh = 144 / rows, cw = 304 / 7;
+    int rh = LV_MIN(29, 146 / rows), cw = 304 / 7;
     for (int i = 0; i < rows * 7; i++) {
         int dn = i - first + 1;
         if (dn < 1 || dn > days) continue;
@@ -176,7 +176,7 @@ static void cal_create(lv_obj_t *root, void *p)
     lv_obj_t *wk = kui_obj(root); lv_obj_set_pos(wk, 8, 38); lv_obj_set_size(wk, 304, 14);
     const char *W[] = {"一", "二", "三", "四", "五", "六", "日"};
     for (int i = 0; i < 7; i++) { lv_obj_t *l = kui_label(wk, W[i], &kobi_font_r11, T.on_surface_var); lv_obj_set_width(l, 43); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_x(l, i * 43); }
-    s_grid = kui_obj(root); lv_obj_set_pos(s_grid, 8, 52); lv_obj_set_size(s_grid, 304, 144);
+    s_grid = kui_obj(root); lv_obj_set_pos(s_grid, 8, 53); lv_obj_set_size(s_grid, 304, 146);
     lv_obj_add_flag(s_grid, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_grid, swipe, LV_EVENT_PRESSED, NULL); lv_obj_add_event_cb(s_grid, swipe, LV_EVENT_RELEASED, NULL);
     s_evs = lv_obj_create(root); lv_obj_remove_style_all(s_evs);
@@ -280,7 +280,7 @@ static void del_cb(lv_event_t *e) { (void)e; kui_confirm("删除这个日程？"
 static lv_obj_t *field(lv_obj_t *p, const char *icon, const char *lb, const char *v, bool ph, lv_event_cb_t cb)
 {
     lv_obj_t *f = kui_obj(p); lv_obj_add_flag(f, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_height(f, 44);
+    lv_obj_set_height(f, 40);
     lv_obj_set_style_radius(f, 12, 0); lv_obj_set_style_bg_color(f, T.sc_high, 0); lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(f, 10, 0);
     lv_obj_set_flex_flow(f, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(f, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -288,8 +288,9 @@ static lv_obj_t *field(lv_obj_t *p, const char *icon, const char *lb, const char
     if (icon) kui_icon(f, icon, 18, T.on_surface_var);
     lv_obj_t *c = kui_obj(f); lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_grow(c, 1);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    kui_label(c, lb, &kobi_font_r11, T.on_surface_var);
-    lv_obj_t *vl = kui_label(c, v, F_BODY_M, T.on_surface);
+    kui_label(c, lb, &kobi_font_b10, T.on_surface_var);
+    lv_obj_t *vl = kui_label(c, v, F_BODY_L, T.on_surface);
+    lv_obj_set_style_margin_top(vl, 1, 0);
     if (ph) lv_obj_set_style_text_opa(vl, 140, 0);
     lv_obj_add_event_cb(f, cb, LV_EVENT_CLICKED, NULL);
     return f;
@@ -299,7 +300,7 @@ static void ed_draw(void)
     lv_obj_clean(s_eb);
     lv_obj_t *t = field(s_eb, NULL, "名称", s_ev.title[0] ? s_ev.title : "日程名称", !s_ev.title[0], f_title);
     lv_obj_set_width(t, lv_pct(100));
-    lv_obj_t *row = kui_obj(s_eb); lv_obj_set_size(row, lv_pct(100), 44);
+    lv_obj_t *row = kui_obj(s_eb); lv_obj_set_size(row, lv_pct(100), 40);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(row, 6, 0);
     char b[40]; snprintf(b, sizeof b, "%d月%d日 %s", s_ev.m, s_ev.d, WD[wday(s_ev.y, s_ev.m, s_ev.d)]);
     lv_obj_t *fd = field(row, "cal", "日期", b, false, f_date); lv_obj_set_flex_grow(fd, 6);
@@ -308,6 +309,7 @@ static void ed_draw(void)
     int ri = 0; for (int i = 0; i < 5; i++) if (REM_V[i] == s_ev.remind) ri = i;
     lv_obj_t *r1 = kui_row(s_eb, "bell", "提醒", REM_L[ri], false, f_rem, NULL); lv_obj_set_style_radius(r1, 16, 0);
     lv_obj_t *r2 = kui_row(s_eb, "refresh", "重复", REP_L[s_ev.repeat], false, f_rep, NULL); lv_obj_set_style_radius(r2, 16, 0);
+    lv_obj_set_style_margin_top(r2, -4, 0);   /* 原型：提醒/重复两行间距 2px */
 }
 static void ed_create(lv_obj_t *root, void *p)
 {
@@ -325,7 +327,7 @@ static void ed_create(lv_obj_t *root, void *p)
     if (!s_new) kui_ibtn(right, "del", 20, IB_PLAIN, del_cb, NULL);
     kui_ibtn(right, "check", 20, IB_FILLED, save_cb, NULL);
     s_eb = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_hor(s_eb, 12, 0); lv_obj_set_style_pad_row(s_eb, 6, 0);
+    lv_obj_set_style_pad_hor(s_eb, 12, 0); lv_obj_set_style_pad_row(s_eb, 6, 0); lv_obj_set_style_pad_top(s_eb, 2, 0);
     ed_draw();
 }
 static void ed_destroy(void) { s_eb = NULL; if (s_dlg) { lv_obj_delete(s_dlg); s_dlg = NULL; } }

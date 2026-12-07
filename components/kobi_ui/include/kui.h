@@ -160,6 +160,7 @@ void kui_chats_save(void);
 /* ---------------- Kobi 角色 ---------------- */
 typedef struct kobi_s kobi_t;
 kobi_t *kobi_create(lv_obj_t *parent, int size);
+kobi_t *kobi_create_static(lv_obj_t *parent, int size, int shape, float cx, float cy);
 void    kobi_destroy(kobi_t *k);
 void    kobi_set_pos(kobi_t *k, float x, float y, float s);
 void    kobi_get_center(kobi_t *k, float *x, float *y);

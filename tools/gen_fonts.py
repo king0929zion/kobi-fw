@@ -42,6 +42,8 @@ for name,w,size,chars in jobs:
     sym=''.join(sorted(chars))
     args=[CONV,'--no-prefilter','--bpp','4','--size',str(size),'--format','lvgl','-o',f'{OUT}/{name}.c',
           '--font',f'{FONTS}/NotoSansSC-{w}.otf','-r','0x20-0x7E','--symbols',sym]
+    # ☐☑（便签勾选框）Noto Sans SC 没有，从 DejaVu Sans 补
+    args+=['--font','/usr/share/fonts/truetype/dejavu/DejaVuSans%s.ttf'%('-Bold' if w=='Bold' else ''),'-r','0x2610-0x2611']
     procs.append(subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE))
 for name,w,size,chars in big:
     args=[CONV,'--bpp','4','--size',str(size),'--format','lvgl','-o',f'{OUT}/{name}.c',
