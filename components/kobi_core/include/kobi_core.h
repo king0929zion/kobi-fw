@@ -49,6 +49,7 @@ typedef struct {
     int  tz;              /* 时区偏移（分钟，东八区 480） */
     char ota_url[160];    /* OTA 元数据地址（可配置） */
     bool demo;            /* 演示数据（便签/日程/记忆样例）仅在用户打开时加载 */
+    int  deco;            /* 角色装饰：0 无，1..9 见 KOBI_DECOS */
 } kobi_settings_t;
 
 void kobi_settings_defaults(kobi_settings_t *s);

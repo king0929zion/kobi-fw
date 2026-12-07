@@ -84,6 +84,7 @@ int main(int argc, char **argv)
         if (line[0] == '#' || sscanf(line, "%31s", cmd) != 1) continue;
         if (!strcmp(cmd, "boot")) { boot_start(NULL); booted = true; }
         else if (!strcmp(cmd, "wait")) { sscanf(line, "%*s %d", &x); step(x); }
+        else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }
         else if (!strcmp(cmd, "theme")) { sscanf(line, "%*s %127s", a); kui_set_theme(!strcmp(a, "dark")); step(50); }
         else if (!strcmp(cmd, "home")) { nav_home(); step(50); }
         else if (!strcmp(cmd, "go")) {

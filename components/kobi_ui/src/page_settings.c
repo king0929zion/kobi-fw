@@ -78,8 +78,64 @@ static void personal_create(lv_obj_t *root, void *p)
     static const char *const I[] = {"kobi", "badge", "mood", "wave"}, *const N[] = {"角色外观", "角色名称", "性格与语言", "语音音色"};
     const kui_page_def_t *const P[] = {&PAGE_APPEARANCE, &PAGE_KNAME, &PAGE_PERSONA, &PAGE_VOICE};
     kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
+    /* r3：第 5 张卡「角色装饰」在下方，页面可上下滑动（首屏保持原型的 2×2） */
+    kui_bcard(root, "sparkle", "角色装饰", 'r', &PAGE_DECO, 12, 240 - 12 + 8, 296, 56, true);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_pad_bottom(root, 12, 0);
 }
 const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
+
+/* ---------- r3 角色装饰：9 个贴纸 + 无；左侧实时预览（会呼吸、眨眼），选中即保存，所有出现 Kobi 的地方同步 ---------- */
+#include "kobi_deco.h"
+static kobi_t *s_dk; static lv_obj_t *s_dgrid, *s_dname; static lv_image_dsc_t s_ddsc[KOBI_DECO_N];
+static void deco_grid(void);
+static void deco_pick(lv_event_t *e)
+{
+    g_set.deco = (int)(intptr_t)lv_event_get_user_data(e);
+    kui_settings_save();
+    if (s_dk) { kobi_expr(s_dk, "happy", 700); kobi_phys(s_dk).sy->v += 1.2f; }
+    deco_grid();
+}
+static void deco_grid(void)
+{
+    lv_obj_clean(s_dgrid);
+    for (int i = 0; i <= KOBI_DECO_N; i++) {
+        bool sel = g_set.deco == i;
+        lv_obj_t *c = kui_obj(s_dgrid); lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(c, 46, 46); lv_obj_set_style_radius(c, sel ? 14 : 23, 0);
+        lv_obj_set_style_bg_color(c, sel ? T.primary_c : T.sc_high, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        if (sel) { lv_obj_set_style_border_width(c, 2, 0); lv_obj_set_style_border_color(c, T.primary, 0); }
+        if (i == 0) { lv_obj_t *l = kui_label(c, "无", &kobi_font_b13, T.on_surface_var); lv_obj_center(l); }
+        else {
+            const kobi_deco_t *d = &KOBI_DECOS[i - 1]; lv_image_dsc_t *ds = &s_ddsc[i - 1];
+            memset(ds, 0, sizeof *ds);
+            ds->header.magic = LV_IMAGE_HEADER_MAGIC; ds->header.cf = LV_COLOR_FORMAT_RGB565A8;
+            ds->header.w = d->w; ds->header.h = d->h; ds->header.stride = d->w * 2;
+            ds->data = d->map; ds->data_size = d->w * d->h * 3;
+            lv_obj_t *im = lv_image_create(c); lv_image_set_src(im, ds);
+            int big = d->w > d->h ? d->w : d->h; lv_image_set_scale(im, (uint32_t)(256 * 36 / big));
+            lv_image_set_inner_align(im, LV_IMAGE_ALIGN_CENTER); lv_obj_set_size(im, 46, 46); lv_obj_center(im);
+            lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
+        }
+        lv_obj_add_event_cb(c, deco_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+    lv_label_set_text(s_dname, g_set.deco ? KOBI_DECOS[g_set.deco - 1].name : "不戴装饰");
+}
+static void deco_create(lv_obj_t *root, void *p)
+{
+    (void)p;
+    kui_bar(root, "角色装饰", NULL);
+    lv_obj_t *pv = kui_obj(root); lv_obj_set_pos(pv, 8, 44); lv_obj_set_size(pv, 112, 186);
+    lv_obj_set_style_radius(pv, 24, 0); lv_obj_set_style_bg_color(pv, T.desk_bg, 0); lv_obj_set_style_bg_opa(pv, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(pv, LV_OBJ_FLAG_SCROLLABLE);
+    s_dk = kobi_create(pv, 104); kobi_set_pos(s_dk, 56, 104, 1);   /* 实时预览：跟随设置，会呼吸、眨眼 */
+    s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface); lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
+    s_dgrid = kui_obj(root); lv_obj_set_pos(s_dgrid, 128, 48); lv_obj_set_size(s_dgrid, 184, 186);
+    lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(s_dgrid, 8, 0); lv_obj_set_style_pad_row(s_dgrid, 8, 0);
+    deco_grid();
+}
+static void deco_destroy(void) { if (s_dk) { kobi_destroy(s_dk); s_dk = NULL; } s_dgrid = s_dname = NULL; }
+const kui_page_def_t PAGE_DECO = {"deco", deco_create, deco_destroy, false};
 
 /* 角色外观：六种皮肤 */
 static const char *SKIN_NAMES[] = {"Bloub", "卵石", "云朵", "软方", "胶囊", "水滴"};

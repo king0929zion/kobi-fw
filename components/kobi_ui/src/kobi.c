@@ -14,7 +14,9 @@ struct kobi_s {
     lv_image_dsc_t dsc;
     uint32_t *buf;
     rz_t rz;
-    int size;
+    int size;            /* 比例基准（身体直径 ≈ 0.63 × size） */
+    int cs;              /* r3：画布边长 = size × 1.25，给头顶 / 侧面的装饰留空间 */
+    int deco;            /* -2 跟随设置；-1 无；0..8 固定（装饰选择页预览用） */
     kobi_engine_t eng;
     float clock;
     float x, y, s;
@@ -96,14 +98,15 @@ kobi_t *kobi_create(lv_obj_t *parent, int size)
 {
     kobi_t *k = (kobi_t *)calloc(1, sizeof(kobi_t));
     if (!k) return NULL;
-    k->size = size;
-    k->buf = (uint32_t *)lv_malloc((size_t)size * size * 4);
-    if (!k->buf || !rz_init(&k->rz, size, size)) { lv_free(k->buf); free(k); return NULL; }
-    memset(k->buf, 0, (size_t)size * size * 4);
+    k->size = size; k->deco = -2;
+    int cs = k->cs = (size * 5 / 4 + 1) & ~1;
+    k->buf = (uint32_t *)lv_malloc((size_t)cs * cs * 4);
+    if (!k->buf || !rz_init(&k->rz, cs, cs)) { lv_free(k->buf); free(k); return NULL; }
+    memset(k->buf, 0, (size_t)cs * cs * 4);
     k->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     k->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-    k->dsc.header.w = size; k->dsc.header.h = size; k->dsc.header.stride = size * 4;
-    k->dsc.data = (const uint8_t *)k->buf; k->dsc.data_size = size * size * 4;
+    k->dsc.header.w = cs; k->dsc.header.h = cs; k->dsc.header.stride = cs * 4;
+    k->dsc.data = (const uint8_t *)k->buf; k->dsc.data_size = cs * cs * 4;
     k->img = lv_image_create(parent);
     lv_obj_remove_flag(k->img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(k->img, LV_OBJ_FLAG_IGNORE_LAYOUT);
@@ -130,7 +133,7 @@ kobi_t *kobi_create_static(lv_obj_t *parent, int size, int shape, float cx, floa
     if (!k) return NULL;
     kobi_engine_init(&k->eng, shape, 0);
     k->eng.deform = deform; k->eng.deform_ud = k;
-    k->x = cx; k->y = cy;
+    k->x = cx; k->y = cy; k->deco = -1;   /* 形状小样不戴装饰 */
     render(k);
     kobi_set_running(k, false);
     return k;
@@ -297,6 +300,73 @@ static void capsule(float w, float h, float *xy, int *n)
     *n = m;
 }
 
+/* ---------------- 角色装饰合成（RGB565A8 贴纸 → ARGB8888 画布，双线性采样，非预乘 src-over，无阴影） ---------------- */
+#include "kobi_deco.h"
+int kobi_deco_current(kobi_t *k) { return k->deco >= -1 ? k->deco : g_set.deco - 1; }
+void kobi_set_deco(kobi_t *k, int idx) { k->deco = idx; render(k); }
+static inline void deco_px(const kobi_deco_t *d, int x, int y, float *r, float *g, float *b, float *a)
+{
+    if (x < 0 || y < 0 || x >= d->w || y >= d->h) { *a = 0; *r = *g = *b = 0; return; }
+    size_t i = (size_t)y * d->w + x;
+    uint16_t c = (uint16_t)(d->map[2 * i] | (d->map[2 * i + 1] << 8));
+    *a = d->map[(size_t)d->w * d->h * 2 + i] / 255.f;
+    *r = ((c >> 11) & 31) * (255.f / 31); *g = ((c >> 5) & 63) * (255.f / 63); *b = (c & 31) * (255.f / 31);
+}
+static void deco_draw(kobi_t *k, float sx, float sy, float cr, float sr, float px, float lx0, float ly0, int *bb)
+{
+    int di = kobi_deco_current(k);
+    if (di < 0 || di >= KOBI_DECO_N) return;
+    const kobi_deco_t *d = &KOBI_DECOS[di];
+    float upp = d->w_units / d->w, dr = d->rot * 3.14159265f / 180.f, dc = cosf(dr), ds = sinf(dr);
+    /* 贴纸像素 (x,y) → 画布坐标：先放到身体坐标（单位），再走与身体相同的变换（以脚底 v=96 为挤压与旋转支点） */
+#define FWD(X, Y, OX, OY) do { float _ux = ((X) - d->ax * d->w) * upp, _uy = ((Y) - d->ay * d->h) * upp; \
+        float _u = d->px + _ux * dc - _uy * ds, _v = d->py + _ux * ds + _uy * dc; \
+        float _x = _u * sx, _y = (_v - 96) * sy; float _rx = _x * cr - _y * sr, _ry = _x * sr + _y * cr + 96; \
+        OX = lx0 + _rx * px; OY = ly0 + _ry * px; } while (0)
+    float o0x, o0y, o1x, o1y, o2x, o2y, o3x, o3y;
+    FWD(0, 0, o0x, o0y); FWD(1, 0, o1x, o1y); FWD(0, 1, o2x, o2y); FWD(d->w, d->h, o3x, o3y);
+#undef FWD
+    float a = o1x - o0x, b = o2x - o0x, c = o1y - o0y, e = o2y - o0y, det = a * e - b * c;
+    if (fabsf(det) < 1e-6f) return;
+    float ia = e / det, ib = -b / det, ic = -c / det, ie = a / det;   /* 逆矩阵 */
+    float cx[4] = {o0x, o0x + a * d->w, o0x + b * d->h, o3x}, cy[4] = {o0y, o0y + c * d->w, o0y + e * d->h, o3y};
+    float mnx = cx[0], mxx = cx[0], mny = cy[0], mxy = cy[0];
+    for (int i = 1; i < 4; i++) { mnx = fminf(mnx, cx[i]); mxx = fmaxf(mxx, cx[i]); mny = fminf(mny, cy[i]); mxy = fmaxf(mxy, cy[i]); }
+    int x0 = (int)floorf(mnx) - 1, x1 = (int)ceilf(mxx) + 1, y0 = (int)floorf(mny) - 1, y1 = (int)ceilf(mxy) + 1;
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > k->cs - 1) x1 = k->cs - 1; if (y1 > k->cs - 1) y1 = k->cs - 1;
+    float scale = sqrtf(fabsf(det));            /* 每个贴纸像素在画布上的边长 */
+    int ss = scale < .55f ? 2 : 1;              /* 缩得很小时 2×2 超采样，避免小尺寸 Kobi 上的锯齿 */
+    for (int y = y0; y <= y1; y++) {
+        uint32_t *row = k->buf + (size_t)y * k->cs;
+        for (int x = x0; x <= x1; x++) {
+            float R = 0, G = 0, B = 0, A = 0;
+            for (int sy2 = 0; sy2 < ss; sy2++) for (int sx2 = 0; sx2 < ss; sx2++) {
+                float qx = x + (sx2 + .5f) / ss - o0x, qy = y + (sy2 + .5f) / ss - o0y;
+                float u = ia * qx + ib * qy - .5f, v = ic * qx + ie * qy - .5f;
+                if (u < -1 || v < -1 || u > d->w || v > d->h) continue;
+                int iu = (int)floorf(u), iv = (int)floorf(v); float fu = u - iu, fv = v - iv;
+                float r4[4], g4[4], b4[4], a4[4];
+                deco_px(d, iu, iv, &r4[0], &g4[0], &b4[0], &a4[0]); deco_px(d, iu + 1, iv, &r4[1], &g4[1], &b4[1], &a4[1]);
+                deco_px(d, iu, iv + 1, &r4[2], &g4[2], &b4[2], &a4[2]); deco_px(d, iu + 1, iv + 1, &r4[3], &g4[3], &b4[3], &a4[3]);
+                float w4[4] = {(1 - fu) * (1 - fv), fu * (1 - fv), (1 - fu) * fv, fu * fv};
+                for (int q = 0; q < 4; q++) { float wa = w4[q] * a4[q]; A += wa; R += r4[q] * wa; G += g4[q] * wa; B += b4[q] * wa; }
+            }
+            A /= ss * ss;
+            if (A < .004f) continue;
+            float inv = 1.f / (A * ss * ss); R *= inv; G *= inv; B *= inv;   /* 预乘 → 直通 */
+            uint32_t sa = (uint32_t)(A * 255 + .5f), p = row[x], da = p >> 24;
+            uint32_t cr8 = (uint32_t)R, cg8 = (uint32_t)G, cb8 = (uint32_t)B;
+            if (da == 0 || sa >= 255) row[x] = (sa << 24) | (cr8 << 16) | (cg8 << 8) | cb8;
+            else {
+                uint32_t oa = sa + da * (255 - sa) / 255, wr = sa * 255, wd = da * (255 - sa), den = wr + wd;
+                uint32_t pr = (p >> 16) & 255, pg = (p >> 8) & 255, pb = p & 255;
+                row[x] = (oa << 24) | ((cr8 * wr + pr * wd) / den << 16) | ((cg8 * wr + pg * wd) / den << 8) | ((cb8 * wr + pb * wd) / den);
+            }
+            if (x < bb[0]) bb[0] = x; if (x > bb[2]) bb[2] = x; if (y < bb[1]) bb[1] = y; if (y > bb[3]) bb[3] = y;
+        }
+    }
+}
+
 static void render(kobi_t *k)
 {
     if (!k->visible) return;
@@ -308,20 +378,22 @@ static void render(kobi_t *k)
     float px = k->size / 316.f * k->s;
     /* 图像左上角取整，剩余的亚像素偏移放进光栅化 */
     float cxs = k->x + k->ox.x, cys = k->y + k->oy.x;
-    int ix = (int)floorf(cxs - k->size / 2.f), iy = (int)floorf(cys - k->size / 2.f);
+    int ix = (int)floorf(cxs - k->cs / 2.f), iy = (int)floorf(cys - k->cs / 2.f);
     float lx0 = cxs - ix, ly0 = cys - iy;
 #define TX(u, v, OX, OY) do { float _x = (u) * sx, _y = ((v) - 96) * sy; float _rx = _x * cr - _y * sr, _ry = _x * sr + _y * cr + 96; OX = lx0 + _rx * px; OY = ly0 + _ry * px; } while (0)
     /* 清空上一帧区域 */
     if (k->bbox_prev[0] <= k->bbox_prev[2]) {
         for (int y = k->bbox_prev[1]; y <= k->bbox_prev[3]; y++)
-            memset(k->buf + (size_t)y * k->size + k->bbox_prev[0], 0, (size_t)(k->bbox_prev[2] - k->bbox_prev[0] + 1) * 4);
+            memset(k->buf + (size_t)y * k->cs + k->bbox_prev[0], 0, (size_t)(k->bbox_prev[2] - k->bbox_prev[0] + 1) * 4);
     }
     float body[64 * 2], flat[64 * 5 * 2];
     for (int i = 0; i < 64; i++) TX(f.body[2 * i], f.body[2 * i + 1], body[2 * i], body[2 * i + 1]);
     int n = catmull_flatten(body, 64, flat, 5);
-    int bb[4] = {k->size, k->size, -1, -1};
+    int bb[4] = {k->cs, k->cs, -1, -1};
     rz_poly(&k->rz, flat, n);
     rz_fill_argb(&k->rz, k->buf, T.kobi_body, 1.f, bb);
+    /* 角色装饰：画在身体之上、眼睛之下 —— 眨眼和眼睛移动永远不被遮挡；随呼吸、弹跳、挤压、旋转、拖动一起变换 */
+    deco_draw(k, sx, sy, cr, sr, px, lx0, ly0, bb);
     k->n_eye = 0;
     for (int e = 0; e < f.n_eyes; e++) {
         float cap[64], pts[64]; int m;

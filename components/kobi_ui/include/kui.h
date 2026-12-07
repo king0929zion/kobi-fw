@@ -171,6 +171,9 @@ float   kobi_radius(kobi_t *k);
 void    kobi_set_running(kobi_t *k, bool on);
 void    kobi_set_visible(kobi_t *k, bool on);
 void    kobi_set_shape(kobi_t *k, int idx);
+/* r3 角色装饰：-2 跟随设置（默认），-1 无，0..8 固定；所有 Kobi 渲染时读取设置，桌面 / AI / 时钟 / 番茄钟同步 */
+void    kobi_set_deco(kobi_t *k, int idx);
+int     kobi_deco_current(kobi_t *k);
 void    kobi_expr(kobi_t *k, const char *id, int hold_ms);  /* calm/happy/curious/... 或引擎 id */
 void    kobi_set_base(kobi_t *k, const char *id);
 void    kobi_look(kobi_t *k, float dx, float dy, int ms, float morph);
@@ -250,7 +253,7 @@ void kui_data_path(char *out, size_t cap, const char *name);
 /* r3：演示数据（仅在用户打开「演示数据」时加载） */
 bool kui_demo_on(void);
 /* r3 新页面 */
-extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED;
+extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED, PAGE_DECO;
 /* r3：跨页数据接口（网页管理 / 语音备忘 / 备份恢复后重载） */
 char *notes_export_json(void);
 bool  notes_import_json(const char *json, int *count);

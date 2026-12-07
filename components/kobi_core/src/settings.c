@@ -22,7 +22,7 @@ void kobi_settings_defaults(kobi_settings_t *s)
     s->city_lat = 31.2222f; s->city_lon = 121.4581f;
     s->idle_off_s = 120;
     s->ui_lang = 0; s->dnd_alarm = true; s->keep_on_timer = false; s->ctx_budget = 6000; s->max_tokens = 0; s->tz = 480;
-    s->ota_url[0] = 0; s->demo = false;
+    s->ota_url[0] = 0; s->demo = false; s->deco = 0;
 }
 
 void kobi_settings_sanitize(kobi_settings_t *s)
@@ -43,6 +43,7 @@ void kobi_settings_sanitize(kobi_settings_t *s)
     s->ctx_budget = s->ctx_budget ? clampi(s->ctx_budget, 1000, 32000) : 6000;
     s->max_tokens = clampi(s->max_tokens, 0, 8192);
     s->tz = clampi(s->tz, -720, 840);
+    s->deco = clampi(s->deco, 0, 9);
     /* 去掉 Base URL 末尾的 / */
     size_t n = strlen(s->ai_base);
     while (n && s->ai_base[n - 1] == '/') s->ai_base[--n] = 0;
@@ -67,7 +68,7 @@ void kobi_settings_load(kobi_settings_t *s, const kv_backend_t *kv)
     s->city_lon = kv->get_i32("city_lon", (int32_t)(s->city_lon * 1e5f)) / 1e5f;
     GI("idle_off", idle_off_s);
     GI("ui_lang", ui_lang); GB("dnd_alarm", dnd_alarm); GB("keep_on", keep_on_timer); GI("ctx_b", ctx_budget); GI("max_tok", max_tokens);
-    GI("tz", tz); GS("ota_url", ota_url); GB("demo", demo);
+    GI("tz", tz); GS("ota_url", ota_url); GB("demo", demo); GI("deco", deco);
     kobi_settings_sanitize(s);
 }
 
@@ -86,7 +87,7 @@ void kobi_settings_save(const kobi_settings_t *in, const kv_backend_t *kv)
     kv->set_i32("city_lat", (int32_t)(s->city_lat * 1e5f)); kv->set_i32("city_lon", (int32_t)(s->city_lon * 1e5f));
     kv->set_i32("idle_off", s->idle_off_s);
     kv->set_i32("ui_lang", s->ui_lang); kv->set_i32("dnd_alarm", s->dnd_alarm); kv->set_i32("keep_on", s->keep_on_timer);
-    kv->set_i32("ctx_b", s->ctx_budget); kv->set_i32("max_tok", s->max_tokens); kv->set_i32("tz", s->tz); kv->set_str("ota_url", s->ota_url); kv->set_i32("demo", s->demo);
+    kv->set_i32("ctx_b", s->ctx_budget); kv->set_i32("max_tok", s->max_tokens); kv->set_i32("tz", s->tz); kv->set_str("ota_url", s->ota_url); kv->set_i32("demo", s->demo); kv->set_i32("deco", s->deco);
     if (kv->commit) kv->commit();
 }
 
@@ -104,7 +105,7 @@ int kobi_settings_save_diff(const kobi_settings_t *o_in, const kobi_settings_t *
     if ((int32_t)(o.city_lat * 1e5f) != (int32_t)(c.city_lat * 1e5f)) { kv->set_i32("city_lat", (int32_t)(c.city_lat * 1e5f)); n++; }
     if ((int32_t)(o.city_lon * 1e5f) != (int32_t)(c.city_lon * 1e5f)) { kv->set_i32("city_lon", (int32_t)(c.city_lon * 1e5f)); n++; }
     DI("idle_off", idle_off_s) DI("ui_lang", ui_lang) DI("dnd_alarm", dnd_alarm) DI("keep_on", keep_on_timer)
-    DI("ctx_b", ctx_budget) DI("max_tok", max_tokens) DI("tz", tz) DS("ota_url", ota_url) DI("demo", demo)
+    DI("ctx_b", ctx_budget) DI("max_tok", max_tokens) DI("tz", tz) DS("ota_url", ota_url) DI("demo", demo) DI("deco", deco)
 #undef DI
 #undef DS
     if (n && kv->commit) kv->commit();

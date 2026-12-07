@@ -9,3 +9,4 @@ sdkconfig.old
 dist/*.zip
 dist/r1/
 tools/ota_keys/
+dist/r2/
