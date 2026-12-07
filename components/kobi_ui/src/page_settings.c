@@ -102,7 +102,7 @@ static void deco_grid(void)
     for (int i = 0; i <= KOBI_DECO_N; i++) {
         bool sel = g_set.deco == i;
         lv_obj_t *c = kui_obj(s_dgrid); lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(c, 46, 46); lv_obj_set_style_radius(c, sel ? 14 : 23, 0);
+        lv_obj_set_size(c, 42, 42); lv_obj_set_style_radius(c, sel ? 13 : 21, 0);   /* 3 列 × 4 行正好放进 186 px，不裁切 */
         lv_obj_set_style_bg_color(c, sel ? T.primary_c : T.sc_high, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         if (sel) { lv_obj_set_style_border_width(c, 2, 0); lv_obj_set_style_border_color(c, T.primary, 0); }
         if (i == 0) { lv_obj_t *l = kui_label(c, "无", &kobi_font_b13, T.on_surface_var); lv_obj_center(l); }
@@ -113,8 +113,8 @@ static void deco_grid(void)
             ds->header.w = d->w; ds->header.h = d->h; ds->header.stride = d->w * 2;
             ds->data = d->map; ds->data_size = d->w * d->h * 3;
             lv_obj_t *im = lv_image_create(c); lv_image_set_src(im, ds);
-            int big = d->w > d->h ? d->w : d->h; lv_image_set_scale(im, (uint32_t)(256 * 36 / big));
-            lv_image_set_inner_align(im, LV_IMAGE_ALIGN_CENTER); lv_obj_set_size(im, 46, 46); lv_obj_center(im);
+            int big = d->w > d->h ? d->w : d->h; lv_image_set_scale(im, (uint32_t)(256 * 33 / big));
+            lv_image_set_inner_align(im, LV_IMAGE_ALIGN_CENTER); lv_obj_set_size(im, 42, 42); lv_obj_center(im);
             lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
         }
         lv_obj_add_event_cb(c, deco_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
@@ -130,8 +130,9 @@ static void deco_create(lv_obj_t *root, void *p)
     lv_obj_remove_flag(pv, LV_OBJ_FLAG_SCROLLABLE);
     s_dk = kobi_create(pv, 104); kobi_set_pos(s_dk, 56, 104, 1);   /* 实时预览：跟随设置，会呼吸、眨眼 */
     s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface); lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
-    s_dgrid = kui_obj(root); lv_obj_set_pos(s_dgrid, 128, 48); lv_obj_set_size(s_dgrid, 184, 186);
-    lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(s_dgrid, 8, 0); lv_obj_set_style_pad_row(s_dgrid, 8, 0);
+    s_dgrid = kui_obj(root); lv_obj_set_pos(s_dgrid, 132, 46); lv_obj_set_size(s_dgrid, 156, 186);
+    lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(s_dgrid, 12, 0); lv_obj_set_style_pad_row(s_dgrid, 6, 0);
+    lv_obj_remove_flag(s_dgrid, LV_OBJ_FLAG_SCROLLABLE);
     deco_grid();
 }
 static void deco_destroy(void) { if (s_dk) { kobi_destroy(s_dk); s_dk = NULL; } s_dgrid = s_dname = NULL; }
