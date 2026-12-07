@@ -496,8 +496,8 @@ static void def_draw(void)
         (void)r;
     }
     kui_list_done(l);
-    lv_obj_t *h = kui_label(s_dl, g_ai.n ? "对话使用选中的服务商；未填写 Key 的服务商不能设为默认。" : "还没有可用的服务商。未配置时 AI 页显示「未配置」，不会生成模拟回复。",
-                            F_BODY_S, T.on_surface_var);
+    if (!g_ai.n) return;   /* r3.2：未配置时只留「未配置 · 去添加」一行（与原型一致，不加说明文字） */
+    lv_obj_t *h = kui_label(s_dl, "对话使用选中的服务商；未填写 Key 的服务商不能设为默认。", F_BODY_S, T.on_surface_var);
     lv_obj_set_width(h, lv_pct(100)); lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_hor(h, 12, 0); lv_obj_set_style_pad_top(h, 6, 0);
 }
 static void defmodel_create(lv_obj_t *root, void *p)
