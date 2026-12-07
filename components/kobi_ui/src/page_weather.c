@@ -13,8 +13,60 @@ static bool s_loading;
 static char s_err[64];
 static lv_obj_t *s_root, *s_body, *s_toast, *s_sheet;
 static bool s_sheet_open;
+static bool s_force;          /* r3.2：与原型一致，只有手动刷新才在顶栏提示「正在更新 / 已更新 HH:MM」，1.6 秒后消失 */
+static lv_timer_t *s_toast_t;
+static void toast_clear(lv_timer_t *t) { (void)t; s_toast_t = NULL; if (s_toast) lv_label_set_text(s_toast, ""); }
+static void toast_say(const char *txt, int ms)
+{
+    if (!s_toast) return;
+    lv_label_set_text(s_toast, txt);
+    if (s_toast_t) { lv_timer_delete(s_toast_t); s_toast_t = NULL; }
+    if (ms) { s_toast_t = lv_timer_create(toast_clear, ms, NULL); lv_timer_set_repeat_count(s_toast_t, 1); }
+}
 
 static void build(void);
+
+/* r3.2：原型 .wtint 底色（天气类型配色的淡色径向底色，椭圆 120%×90%、中心 (85%,0)、到 75% 处透明）。
+ * 是整页背景色的冲淡，不是围绕物体的阴影/光晕；运行时计算 */
+static lv_obj_t *s_tint;
+static uint8_t *s_tint_px;
+static lv_image_dsc_t s_tint_dsc;
+static void tint_update(wx_kind_t k)
+{
+    if (!s_tint) return;
+    lv_color_t c; int pct;
+    switch (k) {
+    case WX_SUN: c = T.apricot_c; pct = 48; break;
+    case WX_PART: c = lv_color_mix(T.apricot_c, T.secondary_c, 128); pct = 34; break;
+    case WX_CLOUD: case WX_FOG: c = T.sc_highest; pct = 55; break;
+    case WX_RAIN: case WX_THUNDER: case WX_SNOW: c = T.secondary_c; pct = 34; break;
+    default: c = T.primary_c; pct = 34; break;   /* night */
+    }
+    /* 预先与页面底色混合成不透明 RGB565（四舍五入到最近色阶）：直接用半透明叠加时，RGB565 混合的截断会把
+     * 极淡的外圈整体压暗一个色阶，形成色带。整屏 150 KB，放 PSRAM，离开页面即释放 */
+    if (!s_tint_px) s_tint_px = (uint8_t *)lv_malloc(320 * 240 * 2);
+    if (!s_tint_px) return;
+    lv_color_t bg = T.bg;
+    uint16_t *px = (uint16_t *)s_tint_px;
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) {
+        float dx = (x + .5f - 272) / 384.f, dy = (y + .5f) / 216.f;
+        float t = sqrtf(dx * dx + dy * dy) / .75f;
+        float al = t >= 1 ? 0 : pct / 100.f * (1 - t);
+        /* 主题色已量化为 r5<<3 / g6<<2 / b5<<3，先还原成 8 位真实亮度再混合 */
+        float br = (bg.red >> 3) * 255 / 31.f, bgg = (bg.green >> 2) * 255 / 63.f, bb = (bg.blue >> 3) * 255 / 31.f;
+        float cr = (c.red >> 3) * 255 / 31.f, cg = (c.green >> 2) * 255 / 63.f, cb = (c.blue >> 3) * 255 / 31.f;
+        float r = br + al * (cr - br), g = bgg + al * (cg - bgg), bl = bb + al * (cb - bb);
+        int r5 = (int)(r * 31 / 255 + .5f), g6 = (int)(g * 63 / 255 + .5f), b5 = (int)(bl * 31 / 255 + .5f);
+        px[y * 320 + x] = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+    }
+    memset(&s_tint_dsc, 0, sizeof s_tint_dsc);
+    s_tint_dsc.header.magic = LV_IMAGE_HEADER_MAGIC; s_tint_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_tint_dsc.header.w = 320; s_tint_dsc.header.h = 240; s_tint_dsc.header.stride = 320 * 2;
+    s_tint_dsc.data = s_tint_px; s_tint_dsc.data_size = 320 * 240 * 2;
+    lv_image_cache_drop(&s_tint_dsc);
+    lv_image_set_src(s_tint, &s_tint_dsc);
+    lv_obj_invalidate(s_tint);
+}
 static time_t now_t(void) { struct tm tm; hal_time_now(&tm); return mktime(&tm); }
 
 /* 磁盘缓存 /data/wx_cache.json：首行「时间戳 城市」，其后为 open-meteo 原始返回（存储页「清理临时缓存」会删除） */
@@ -50,10 +102,10 @@ static void got(int status, const char *body, size_t len, void *ud)
         s_wx = w; s_fetched = now_t(); s_err[0] = 0;
         cache_write(body);
         snprintf(s_wx_city, sizeof s_wx_city, "%s", g_set.city);
-        if (s_toast) { struct tm tm; hal_time_now(&tm); char b[32]; snprintf(b, sizeof b, "已更新 %02d:%02d", tm.tm_hour, tm.tm_min); lv_label_set_text(s_toast, b); }
+        if (s_force) { struct tm tm; hal_time_now(&tm); char b[32]; snprintf(b, sizeof b, "已更新 %02d:%02d", tm.tm_hour, tm.tm_min); toast_say(b, 1600); }
     } else {
         snprintf(s_err, sizeof s_err, status <= 0 ? "网络不可用" : "天气服务暂不可用（%d）", status);
-        if (s_toast) lv_label_set_text(s_toast, "更新失败");
+        if (s_force) toast_say("更新失败", 1600);
     }
     if (s_root) build();
 }
@@ -63,7 +115,8 @@ static void fetch(bool force)
     if (!force && s_fetched && wx_cache_valid(s_fetched, now_t()) && !strcmp(s_wx_city, g_set.city)) return;
     if (!force && cache_read()) return;
     s_loading = true;
-    if (s_toast) lv_label_set_text(s_toast, "正在更新");
+    s_force = force;
+    if (force) toast_say("正在更新", 0);
     char url[400];
     wx_build_forecast_url(url, sizeof url, g_set.city_lat, g_set.city_lon);
     hal_http_get_async(url, got, NULL);
@@ -109,33 +162,42 @@ static void build(void)
     }
     const wx_data_t *w = &s_wx;
     wx_kind_t k = wx_kind(w->code, w->is_day);
-    /* 主区 A：76px 细字温度（° 用主题色）+ 46px 图标 */
+    tint_update(k);
+    /* r3.2 按原型量尺（sim/proto_rects.py weather）逐项对齐；坐标为整屏坐标，s_body 顶在 y=40。
+     * 主区 A：76px 温度（DejaVu Sans，字距 −3.5≈−3）+ 32px「°」字形（主题色）+ 46px 图标 */
     char b[48];
+    const int Y0 = 40;
     lv_obj_t *t = kui_label(s_body, "", &kobi_font_l76, T.on_surface);
     snprintf(b, sizeof b, "%d", (int)lroundf(w->temp)); lv_label_set_text(t, b);
     lv_obj_set_style_text_letter_space(t, -3, 0);
-    lv_obj_set_pos(t, 20, 9);
+    kui_place_baseline(t, 20, 109 - Y0);
     lv_obj_update_layout(t);
-    int tw = lv_obj_get_width(t);
-    lv_obj_t *deg = kui_obj(s_body);
-    lv_obj_set_size(deg, 11, 11); lv_obj_set_pos(deg, 20 + tw + 2, 25);
-    lv_obj_set_style_radius(deg, 6, 0); lv_obj_set_style_border_width(deg, 3, 0); lv_obj_set_style_border_color(deg, T.primary, 0);
+    int tw = lv_obj_get_width(t) + 3 - 4;              /* 去掉末字后的字距，再按原型 .wdg margin-left −.1em（≈−3px） */
+    lv_obj_t *deg = kui_label(s_body, "°", &kobi_font_d32, T.primary);
+    kui_place_baseline(deg, 20 + tw, 77 - Y0);
     lv_obj_t *ic = kui_wx_icon(s_body, wx_icon_name(k), 46);
-    lv_obj_set_pos(ic, 20 + tw + 24, 31);
-    lv_obj_t *sub = kui_obj(s_body);
-    lv_obj_set_pos(sub, 23, 85); lv_obj_set_size(sub, 280, 20);
-    lv_obj_set_flex_flow(sub, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(sub, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(sub, 8, 0);
-    kui_label(sub, wx_text(w->code), &kobi_font_b12, T.on_surface);
-    lv_obj_t *sep = kui_obj(sub); lv_obj_set_size(sep, 3, 3); lv_obj_set_style_radius(sep, 2, 0);
+    lv_obj_set_pos(ic, 20 + tw + 14, 55 - Y0);   /* .wrow gap 4px（° 字形右侧留白已含） */
+    /* 副行：天气 13px/600 · 分隔点 · 最高 / 最低 12px */
+    lv_obj_t *d1 = kui_label(s_body, wx_text(w->code), &kobi_font_b13, T.on_surface);
+    kui_place_baseline(d1, 23, 140 - Y0);
+    lv_obj_update_layout(d1);
+    int x = 23 + lv_obj_get_width(d1) + 7;
+    lv_obj_t *sep = kui_obj(s_body); lv_obj_set_size(sep, 3, 3); lv_obj_set_style_radius(sep, 2, 0);
     lv_obj_set_style_bg_color(sep, T.outline_var, 0); lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
-    snprintf(b, sizeof b, "最高 %d°  最低 %d°", (int)lroundf(w->today_max), (int)lroundf(w->today_min));
-    kui_label(sub, b, F_BODY_M, T.on_surface_var);
-    /* 逐小时：纯文字三行 */
+    lv_obj_set_pos(sep, x, 134 - Y0);
+    x += 3 + 7;
+    snprintf(b, sizeof b, "最高 %d°", (int)lroundf(w->today_max));
+    lv_obj_t *hi_l = kui_label(s_body, b, F_BODY_M, T.on_surface_var);
+    kui_place_baseline(hi_l, x, 140 - Y0);
+    lv_obj_update_layout(hi_l);
+    x += lv_obj_get_width(hi_l) + 8;
+    snprintf(b, sizeof b, "最低 %d°", (int)lroundf(w->today_min));
+    lv_obj_t *lo_l = kui_label(s_body, b, F_BODY_M, T.on_surface_var);
+    kui_place_baseline(lo_l, x, 140 - Y0);
+    /* 逐小时：52px 一列，三行（时间 10.5px / 20px 图标 / 温度 14px），当前小时主题色加粗 */
     lv_obj_t *hr = lv_obj_create(s_body);
     lv_obj_remove_style_all(hr);
-    lv_obj_set_pos(hr, 0, 120); lv_obj_set_size(hr, 320, 68);
+    lv_obj_set_pos(hr, 0, 159 - Y0); lv_obj_set_size(hr, 320, 68);
     lv_obj_set_style_pad_hor(hr, 10, 0);
     lv_obj_set_flex_flow(hr, LV_FLEX_FLOW_ROW);
     lv_obj_set_scroll_dir(hr, LV_DIR_HOR);
@@ -148,18 +210,20 @@ static void build(void)
         lv_obj_add_flag(c, LV_OBJ_FLAG_SNAPPABLE);
         bool now = i == 0;
         snprintf(b, sizeof b, "%02d:00", h->hour);
-        lv_obj_t *l1 = kui_label(c, now ? "现在" : b, now ? &kobi_font_b12 : F_BODY_M, now ? T.primary : T.on_surface_var);
-        lv_obj_align(l1, LV_ALIGN_TOP_MID, 0, 1);
-        lv_obj_t *wi = kui_wx_icon(c, wx_icon_name(wx_kind(h->code, h->is_day)), 24);
-        lv_obj_align(wi, LV_ALIGN_TOP_MID, 0, 20);
+        lv_obj_t *l1 = kui_label(c, now ? "现在" : b, now ? &kobi_font_b11 : F_BODY_S, now ? T.primary : T.on_surface_var);
+        lv_obj_update_layout(l1);
+        kui_place_baseline(l1, (52 - lv_obj_get_width(l1)) / 2, 172 - 160);
+        lv_obj_t *wi = kui_wx_icon(c, wx_icon_name(wx_kind(h->code, h->is_day)), 20);
+        lv_obj_set_pos(wi, 16, 180 - 160);
         snprintf(b, sizeof b, "%d°", (int)lroundf(h->temp));
-        lv_obj_t *l3 = kui_label(c, b, now ? &kobi_font_b16 : &kobi_font_r16, now ? T.primary : T.on_surface);
-        lv_obj_align(l3, LV_ALIGN_TOP_MID, 0, 45);
+        lv_obj_t *l3 = kui_label(c, b, now ? &kobi_font_b14 : &kobi_font_d14, now ? T.primary : T.on_surface);
+        lv_obj_update_layout(l3);
+        kui_place_baseline(l3, (52 - lv_obj_get_width(l3)) / 2, 218 - 160);
     }
     /* 上箭头：展开 3 天 */
     lv_obj_t *more = kui_obj(s_body);
     lv_obj_add_flag(more, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(more, 48, 22); lv_obj_set_pos(more, 136, 200 - 20);
+    lv_obj_set_size(more, 48, 22); lv_obj_set_pos(more, 136, 218 - 40);   /* 图标 16px 在 (152,221) */
     lv_obj_t *mi = kui_icon(more, "chevu", 16, T.on_surface_var);
     lv_obj_set_style_image_opa(mi, 140, 0);
     lv_obj_center(mi);
@@ -214,7 +278,8 @@ static void build(void)
         lv_obj_set_pos(h2, 320 - 22 - 30, y + 12);
     }
     struct tm tm; time_t ft = s_fetched; localtime_r(&ft, &tm);
-    snprintf(b, sizeof b, "Open-Meteo · 更新于 %02d:%02d", tm.tm_hour, tm.tm_min);
+    if (w->simulated) snprintf(b, sizeof b, "模拟数据 · %02d:%02d 更新", tm.tm_hour, tm.tm_min);   /* 与原型同一措辞 */
+    else snprintf(b, sizeof b, "Open-Meteo · 更新于 %02d:%02d", tm.tm_hour, tm.tm_min);
     lv_obj_t *ft_l = kui_label(s_sheet, b, &kobi_font_r11, T.on_surface_var);
     lv_obj_set_style_text_opa(ft_l, 166, 0);
     lv_obj_align(ft_l, LV_ALIGN_TOP_RIGHT, -22, 22 + 3 * 40 + 4);
@@ -242,6 +307,9 @@ static void create(lv_obj_t *root, void *param)
     (void)param;
     s_root = root;
     s_sheet_open = false;
+    s_tint = lv_image_create(root);
+    lv_obj_set_pos(s_tint, 0, 0); lv_obj_set_size(s_tint, 320, 240);
+    lv_obj_remove_flag(s_tint, LV_OBJ_FLAG_CLICKABLE);
     /* 顶栏：返回 · 城市名（纯文字 + 小箭头）· 刷新 */
     lv_obj_t *bar = kui_obj(root);
     lv_obj_set_size(bar, 320, 40);
@@ -259,13 +327,14 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_set_flex_flow(cb, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(cb, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(cb, 3, 0);
-    kui_label(cb, g_set.city, &kobi_font_b16, T.on_surface);
-    kui_icon(cb, "chevd", 16, T.on_surface_var);
+    kui_label(cb, g_set.city, &kobi_font_b15, T.on_surface);
+    kui_icon(cb, "chevd", 14, T.on_surface_var);
     lv_obj_add_event_cb(cb, city_cb, LV_EVENT_CLICKED, NULL);
     s_toast = kui_label(bar, "", &kobi_font_r11, T.on_surface_var);
     lv_obj_set_flex_grow(s_toast, 1);
     lv_obj_set_style_text_align(s_toast, LV_TEXT_ALIGN_RIGHT, 0);
-    kui_ibtn(bar, "refresh", 22, IB_PLAIN, refresh_cb, NULL);
+    lv_obj_t *rb = kui_ibtn(bar, "refresh", 20, IB_PLAIN, refresh_cb, NULL);
+    lv_obj_set_style_margin_right(rb, 2, 0);
     s_body = kui_obj(root);
     lv_obj_set_pos(s_body, 0, 40); lv_obj_set_size(s_body, 320, 200);
     lv_obj_add_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
@@ -274,7 +343,7 @@ static void create(lv_obj_t *root, void *param)
     build();
     fetch(false);
 }
-static void destroy(void) { s_root = s_body = s_toast = s_sheet = NULL; }
+static void destroy(void) { s_tint = NULL; if (s_tint_px) { lv_image_cache_drop(&s_tint_dsc); lv_free(s_tint_px); s_tint_px = NULL; } if (s_toast_t) { lv_timer_delete(s_toast_t); s_toast_t = NULL; } s_root = s_body = s_toast = s_sheet = NULL; }
 const kui_page_def_t PAGE_WEATHER = {"weather", create, destroy, false};
 
 /* 模拟器 / 测试注入数据 */

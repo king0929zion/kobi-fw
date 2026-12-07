@@ -6,7 +6,7 @@ from PIL import Image
 import io
 HTML='file:///workspace/work/kobi-os/kobi-os-m3e.html?bare=1&k=1&noboot=1&shoot=1&page=desktop'
 OUT=sys.argv[1]
-LINE_SIZES=[16,18,20,22,24]
+LINE_SIZES=[14,16,18,20,22,24]
 W_KINDS=['sun','part','cloud','rain','night','snow']
 W_SIZES=[20,24,46]
 async def main():
@@ -28,7 +28,7 @@ async def main():
         for s in W_SIZES:
             for k in W_KINDS:
                 svg=await pg.evaluate(f'wIcon({json.dumps(k)},{s})')
-                for theme,cl in (('l','#B9C4DA'),('d','#8E98AE')):
+                for theme,cl in (('l','#B9C4DA'),('d','#B9C4DA')):   # r3.2：原型深色也用默认 --wcl #B9C4DA（style.css 未覆盖）
                     sv=svg.replace('var(--wcl,#B9C4DA)',cl)
                     await pg.set_content(f'<html><body style="margin:0;background:transparent"><div id=a style="width:{s}px;height:{s}px">{sv}</div></body></html>')
                     png=await pg.locator('#a').screenshot(omit_background=True)

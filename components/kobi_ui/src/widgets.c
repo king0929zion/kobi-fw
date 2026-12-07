@@ -534,3 +534,11 @@ void kui_menu(int x, int y, const char *const *labels, const char *const *icons,
     lv_obj_set_pos(p, px, py);
     kui_pop_open(p, NULL, ox, oy, .6f);
 }
+
+/* ---------- r3.2：基线摆放 ---------- */
+bool kui_shoot_mode;
+void kui_place_baseline(lv_obj_t *label, int x, int baseline_y)
+{
+    const lv_font_t *f = lv_obj_get_style_text_font(label, 0);
+    lv_obj_set_pos(label, x, baseline_y - (f->line_height - f->base_line));
+}

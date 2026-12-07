@@ -13,12 +13,18 @@ PAGES=[('01-desktop','home'),('02-ai','go ai'),('03-apps','go apps'),('04-contro
  ('30-models','go models'),('31-defmodel','go defmodel'),('32-voicesvc','go voicesvc'),('33-stt','go stt'),('34-tts','go tts'),
  ('35-memory','go memory'),('36-chats','go chats'),('37-ltm','go ltm'),('38-network','go network'),('39-wifi','go wifi'),('40-bt','go bt'),
  ('41-display','go display'),('42-storage','go storage'),('43-about','go about'),('44-update','go update'),('45-keyboard','go keyboard'),('46-kbpw','go kbpw'),('47-city','go city')]
+SHOT_TIME={('dark','06-clock'):'14:37'}
 def run(theme):
     import shutil; shutil.rmtree(os.path.join(ROOT,'build-sim/data'),ignore_errors=True)
-    lines=['wait 300']
+    # r3.2 公平对照：与原型参考截图同一输入。shootmode = 原型 ?shoot=1（冻结装饰动画）；
+    # 原型截图是按实时钟拍的，深色时钟页拍摄时刻为 14:37，其余为 14:36（见各截图上的时间）
+    lines=['shootmode 1','time 14:36','wait 300']
     if theme=='dark': lines.append('theme dark')
     for name,cmd in PAGES:
+        tm=SHOT_TIME.get((theme,name))
+        if tm: lines.append(f'time {tm}')
         lines+=['home','wait 80',cmd,'wait 900',f'shot {theme}-{name}']
+        if tm: lines.append('time 14:36')
         if cmd in ('go keyboard','go kbpw'): lines+=['press 14 13','release','wait 400']
     sc=os.path.join(ROOT,f'build-sim/shots_{theme}.txt'); open(sc,'w').write('\n'.join(lines)+'\n')
     os.makedirs(OUT,exist_ok=True)

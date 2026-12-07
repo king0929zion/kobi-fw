@@ -74,6 +74,7 @@ typedef struct {
     wx_hour_t hours[24]; int n_hours;
     wx_day_t days[3]; int n_days;
     int cur_hour;
+    bool simulated;   /* r3.2：数据源标了 "kobi_simulated"（模拟器/演示注入的模拟数据），页面必须标注「模拟数据」 */
 } wx_data_t;
 typedef struct { char name[48]; char admin[48]; char country[32]; float lat, lon; } wx_place_t;
 

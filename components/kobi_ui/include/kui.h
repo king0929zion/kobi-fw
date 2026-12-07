@@ -39,6 +39,11 @@ extern const lv_font_t kobi_font_r11, kobi_font_r12, kobi_font_r13, kobi_font_r1
 extern const lv_font_t kobi_font_b12, kobi_font_b14, kobi_font_b16, kobi_font_b20;
 extern const lv_font_t kobi_font_b10, kobi_font_b11, kobi_font_b13, kobi_font_r26, kobi_font_r28, kobi_font_d42, kobi_font_d24;
 extern const lv_font_t kobi_font_d22, kobi_font_d26, kobi_font_d38, kobi_font_d46, kobi_font_d62, kobi_font_l76;
+extern const lv_font_t kobi_font_b15, kobi_font_r15, kobi_font_d14, kobi_font_d32;
+/* r3.2：按基线摆放文字（原型量尺给的是 CSS 基线位置；LVGL 标签顶 = 基线 − (line_height − base_line)） */
+void kui_place_baseline(lv_obj_t *label, int x, int baseline_y);
+/* r3.2：截图对照模式（等同原型 ?shoot=1：冻结装饰性循环动画，如时钟冒号呼吸）。只由模拟器/测试打开，真机为 false */
+extern bool kui_shoot_mode;
 #define F_BODY_S  (&kobi_font_r11)
 #define F_BODY_M  (&kobi_font_r12)
 #define F_BODY_L  (&kobi_font_r13)

@@ -17,9 +17,11 @@ static void draw(lv_timer_t *t)
     snprintf(b, sizeof b, "%02d", tm.tm_min); lv_label_set_text(s_m, b);
     snprintf(b, sizeof b, "%d月%d日", tm.tm_mon + 1, tm.tm_mday); lv_label_set_text(s_d, b);
     lv_label_set_text(s_w, WEEK[tm.tm_wday % 7]);
-    /* 冒号呼吸（2s 周期） */
+    lv_obj_update_layout(s_d);
+    lv_obj_set_x(s_w, lv_obj_get_x(s_d) + lv_obj_get_width(s_d) + 8);
+    /* 冒号呼吸（2s 周期）；截图对照模式与原型 ?shoot=1 一样不呼吸 */
     float ph = (lv_tick_get() % 2000) / 2000.f;
-    lv_obj_set_style_text_opa(s_col, (lv_opa_t)(255 * (.55f + .45f * (.5f + .5f * cosf(ph * 6.2832f)))), 0);
+    lv_obj_set_style_text_opa(s_col, kui_shoot_mode ? LV_OPA_COVER : (lv_opa_t)(255 * (.55f + .45f * (.5f + .5f * cosf(ph * 6.2832f)))), 0);
     kui_user_activity();   /* 时钟页保持常亮 */
 }
 static void back_cb(lv_event_t *e) { (void)e; nav_back(); }
@@ -30,27 +32,21 @@ static void create(lv_obj_t *root, void *param)
     kobi_set_pos(s_k, 66, 124, 1);
     lv_obj_t *bk = kui_ibtn(root, "back", 22, IB_PLAIN, back_cb, NULL);
     lv_obj_set_pos(bk, 4, 4);
-    lv_obj_t *col = kui_obj(root);
-    lv_obj_set_pos(col, 134, 0); lv_obj_set_size(col, 320 - 134 - 14, 240);
-    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_top(col, 4, 0);
-    lv_obj_t *row = kui_obj(col);
-    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    s_h = kui_label(row, "00", &kobi_font_l76, T.on_surface);
-    s_col = kui_label(row, ":", &kobi_font_d62, T.primary);
-    lv_obj_set_style_translate_y(s_col, -4, 0);
-    s_m = kui_label(row, "00", &kobi_font_l76, T.on_surface);
-    lv_obj_set_style_text_letter_space(s_h, -4, 0); lv_obj_set_style_text_letter_space(s_m, -4, 0);
-    lv_obj_t *dr = kui_obj(col);
-    lv_obj_set_size(dr, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(dr, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(dr, 8, 0);
-    lv_obj_set_style_pad_left(dr, 3, 0);
-    lv_obj_set_style_pad_top(dr, 4, 0);
-    s_d = kui_label(dr, "", F_TITLE_M, T.on_surface);
-    s_w = kui_label(dr, "", F_BODY_L, T.on_surface_var);
+    /* r3.2 按原型量尺（sim/proto_rects.py clock）：62px DejaVu Sans 常规体、字距 −2.2≈−2，时 x=134、基线 128；
+     * 冒号 .3em 宽（18.6px）居中、上移 .06em、主题色；分 x=228；日期 15px（600 / 400）x=137、基线 162、间距 8 */
+    s_h = kui_label(root, "00", &kobi_font_d62, T.on_surface);
+    lv_obj_set_style_text_letter_space(s_h, -2, 0);
+    kui_place_baseline(s_h, 134, 128);
+    s_col = kui_label(root, ":", &kobi_font_d62, T.primary);
+    lv_obj_set_width(s_col, 19); lv_obj_set_style_text_align(s_col, LV_TEXT_ALIGN_CENTER, 0);
+    kui_place_baseline(s_col, 210, 125);
+    s_m = kui_label(root, "00", &kobi_font_d62, T.on_surface);
+    lv_obj_set_style_text_letter_space(s_m, -2, 0);
+    kui_place_baseline(s_m, 228, 128);
+    s_d = kui_label(root, "", &kobi_font_b15, T.on_surface);
+    kui_place_baseline(s_d, 138, 162);
+    s_w = kui_label(root, "", &kobi_font_r15, T.on_surface_var);
+    kui_place_baseline(s_w, 206, 162);
     draw(NULL);
     s_t = lv_timer_create(draw, 100, NULL);
 }

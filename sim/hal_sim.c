@@ -87,7 +87,7 @@ void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud)
 {
     size_t n = 0; char *b = NULL;
     if (strstr(url, "geocoding")) b = slurp("tests/data/geocode_shanghai.json", &n);
-    else b = slurp("tests/data/forecast_fixture.json", &n);
+    else b = slurp("sim/fixtures/wx_proto_shanghai.json", &n);   /* r3.2：与原型同一份模拟数据（sim/gen_wx_fixture.js 由原型 weatherFor 生成） */
     cb(b ? 200 : -1, b, n, ud);
     free(b);
 }

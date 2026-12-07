@@ -78,6 +78,7 @@ bool wx_parse_forecast(const char *json, wx_data_t *out)
     int cur_ymd = 0, cur_h = 0;
     parse_iso(cJSON_IsString(ctime) ? ctime->valuestring : NULL, &cur_ymd, &cur_h);
     out->cur_hour = cur_h;
+    out->simulated = cJSON_IsTrue(cJSON_GetObjectItem(root, "kobi_simulated"));
     /* 逐小时：从当前小时开始取 24 个 */
     cJSON *ht = cJSON_GetObjectItem(hourly, "time"), *htemp = cJSON_GetObjectItem(hourly, "temperature_2m"),
           *hc = cJSON_GetObjectItem(hourly, "weather_code"), *hd = cJSON_GetObjectItem(hourly, "is_day"),
