@@ -236,6 +236,8 @@ static void wake_sw(lv_event_t *e)
 }
 static void cont_sw(lv_event_t *e) { (void)e; g_kvset.continuous = !g_kvset.continuous; kvui_settings_save(); vc_draw(); }
 static void key_row(lv_event_t *e) { (void)e; nav_go(&PAGE_MODELS, NULL, VIA_SUB); }
+/* 三段式的对话模型 = AI 服务里的默认模型：DeepSeek 与 Qwen 在「默认模型」页切换（不擅自自动切换） */
+static void chat_row(lv_event_t *e) { (void)e; nav_go(&PAGE_DEFMODEL, NULL, VIA_SUB); }
 static void test_cb(lv_event_t *e)
 {
     (void)e;
@@ -276,6 +278,7 @@ static lv_obj_t *info_row(lv_obj_t *parent, const char *t, const char *v, bool w
     lv_obj_t *l = kui_label(r, t, F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
     lv_obj_t *vl = kui_label(r, v, F_BODY_S, warn ? T.error : T.on_surface_var);
     lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT); lv_obj_set_style_max_width(vl, 150, 0);
+    lv_obj_set_height(vl, lv_font_get_line_height(F_BODY_S));   /* 单行：长服务商名 · 模型名用省略号，不折行 */
     if (cb) { lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(r, cb, LV_EVENT_CLICKED, NULL); kui_icon(r, "chev", 16, T.outline); }
     return r;
 }
@@ -307,7 +310,7 @@ static void vc_draw(void)
         info_row(s_body, S(KS_STT), KV_STT_MODELS[0].name, false, NULL);
         const ai_prov_t *p = ai_cfg_default(&g_ai);
         if (p) snprintf(v, sizeof v, "%s · %s", p->name, p->model); else snprintf(v, sizeof v, "%s", S(KS_NOCFG));
-        info_row(s_body, S(KS_CHAT), v, !p, NULL);
+        info_row(s_body, S(KS_CHAT), v, !p, chat_row);
         info_row(s_body, S(KS_TTS), KV_TTS_MODELS[0].name, false, NULL);
         sec(s_body, S(KS_VOICE));
         lv_obj_t *w = chips(s_body);

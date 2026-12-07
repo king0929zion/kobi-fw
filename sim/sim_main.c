@@ -4,6 +4,8 @@
 #include "lvgl.h"
 #include "kui.h"
 #include <stdio.h>
+#include <unistd.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -36,6 +38,7 @@ static void step(int ms)
 {
     for (int t = 0; t < ms; t += 4) {
         vt += 4;
+        { extern void sim_ui_drain(void); sim_ui_drain(); }
         clock_t c0 = clock();
         lv_timer_handler();
         cpu_ms += (clock() - c0) * 1000.0 / CLOCKS_PER_SEC;
@@ -92,6 +95,47 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "voicecfg")) {   /* r4：加一个通义千问服务商（示例 Key，界面只显示「已配置」） */
             extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
             kui_ai_apply_prov("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "sk-sim-demo-0000", NULL); step(20);
+        }
+        else if (!strcmp(cmd, "prov")) {      /* prov <base> <model>：加一个服务商（示例 Key，界面只显示「已配置」） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            char base[128] = {0}, model[64] = {0}; sscanf(line, "%*s %127s %63s", base, model);
+            kui_ai_apply_prov(base, model, "sk-sim-demo-0000", NULL); step(20);
+        }
+        else if (!strcmp(cmd, "vmock")) {     /* r4 联调：服务商与 DashScope 主机都指向本地 mock（测试 Key 只给 mock 选场景，不是真 Key） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            extern kv_settings_t g_kvset; extern void kvui_settings_save(void);
+            char key[32] = "sk-ok"; sscanf(line, "%*s %d %31s", &x, key);
+            char base[96]; snprintf(base, sizeof base, "http://127.0.0.1:%d/dashscope/v1", x);
+            kui_ai_apply_prov(base, "deepseek-chat", key, NULL);
+            snprintf(g_kvset.ds_host, sizeof g_kvset.ds_host, "ws://127.0.0.1:%d", x);
+            g_kvset.continuous = false; kvui_settings_save(); step(20);
+        }
+        else if (!strcmp(cmd, "vstart")) {    /* 与唤醒词命中同一路径：免提开始一轮（本地 VAD 判断说完） */
+            extern kv_err_t kvui_start(bool ptt); int r = kvui_start(false); printf("VSTART err=%d\n", r); step(8);
+        }
+        else if (!strcmp(cmd, "vwait")) {     /* vwait <状态字母 ICLTSE> <最长真实毫秒>：真实时间推进 UI，直到语音进入该状态 */
+            extern int ai_voice_debug_state(void); static const char C[] = "ICLTSE";
+            char want = 'I'; sscanf(line, "%*s %c %d", &want, &x);
+            struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); int el = 0, last = -1; char seq[64] = {0}; int ns = 0;
+            for (;;) {
+                step(4); usleep(4000);
+                int st = ai_voice_debug_state();
+                if (st != last && ns < 62) { seq[ns++] = C[st]; last = st; }
+                clock_gettime(CLOCK_MONOTONIC, &t1); el = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+                if (C[st] == want && el > 30) break;
+                if (el > x) break;
+            }
+            printf("VWAIT %c: %s，经过 %d ms，状态序列 %s\n", want, C[ai_voice_debug_state()] == want ? "到达" : "超时", el, seq);
+        }
+        else if (!strcmp(cmd, "vmic")) {      /* 模拟麦克风回到开头（0.5 秒静音后说 1.5 秒）；vmic <播放加速倍数> */
+            extern volatile int g_mic_pos, g_speed; x = 20; sscanf(line, "%*s %d", &x); g_mic_pos = 0; g_speed = x > 0 ? x : 1;
+        }
+        else if (!strcmp(cmd, "vdump")) {
+            extern int ai_voice_debug_dump(char *out, size_t cap); static char b[4096]; int n = ai_voice_debug_dump(b, sizeof b);
+            printf("VDUMP %d 条\n%s", n, b);
+        }
+        else if (!strcmp(cmd, "vlogchk")) {   /* 端口日志里不能出现 Key / Bearer */
+            extern char g_log[]; printf("VLOGCHK key_in_log=%d bearer_in_log=%d loglen=%d\n", strstr(g_log, "sk-") != NULL, strstr(g_log, "Bearer") != NULL, (int)strlen(g_log));
         }
         else if (!strcmp(cmd, "vmode")) { extern kv_settings_t g_kvset; extern void kvui_settings_save(void); sscanf(line, "%*s %d", &x); g_kvset.mode = x; kvui_settings_save(); step(20); }
         else if (!strcmp(cmd, "vev")) {        /* r4：注入语音事件（界面截图用）：vev <type> <state> <text> */

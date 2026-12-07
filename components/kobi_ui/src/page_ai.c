@@ -111,7 +111,7 @@ static void render(void)
     lv_obj_clean(s_right);
     for (int i = 0; i < NM; i++) {
         msg_t *m = &M[i];
-        if (m->ai && !m->text[0] && !m->err && !m->streaming) continue;
+        if (m->ai && !m->text[0] && !m->err && !m->verr && !m->streaming) continue;   /* r4：语音错误气泡（verr）没有文字也要显示「错误 · 原因」 */
         if (!m->ai) {
             lv_obj_t *row = kui_obj(s_right);
             lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -416,14 +416,21 @@ static bool s_vrebuild;           /* 工具切换深浅色：页面重建时不�
 static kv_state_t s_vst;
 const char *ai_voice_hint(void)
 {
+    static char buf[64];
     int l = g_set.ui_lang;
     switch (s_vst) {
     case KV_ST_CONNECTING: case KV_ST_LISTENING: return kv_str(KS_LISTENING, l);
     case KV_ST_THINKING: return kv_str(KS_THINKING, l);
     case KV_ST_SPEAKING: return kv_str(KS_SPEAKING, l);
+    case KV_ST_ERROR: return kv_str(KS_ERROR, l);
     default: break;
     }
-    return kvui_available() && kvui_ready() && kobi_settings_ai_ready(&g_set) ? kv_str(KS_TAP_TALK, l) : NULL;
+    /* 空闲：AI 已配置但语音（百炼 Key / 默认对话服务）没配好 → 只显示「语音对话 · 未配置」，不做任何假回复 */
+    if (kobi_settings_ai_ready(&g_set) && !(kvui_available() && kvui_ready())) {
+        snprintf(buf, sizeof buf, "%s · %s", kv_str(KS_TITLE, l), kv_str(KS_NOCFG, l));
+        return buf;
+    }
+    return NULL;
 }
 char *ai_voice_build_msgs(const char *q)
 {
@@ -525,20 +532,28 @@ static void v_err_now(kv_err_t r)
     if (aik_active) kobi_emote(KOBI, "aggrieved", 1800);
     render();
 }
-static void ktap_cb(lv_event_t *e)
+/* 点屏打断：语音会话进行中点屏幕（左侧 Kobi 区域或右侧文字区）= 打断。
+ * AI 页 Kobi 不接受触摸互动（设计总纲 2.2 / 第 12 节）：这里不开始对话，Kobi 也不做触摸反应，只负责打断。 */
+static void vtap_cb(lv_event_t *e)
 {
     (void)e;
-    if (kv_busy()) { kv_interrupt(); return; }
-    if (!kvui_available()) return;
-    cut_gen(); tts_stop_all();
-    v_err_now(kvui_start(false));
+    if (kv_busy()) kv_interrupt();
 }
-/* BOOT 短按：语音会话中 = 打断；AI 页且语音已配置 = 开始说话；否则返回 false（由调用方熄屏/亮屏） */
+#ifdef KOBI_SIM
+/* 模拟器联调用：当前语音状态与对话气泡（只在模拟器编译） */
+int ai_voice_debug_state(void) { return (int)s_vst; }
+int ai_voice_debug_dump(char *out, size_t cap)
+{
+    size_t o = 0; out[0] = 0;
+    for (int i = 0; i < NM && o + 8 < cap; i++)
+        o += (size_t)snprintf(out + o, cap - o, "%s%s%s|%s\n", M[i].ai ? "AI" : "ME", M[i].cut ? "(cut)" : "", M[i].verr ? "(err)" : "", M[i].text ? M[i].text : "");
+    return NM;
+}
+#endif
+/* BOOT 短按：语音会话中 = 打断；否则返回 false（由调用方按原规则熄屏/亮屏） */
 bool ai_voice_key(void)
 {
     if (kv_busy()) { kv_interrupt(); return true; }
-    const char *top = nav_top_id();
-    if (top && !strcmp(top, "ai") && kvui_available() && kvui_ready()) { cut_gen(); tts_stop_all(); v_err_now(kvui_start(false)); return true; }
     return false;
 }
 
@@ -685,11 +700,11 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_set_width(s_tag, 104);
     lv_label_set_long_mode(s_tag, LV_LABEL_LONG_WRAP);
     lv_obj_align(s_tag, LV_ALIGN_BOTTOM_LEFT, 12, -52);
-    /* r4：左侧 Kobi 区域可点：开始免提语音对话 / 打断 */
+    /* r4：点屏打断区（只在语音会话进行中起作用；不开始对话，Kobi 不响应触摸） */
     lv_obj_t *kt = kui_obj(root);
     lv_obj_set_pos(kt, 0, 40); lv_obj_set_size(kt, 112, 136);
     lv_obj_add_flag(kt, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(kt, ktap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(kt, vtap_cb, LV_EVENT_CLICKED, NULL);
     s_right = lv_obj_create(root);
     lv_obj_remove_style_all(s_right);
     lv_obj_set_pos(s_right, 116, 0);
@@ -698,6 +713,8 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_set_style_pad_left(s_right, 4, 0); lv_obj_set_style_pad_right(s_right, 12, 0);
     lv_obj_set_flex_flow(s_right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(s_right, LV_DIR_VER);
+    lv_obj_add_flag(s_right, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_right, vtap_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_set_scrollbar_mode(s_right, LV_SCROLLBAR_MODE_OFF);
     s_bot = kui_obj(root);
     lv_obj_set_size(s_bot, 320 - 16, 38);

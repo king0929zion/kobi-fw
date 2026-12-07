@@ -11,6 +11,7 @@
 
 #include "esp_pm.h"
 #include "kobi_r3.h"
+void hal_voice_init(void);   /* r4：hal_esp.c，注册 kobi_voice 音频操作（声明见 hal_priv.h） */
 static const char *TAG = "kobi";
 void hal_esp_init(void);
 void hal_esp_post_ui(void);

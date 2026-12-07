@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 /* ---------- KV（内存） ---------- */
 typedef struct { char k[32]; char v[256]; } ent_t;
@@ -148,5 +149,19 @@ bool hal_web_start(bool ap, int m, const char *c, hal_web_req_t h) { (void)ap; (
 void hal_web_stop(void) { s_web = false; }
 bool hal_web_running(char *a, size_t c) { if (a) snprintf(a, c, "192.168.4.1"); return s_web; }
 void hal_heap_info(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { if (a) *a = 150000; if (b) *b = 120000; if (c) *c = 7000000; if (d) *d = 6900000; }
-void hal_ui_post(void (*fn)(void *), void *arg) { lv_async_call(fn, arg); }
+/* r4：语音线程（模拟器 + mock 联调时是真线程）投递到 UI 线程：加锁队列，sim 主循环每步排空（lv_async_call 不是线程安全的） */
+typedef struct { void (*fn)(void *); void *arg; } uip_t;
+static uip_t s_uiq[256]; static int s_uiq_n; static pthread_mutex_t s_uiq_mx = PTHREAD_MUTEX_INITIALIZER;
+void hal_ui_post(void (*fn)(void *), void *arg)
+{
+    pthread_mutex_lock(&s_uiq_mx);
+    if (s_uiq_n < 256) { s_uiq[s_uiq_n].fn = fn; s_uiq[s_uiq_n].arg = arg; s_uiq_n++; }
+    pthread_mutex_unlock(&s_uiq_mx);
+}
+void sim_ui_drain(void)
+{
+    uip_t q[256]; int n;
+    pthread_mutex_lock(&s_uiq_mx); n = s_uiq_n; memcpy(q, s_uiq, sizeof(uip_t) * (size_t)n); s_uiq_n = 0; pthread_mutex_unlock(&s_uiq_mx);
+    for (int i = 0; i < n; i++) q[i].fn(q[i].arg);
+}
 const char *hal_data_dir(void) { mkdir("build-sim/data", 0755); return "build-sim/data"; }

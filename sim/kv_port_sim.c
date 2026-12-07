@@ -1,4 +1,5 @@
-/* 模拟器的 kobi_voice 端口：无网络、无音频（只用于界面截图；语音状态由脚本 vev 命令注入事件） */
+/* 模拟器的 kobi_voice 端口：默认无网络、无音频（只用于界面截图；语音状态由脚本 vev 命令注入事件）。
+ * 设了环境变量 KV_SIM_MOCK=1 时改用 tests/kv_port_posix.c 的 POSIX 端口：真线程 + 普通 TCP 连本地 mock 服务器（tests/mock_voice_server.py），模拟麦克风与扬声器，用于界面联调。 */
 #include "kv_core.h"
 #include "lvgl.h"
 #include <stdlib.h>
@@ -26,4 +27,5 @@ static const kv_os_t KV_SIM = {.conn_open = s_open, .conn_send = s_send, .conn_r
     .audio_acquire = s_acq, .audio_release = s_rel, .mic_read = s_mic, .spk_write = s_spk, .spk_power = s_pow,
     .now_ms = s_now, .sleep_ms = s_sleep, .rand32 = s_rand, .thread = s_thread, .mutex_new = s_mx, .lock = s_lock, .unlock = s_unlock,
     .big_alloc = s_big, .wn_chunk = s_wnc, .wn_feed = s_wnf, .log = NULL};
-void kv_sim_port_init(void) { kv_set_os(&KV_SIM); }
+extern const kv_os_t KV_POSIX;
+void kv_sim_port_init(void) { kv_set_os(getenv("KV_SIM_MOCK") ? &KV_POSIX : &KV_SIM); }

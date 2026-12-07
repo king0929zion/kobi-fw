@@ -3,7 +3,10 @@
 set -e
 cd "$(dirname "$0")/.."
 CC=${CC:-cc}
-IDF=${IDF_PATH:-/workspace/work/kobi-sdk/esp-idf}
+if [ -z "$IDF_PATH" ]; then
+  for d in /workspace/kobi-sdk/esp-idf /workspace/work/kobi-sdk/esp-idf; do [ -d "$d" ] && IDF_PATH=$d && break; done
+fi
+IDF=$IDF_PATH
 CJSON=$IDF/components/json/cJSON
 mkdir -p build-host
 SRCS="tests/test_core.c components/kobi_core/src/settings.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/calc.c components/kobi_core/src/aicfg.c components/kobi_core/src/chatlog.c components/kobi_core/src/pinyin.c components/kobi_core/src/pinyin_data.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c $CJSON/cJSON.c"
@@ -15,3 +18,16 @@ R3SRCS=$(echo "$SRCS" | sed 's#tests/test_core.c#tests/test_r3.c#')
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_core/include -I$CJSON $R3SRCS -lm -o build-host/test_r3_dbg
 mkdir -p build-host/r3data
 ./build-host/test_r3_dbg
+# r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
+VSRCS="tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
+$CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg
+VPORT=${KV_MOCK_PORT:-18765}
+VLOG=/tmp/kvmock.log
+rm -f "$VLOG"
+PY=${PYTHON:-python3}
+$PY tests/mock_voice_server.py $VPORT $VLOG > build-host/mock_voice.out 2>&1 &
+MOCK=$!
+trap 'kill $MOCK 2>/dev/null' EXIT
+i=0; while [ $i -lt 50 ] && ! grep -q READY build-host/mock_voice.out 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+./build-host/test_voice_dbg $VPORT
+kill $MOCK 2>/dev/null || true

@@ -124,6 +124,10 @@ bool kv_wake_available(void);  /* 固件里带了 WakeNet 模型且初始化成�
 void kv_wake_enable(bool on);
 const char *kv_wake_word(void);   /* 「你好小智」 */
 
+/* 错误文案（不含 Key）：kv_err_text = 未配置 / 错误 / 没听清；kv_err_reason = 一句原因 */
+const char *kv_err_text(kv_err_t e);
+const char *kv_err_reason(kv_err_t e);
+
 /* ---------- 9 语种文案（语音相关界面） ---------- */
 typedef enum {
     KS_TITLE, KS_MODE, KS_MODE_PIPE, KS_MODE_RT, KS_STT, KS_TTS, KS_VOICE, KS_CHAT, KS_RT_MODEL, KS_RT_VOICE,
