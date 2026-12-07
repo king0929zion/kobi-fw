@@ -426,7 +426,7 @@ static void wifi_draw(void)
     lv_obj_clean(s_wl);
     lv_obj_t *r = kui_row(s_wl, NULL, "Wi-Fi", NULL, false, NULL, NULL);
     lv_obj_set_style_radius(r, 16, 0);
-    lv_obj_set_style_text_font(lv_obj_get_child(r, 0), &kobi_font_b14, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(r, 0), &kobi_font_b12, 0);   /* r3.2：原型 t-title-s 12.5px/600 */
     kui_switch(r, g_set.wifi_on, wifi_sw, NULL);
     if (!g_set.wifi_on) return;
     char ss[33] = {0};
@@ -442,20 +442,19 @@ static void wifi_draw(void)
         kui_icon(c, "wifi", 20, T.on_primary_c);
         lv_obj_t *col = kui_obj(c); lv_obj_set_flex_grow(col, 1); lv_obj_set_height(col, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-        lv_obj_t *nm = kui_label(col, ss, &kobi_font_b14, T.on_primary_c); lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT); lv_obj_set_width(nm, lv_pct(100));
+        lv_obj_t *nm = kui_label(col, ss, &kobi_font_b12, T.on_primary_c); lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT); lv_obj_set_width(nm, lv_pct(100));
         lv_obj_t *sl = kui_label(col, st == HAL_WIFI_CONNECTED ? "已连接" : "连接中…", &kobi_font_r11, T.on_primary_c); lv_obj_set_style_text_opa(sl, 210, 0);
-        lv_obj_set_style_margin_top(sl, -3, 0);
         kui_icon(c, "chev", 18, T.on_primary_c);
         if (st == HAL_WIFI_CONNECTED) { lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(c, forget_cb, LV_EVENT_CLICKED, NULL); }
     }
-    lv_obj_t *h = kui_obj(s_wl); lv_obj_set_size(h, lv_pct(100), 24); lv_obj_set_style_margin_top(h, 10, 0);
-    lv_obj_t *hl = kui_label(h, "可用网络", &kobi_font_b12, T.primary); lv_obj_align(hl, LV_ALIGN_LEFT_MID, 10, 2);
-    lv_obj_t *hr = kui_label(h, s_scanning ? "正在扫描…" : "", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_RIGHT_MID, -10, 2);
+    /* r3.2：原型「可用网络」11px/600，文字距上一卡片 22、列表首行距标题顶 19 */
+    lv_obj_t *h = kui_obj(s_wl); lv_obj_set_size(h, lv_pct(100), 27); lv_obj_set_style_margin_top(h, 10, 0);
+    lv_obj_t *hl = kui_label(h, "可用网络", &kobi_font_b11, T.primary); lv_obj_align(hl, LV_ALIGN_TOP_LEFT, 10, 10);
+    lv_obj_t *hr = kui_label(h, s_scanning ? "正在扫描…" : "", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_TOP_RIGHT, -10, 10);
     for (int i = 0; i < s_naps; i++) {
         if (!strcmp(s_aps[i].ssid, ss)) continue;
-        char v[24]; snprintf(v, sizeof v, "%s%s", s_aps[i].band5g ? "5G " : "", s_aps[i].secure ? "🔒" : "");
-        lv_obj_t *row = kui_row(s_wl, "wifi", s_aps[i].ssid, s_aps[i].band5g ? "5G" : NULL, false, ap_click, (void *)(intptr_t)i);
-        if (s_aps[i].secure) kui_icon(row, "lock", 16, T.on_surface_var);
+        lv_obj_t *row = kui_row(s_wl, "wifi", s_aps[i].ssid, NULL, false, ap_click, (void *)(intptr_t)i);   /* r3.2：与原型一致不另标频段 */
+        if (s_aps[i].secure) kui_icon(row, "lock", 14, T.on_surface_var);
     }
     if (!s_naps && !s_scanning) kui_label(s_wl, "  未发现网络，点右上角重新扫描", F_BODY_S, T.on_surface_var);
     /* 15：已保存的网络（最多 5 个，新网络连通后才写入），可按 SSID 逐个删除 */
@@ -676,7 +675,10 @@ static void display_create(lv_obj_t *root, void *p)
     lv_obj_t *l2 = kui_label(b, "媒体音量", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l2, 2, 0); lv_obj_set_style_pad_top(l2, 4, 0);
     lv_obj_t *s2 = kui_slider(b, 292, g_set.volume, "vol", d_vol, NULL); lv_obj_set_height(s2, 34);
     lv_obj_t *l3 = kui_label(b, "主题", &kobi_font_b11, T.on_surface_var); lv_obj_set_style_pad_left(l3, 2, 0); lv_obj_set_style_pad_top(l3, 5, 0);
-    kui_seg(b, THEMES, THEME_IC, 2, g_set.theme, 34, theme_cb);
+    lv_obj_t *sg = kui_seg(b, THEMES, THEME_IC, 2, g_set.theme, 34, theme_cb);
+    /* r3.2：量尺校正（原型滑条与分段按钮低 1px、「主题」高 1px） */
+    lv_obj_set_style_translate_y(s1, 1, 0); lv_obj_set_style_translate_y(s2, 1, 0); lv_obj_set_style_translate_y(l3, -1, 0);
+    if (sg) lv_obj_set_style_translate_y(sg, 1, 0);
 }
 static void display_destroy(void) { }
 const kui_page_def_t PAGE_DISPLAY = {"display", display_create, display_destroy, false};
