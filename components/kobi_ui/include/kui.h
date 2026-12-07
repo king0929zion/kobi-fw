@@ -5,6 +5,7 @@
 void lv_image_cache_drop(const void *src);
 #include "kobi_core.h"
 #include "kobi_hal.h"
+#include "kobi_r3.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -156,6 +157,8 @@ bool kui_label_safe_text(lv_obj_t *label, const char *txt);   /* 字库没有的
 extern chatlog_t g_chats;
 void kui_chats_load(void);
 void kui_chats_save(void);
+bool kui_chat_sess_save(cl_session_t *s);
+bool kui_chat_sess_load(cl_session_t *s);
 
 /* ---------------- Kobi 角色 ---------------- */
 typedef struct kobi_s kobi_t;
@@ -235,6 +238,30 @@ void kui_user_activity(void);
 
 /* 系统通知横幅 */
 void kui_banner(const char *icon, const char *title, const char *text);
+/* r3：带类型（nk_kind_t，决定勿扰下是否响铃 / 亮屏）和点击目标（页面 id + 参数）的通知 */
+void kui_notify(int kind, const char *icon, const char *title, const char *text, const char *page, int param);
+bool kui_screen_is_off(void);
+void kui_boot_hold(float progress);
+const kv_backend_t *kui_kv(void);
+/* r3：原子写的便捷封装（<数据目录>/name） */
+bool kui_save_file(const char *name, const char *data);
+char *kui_load_file(const char *name, size_t max, bool *corrupt);   /* 主档坏了自动读 .bak；corrupt=两份都不可用 */
+void kui_data_path(char *out, size_t cap, const char *name);
+/* r3：演示数据（仅在用户打开「演示数据」时加载） */
+bool kui_demo_on(void);
+/* r3 新页面 */
+extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED;
+/* r3：跨页数据接口（网页管理 / 语音备忘 / 备份恢复后重载） */
+char *notes_export_json(void);
+bool  notes_import_json(const char *json, int *count);
+int   notes_add_text(const char *title, const char *text);
+void  notes_reload(void);
+void  calendar_reload(void);
+void  calendar_new_with_title(const char *title);
+char *draw_export_json(void);
+void  draw_reload(void);
+void  chats_reload(void);
+void  ltm_reload(void);
 
 #ifdef __cplusplus
 }

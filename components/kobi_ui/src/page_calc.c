@@ -71,13 +71,18 @@ static void key_cb(lv_event_t *e)
     if (!strcmp(k, "AC")) { s_expr[0] = 0; s_done = false; draw_disp(); }
     else if (!strcmp(k, "⌫")) bksp();
     else if (!strcmp(k, "=")) equals();
-    else if (!strcmp(k, "±")) { if (s_done && s_res_ok) { s_done = false; snprintf(s_expr, sizeof s_expr, "−(Ans)"); } else append("−"); draw_disp(); }
+    else if (!strcmp(k, "±") || !strcmp(k, "1/x")) {
+        /* 第 1 节：±（变号）与 1/x（倒数）作用于末尾操作数，再按一次还原；算完结果后作用于整个算式 */
+        int kind = k[0] == '1';
+        if (s_done) { if (s_res_ok && calc_toggle_whole(s_expr, sizeof s_expr, kind)) equals(); }
+        else if (!calc_toggle(s_expr, sizeof s_expr, kind) && !kind) append("−");
+        draw_disp();
+    }
     else if (!strcmp(k, "x²")) append("²");
     else if (!strcmp(k, "|x|")) append("|");
     else if (!strcmp(k, "xʸ")) append("^");
     else if (!strcmp(k, "√")) append("√(");
     else if (!strcmp(k, "ⁿ√x")) append("root(");
-    else if (!strcmp(k, "1/x")) append("^(−1)");
     else if (!strcmp(k, "lg") || !strcmp(k, "ln") || !strcmp(k, "sin") || !strcmp(k, "cos") || !strcmp(k, "tan") || !strcmp(k, "sin⁻¹") || !strcmp(k, "cos⁻¹") || !strcmp(k, "tan⁻¹")) { char b[24]; snprintf(b, sizeof b, "%s(", k); append(b); }
     else if (!strcmp(k, "logₐb")) append("log(");
     else if (!strcmp(k, "eˣ")) append("e^(");

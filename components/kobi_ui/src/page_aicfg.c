@@ -11,25 +11,8 @@ ai_cfg_t g_ai;
 chatlog_t g_chats;
 static bool s_ai_loaded, s_chats_loaded;
 
-/* ---------------- 存储 ---------------- */
-static char *read_file(const char *name)
-{
-    char p[128]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), name);
-    FILE *f = fopen(p, "rb"); if (!f) return NULL;
-    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > 512 * 1024) { fclose(f); return NULL; }
-    char *b = (char *)malloc((size_t)n + 1);
-    if (b) { size_t r = fread(b, 1, (size_t)n, f); b[r] = 0; }
-    fclose(f);
-    return b;
-}
-static void write_file(const char *name, const char *data)
-{
-    char p[128], t[136]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), name); snprintf(t, sizeof t, "%s.tmp", p);
-    FILE *f = fopen(t, "wb"); if (!f) return;
-    fputs(data, f); fclose(f);
-    remove(p); rename(t, p);   /* 先写临时文件再替换，掉电不留半个文件 */
-}
+/* ---------------- 存储（r3：原子写；读失败时不覆盖原档） ---------------- */
+static bool s_ai_corrupt;
 static void sync_settings(void)
 {
     const ai_prov_t *d = ai_cfg_default(&g_ai);
@@ -43,19 +26,24 @@ void kui_ai_load(void)
 {
     if (s_ai_loaded) return;
     s_ai_loaded = true;
-    char *j = read_file("ai.json");
+    char *j = kui_load_file("ai.json", 64 * 1024, &s_ai_corrupt);
     if (!j || !ai_cfg_from_json(&g_ai, j)) {
         ai_cfg_defaults(&g_ai);
         /* r1 的单一配置迁移为一个服务商 */
+        if (!s_ai_corrupt && ai_cfg_migrate(&g_ai, g_set.ai_base, g_set.ai_key, g_set.ai_model)) kui_ai_save();
+    } else if (g_set.ai_key[0] && !ai_cfg_default(&g_ai)) {
         if (ai_cfg_migrate(&g_ai, g_set.ai_base, g_set.ai_key, g_set.ai_model)) kui_ai_save();
     }
     free(j);
+    /* 第 4 节：API Key 唯一存储在 ai.json；旧版 NVS 里的 ai_key 迁移完就擦掉 */
+    if (!s_ai_corrupt && kobi_settings_drop_legacy_key(kui_kv())) { /* 已擦除 */ }
     sync_settings();
 }
 void kui_ai_save(void)
 {
+    if (s_ai_corrupt) { kui_toast("AI 配置文件损坏，已停止保存以保护原档"); return; }
     char *j = ai_cfg_to_json(&g_ai);
-    if (j) { write_file("ai.json", j); free(j); }
+    if (j) { kui_save_file("ai.json", j); free(j); }
     sync_settings();
     kui_settings_save();
 }
@@ -67,20 +55,20 @@ bool kui_ai_cfg(hal_ai_cfg_t *c)
     snprintf(c->base, sizeof c->base, "%s", d->base); snprintf(c->key, sizeof c->key, "%s", d->key); snprintf(c->model, sizeof c->model, "%s", d->model);
     return true;
 }
+/* 聊天：r3 按会话存储（chats/index.json 只含标题与条数，chats/s<id>.json 每会话一个文件），r2 的整库 chats.json 首次加载时迁移 */
 void kui_chats_load(void)
 {
     if (s_chats_loaded) return;
     s_chats_loaded = true;
     cl_init(&g_chats);
-    char *j = read_file("chats.json");
-    if (j) cl_from_json(&g_chats, j);
-    free(j);
+    int m = cl_store_migrate(hal_data_dir());
+    if (m < 0) kui_toast("旧聊天记录迁移失败，原文件已保留");
+    if (cl_store_load_index(&g_chats, hal_data_dir()) < 0) kui_toast("聊天记录索引损坏，已停止写入以保护原档");
 }
-void kui_chats_save(void)
-{
-    char *j = cl_to_json(&g_chats);
-    if (j) { write_file("chats.json", j); free(j); }
-}
+void kui_chats_save(void) { cl_store_save_index(&g_chats, hal_data_dir()); }
+bool kui_chat_sess_save(cl_session_t *s) { return cl_store_save_sess(&g_chats, s, hal_data_dir()) == KFS_OK; }
+bool kui_chat_sess_load(cl_session_t *s) { return cl_store_load_sess(s, hal_data_dir()); }
+void chats_reload(void) { cl_free(&g_chats); s_chats_loaded = false; kui_chats_load(); }
 
 /* ---------------- AI 服务（四宫格） ---------------- */
 static void aisvc_create(lv_obj_t *root, void *p)
@@ -362,7 +350,7 @@ static void form_draw(void)
         lv_obj_set_style_radius(r, 12, 0); lv_obj_set_style_bg_color(r, T.sc_high, 0); lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
         lv_obj_set_style_pad_hor(r, 10, 0);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_t *l = kui_label(r, F.kind == F_STT ? "实时识别" : "流式合成", F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
+        lv_obj_t *l = kui_label(r, F.kind == F_STT ? "识别后自动发送" : "流式合成", F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
         kui_switch(r, F.voice.stream, sw_cb, NULL);
         lv_obj_add_event_cb(r, sw_row_cb, LV_EVENT_CLICKED, NULL);
         if (same && 0) {
@@ -544,7 +532,7 @@ void ai_clear(void);
 static lv_obj_t *s_cl;
 static void chats_draw(void);
 static uint32_t s_del_id;
-static void del_one_yes(bool y, void *ud) { (void)ud; if (!y) return; cl_delete(&g_chats, s_del_id); kui_chats_save(); ai_session_deleted(s_del_id); chats_draw(); }
+static void del_one_yes(bool y, void *ud) { (void)ud; if (!y) return; cl_delete(&g_chats, s_del_id); cl_store_delete_sess(hal_data_dir(), s_del_id); kui_chats_save(); ai_session_deleted(s_del_id); chats_draw(); }
 static void del_one(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
@@ -555,6 +543,7 @@ static void view_sess(lv_event_t *e)
 {
     cl_session_t *s = cl_find(&g_chats, (uint32_t)(uintptr_t)lv_event_get_user_data(e));
     if (!s) return;
+    if (!kui_chat_sess_load(s)) { kui_toast("这段会话文件损坏，无法打开"); return; }
     static const char *const L[] = {"关闭"};
     lv_obj_t *d = kui_dialog(s->title[0] ? s->title : "对话", NULL, L, NULL, 1, NULL, NULL);
     lv_obj_t *c = (lv_obj_t *)lv_obj_get_user_data(d);
@@ -569,13 +558,13 @@ static void view_sess(lv_event_t *e)
     }
     kui_dialog_show(d);
 }
-static void clr_yes(bool y, void *ud) { (void)ud; if (!y) return; cl_free(&g_chats); kui_chats_save(); ai_clear(); chats_draw(); }
+static void clr_yes(bool y, void *ud) { (void)ud; if (!y) return; for (int i = 0; i < g_chats.n; i++) cl_store_delete_sess(hal_data_dir(), g_chats.s[i]->id); cl_free(&g_chats); kui_chats_save(); ai_clear(); chats_draw(); }
 static void clr_cb(lv_event_t *e) { (void)e; if (!g_chats.n) return; kui_confirm("清空全部聊天记录？", "长期记忆不受影响。", "清空", true, clr_yes, NULL); }
 static void chats_draw(void)
 {
     if (!s_cl) return;
     lv_obj_clean(s_cl);
-    cl_drop_empty(&g_chats);
+    for (int i = g_chats.n - 1; i >= 0; i--) if (!g_chats.s[i]->n && !g_chats.s[i]->cnt) cl_delete(&g_chats, g_chats.s[i]->id);
     if (!g_chats.n) {
         lv_obj_t *e = kui_obj(s_cl); lv_obj_set_size(e, lv_pct(100), 150);
         lv_obj_t *i = kui_icon(e, "chat", 34, T.on_surface_var); lv_obj_center(i); lv_obj_set_style_image_opa(i, 140, 0);
@@ -595,7 +584,7 @@ static void chats_draw(void)
             lv_obj_t *gc = kui_obj(r); lv_obj_set_flex_grow(gc, 1); lv_obj_set_height(gc, LV_SIZE_CONTENT); lv_obj_set_flex_flow(gc, LV_FLEX_FLOW_COLUMN);
             lv_obj_t *nm = kui_label(gc, "", &kobi_font_b12, T.on_surface); lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT); lv_obj_set_width(nm, lv_pct(100));
             kui_label_safe_text(nm, s->title[0] ? s->title : "对话");
-            char rt[24], sub[48]; kui_rel_time(ts, rt, sizeof rt); snprintf(sub, sizeof sub, "%d 条 · %s", s->n, rt);
+            char rt[24], sub[48]; kui_rel_time(ts, rt, sizeof rt); snprintf(sub, sizeof sub, "%d 条 · %s", s->n ? s->n : s->cnt, rt);
             kui_label(gc, sub, F_BODY_S, T.on_surface_var);
             lv_obj_t *d = kui_ibtn(r, "del", 18, IB_PLAIN, del_one, (void *)(uintptr_t)s->id); lv_obj_set_size(d, 32, 32);
         }
@@ -612,3 +601,19 @@ static void chats_create(lv_obj_t *root, void *p)
 }
 static void chats_destroy(void) { s_cl = NULL; }
 const kui_page_def_t PAGE_CHATS = {"chats", chats_create, chats_destroy, false};
+void kui_ai_reload(void) { s_ai_loaded = false; s_ai_corrupt = false; kui_ai_load(); }
+/* 配网：把手机填的服务地址 / 模型 / Key 写成一个服务商并设为默认（同地址同 Key 的已有服务商则更新） */
+bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model)
+{
+    kui_ai_load();
+    ai_prov_t p; memset(&p, 0, sizeof p);
+    for (int i = 0; i < g_ai.n; i++) if (!strcmp(g_ai.p[i].base, base)) { p = g_ai.p[i]; break; }
+    if (!p.id[0]) { snprintf(p.preset, sizeof p.preset, "custom"); ai_host_of(base, p.name, sizeof p.name); }
+    snprintf(p.base, sizeof p.base, "%s", base); snprintf(p.model, sizeof p.model, "%s", model); snprintf(p.key, sizeof p.key, "%s", key);
+    int i = ai_cfg_upsert(&g_ai, &p, hal_rand());
+    if (i < 0) return false;
+    snprintf(g_ai.def_id, sizeof g_ai.def_id, "%s", g_ai.p[i].id);
+    if (stt_model && *stt_model) { snprintf(g_ai.stt.preset, sizeof g_ai.stt.preset, "same"); snprintf(g_ai.stt.model, sizeof g_ai.stt.model, "%s", stt_model); }
+    kui_ai_save();
+    return true;
+}

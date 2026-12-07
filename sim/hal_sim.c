@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 /* ---------- KV（内存） ---------- */
 typedef struct { char k[32]; char v[256]; } ent_t;
@@ -15,6 +16,11 @@ void hal_kv_set_str(const char *k, const char *v) { ent_t *e = fnd(k); if (!e &&
 int32_t hal_kv_get_i32(const char *k, int32_t d) { ent_t *e = fnd(k); return e ? atoi(e->v) : d; }
 void hal_kv_set_i32(const char *k, int32_t v) { char b[16]; snprintf(b, 16, "%d", (int)v); hal_kv_set_str(k, b); }
 void hal_kv_erase_all(void) { NE = 0; }
+void hal_kv_set_str_nc(const char *k, const char *v) { hal_kv_set_str(k, v); }
+void hal_kv_set_i32_nc(const char *k, int32_t v) { hal_kv_set_i32(k, v); }
+void hal_kv_erase(const char *k) { for (int i = 0; i < NE; i++) if (!strcmp(E[i].k, k)) { E[i] = E[--NE]; return; } }
+void hal_kv_commit(void) {}
+uint32_t hal_rand(void) { return (uint32_t)rand(); }
 
 int sim_brightness = 80;
 void hal_backlight_set(int p) { sim_brightness = p; }
@@ -29,6 +35,9 @@ void hal_time_now(struct tm *o)
     o->tm_year = 126; o->tm_mon = 11; o->tm_mday = 6; o->tm_hour = sim_hour; o->tm_min = sim_min; o->tm_wday = 0; o->tm_isdst = 0;
 }
 bool hal_time_synced(void) { return true; }
+int hal_time_source(void) { return 2; }
+void hal_time_set_tz(int m) { (void)m; }
+bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }
 bool hal_env_read(float *t, float *h) { *t = 22.4f; *h = 46; return true; }
 bool hal_imu_read(float *x, float *y, float *z) { *x = 0; *y = 0; *z = 1; return true; }
 bool hal_battery_voltage(float *v) { *v = 3.98f; return true; }
@@ -45,6 +54,7 @@ void hal_wifi_scan_async(hal_scan_cb_t cb, void *ud)
 }
 void hal_wifi_connect_async(const char *s, const char *p, hal_result_cb_t cb, void *ud) { (void)s; (void)p; if (cb) cb(true, "", ud); }
 void hal_wifi_forget(const char *s) { (void)s; }
+int hal_wifi_saved(char (*ss)[33], int max) { if (max > 0) snprintf(ss[0], 33, "Kobi-Home"); return max > 0 ? 1 : 0; }
 void hal_ble_enable(bool on) { s_b = on; }
 bool hal_ble_enabled(void) { return s_b; }
 void hal_ble_scan_async(int sec, hal_ble_cb_t cb, void *ud)
@@ -58,6 +68,7 @@ static hal_result_cb_t s_pcb; static void *s_pud;
 void hal_ble_pair_async(const char *addr, uint8_t t, hal_passkey_cb_t pk, hal_result_cb_t cb, void *ud) { (void)addr; (void)t; s_pcb = cb; s_pud = ud; if (pk) pk(123456, ud); else hal_ble_passkey_reply(true); }
 void hal_ble_passkey_reply(bool accept) { if (s_pcb) { hal_result_cb_t c = s_pcb; s_pcb = NULL; c(accept, accept ? "" : "已取消配对", s_pud); } }
 void hal_ble_unpair(const char *addr, uint8_t t) { (void)addr; (void)t; }
+int hal_ble_bonded(char (*a)[18], int max) { (void)a; (void)max; return -1; }
 /* ---------- HTTP：模拟器从本地 fixture 读 ---------- */
 static char *slurp(const char *p, size_t *n)
 {
@@ -82,20 +93,25 @@ void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud)
 }
 
 /* ---------- AI：模拟器不联网，回放一段固定流 ---------- */
-int hal_ai_chat_async(const hal_ai_cfg_t *c, const char *m, hal_chat_cb_t cb, void *ud)
+uint32_t hal_ai_chat_async(const hal_ai_cfg_t *c, const char *m, int mt, hal_chat_cb_t cb, void *ud)
 {
-    (void)c; (void)m;
-    cb("[emo:happy]", false, NULL, ud);
-    cb("今天上海阴转小雨，最高 17°，出门记得带伞哦。", false, NULL, ud);
-    cb(NULL, true, NULL, ud);
-    return 0;
+    (void)c; (void)m; (void)mt;
+    cb("[emo:happy]", false, 0, ud);
+    cb("今天上海阴转小雨，最高 17°，出门记得带伞哦。", false, 0, ud);
+    cb(NULL, true, 0, ud);
+    return 1;
 }
-void hal_ai_cancel(int h) { (void)h; }
+void hal_ai_cancel(uint32_t h) { (void)h; }
 bool hal_rec_start(void) { return true; }
 void hal_rec_stop(void) {}
 void hal_rec_cancel(void) {}
 float hal_rec_level(void) { return .5f; }
-void hal_stt_async(const hal_ai_cfg_t *c, hal_text_cb_t cb, void *ud) { (void)c; cb("今天天气怎么样", NULL, ud); }
+void hal_stt_async(const hal_ai_cfg_t *c, const char *lang, hal_text_cb_t cb, void *ud) { (void)c; (void)lang; cb("今天天气怎么样", NULL, ud); }
+bool hal_rec_limit_hit(void) { return false; }
+float hal_rec_peak(void) { return .3f; }
+bool hal_rec_save_wav(const char *path, int *ms) { FILE *f = fopen(path, "wb"); if (!f) return false; char h[44] = {0}; fwrite(h, 1, 44, f); fclose(f); if (ms) *ms = 2300; return true; }
+void hal_play_wav_async(const char *p, hal_result_cb_t cb, void *ud) { (void)p; if (cb) cb(true, "", ud); }
+void hal_stt_file_async(const hal_ai_cfg_t *c, const char *p, const char *l, hal_text_cb_t cb, void *ud) { (void)c; (void)p; (void)l; cb("明早九点交周报", NULL, ud); }
 void hal_tts_async(const hal_ai_cfg_t *c, const char *v, const char *t, hal_result_cb_t cb, void *ud) { (void)c; (void)v; (void)t; if (cb) cb(true, "", ud); }
 void hal_tts_stop(void) {}
 bool hal_tts_playing(void) { return false; }
@@ -115,6 +131,22 @@ void hal_device_info(hal_devinfo_t *o)
     o->psram_total = 8u * 1024 * 1024; o->psram_free = 7300000; o->sram_free = 180000;
 }
 void hal_restart(void) {}
+const char *hal_sd_dir(void) { mkdir("build-sim/sd", 0755); return "build-sim/sd"; }
+void hal_sd_release(void) {}
+bool hal_data_readonly(void) { return false; }
+bool hal_data_format(void) { return true; }
+bool hal_factory_reset(void) { return true; }
+void hal_boot_info(hal_bootinfo_t *o) { memset(o, 0, sizeof *o); o->last_stage = 12; o->reset_reason = 1; o->heap_min_int = 120000; o->heap_min_psram = 6900000; o->largest_int = 90000; }
+const char *hal_reset_reason_text(int r) { (void)r; return "上电"; }
+bool hal_coredump_export(const char *p) { (void)p; return false; }
+void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud) { (void)u; cb(0, 0, "已是最新版本", ud); }
+void hal_ota_install_async(hal_ota_cb_t cb, void *ud) { cb(-1, 0, "模拟器不支持", ud); }
+void hal_ota_mark_valid(void) {}
+bool hal_ota_pending_verify(void) { return false; }
+static bool s_web;
+bool hal_web_start(bool ap, int m, const char *c, hal_web_req_t h) { (void)ap; (void)m; (void)c; (void)h; s_web = true; return true; }
+void hal_web_stop(void) { s_web = false; }
+bool hal_web_running(char *a, size_t c) { if (a) snprintf(a, c, "192.168.4.1"); return s_web; }
+void hal_heap_info(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { if (a) *a = 150000; if (b) *b = 120000; if (c) *c = 7000000; if (d) *d = 6900000; }
 void hal_ui_post(void (*fn)(void *), void *arg) { lv_async_call(fn, arg); }
-#include <sys/stat.h>
 const char *hal_data_dir(void) { mkdir("build-sim/data", 0755); return "build-sim/data"; }

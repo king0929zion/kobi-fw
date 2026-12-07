@@ -219,6 +219,41 @@ void desk_apply(const char *t, float p)
 }
 static lv_obj_t *ai_right_obj(void) { return NULL; }
 
+/* ---------- 第 5 节：拖动 Kobi 时预显目标（上 控制中心 / 右 应用 / 左 AI），越过阈值松手才进入；IMU 拿起 / 放平 / 倒置 ---------- */
+static lv_obj_t *s_pv; static const char *s_pv_tgt;
+static void pv_hide(void) { if (s_pv) { lv_obj_delete(s_pv); s_pv = NULL; } s_pv_tgt = NULL; }
+static void pv_show(const char *tgt, float k)
+{
+    if (!s_root) return;
+    if (!s_pv || s_pv_tgt != tgt) {
+        pv_hide(); s_pv_tgt = tgt;
+        bool ctl = !strcmp(tgt, "control"), ai = !strcmp(tgt, "ai");
+        s_pv = kui_obj(s_root); lv_obj_set_size(s_pv, LV_SIZE_CONTENT, 30);
+        lv_obj_set_style_radius(s_pv, 15, 0); lv_obj_set_style_bg_color(s_pv, T.primary_c, 0); lv_obj_set_style_bg_opa(s_pv, LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_hor(s_pv, 12, 0); lv_obj_set_flex_flow(s_pv, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(s_pv, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(s_pv, 6, 0);
+        kui_icon(s_pv, ctl ? "tune" : ai ? "chat" : "apps", 16, T.on_primary_c);
+        kui_label(s_pv, ctl ? "控制中心" : ai ? "AI 对话" : "应用", &kobi_font_b12, T.on_primary_c);
+        lv_obj_align(s_pv, ctl ? LV_ALIGN_TOP_MID : ai ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, 0, ctl ? 10 : 0);
+        if (!ctl) lv_obj_set_x(s_pv, ai ? 10 : -10);
+    }
+    lv_obj_set_style_opa(s_pv, (lv_opa_t)(LV_CLAMP(0.f, k, 1.f) * 255), 0);
+    lv_obj_set_style_bg_color(s_pv, k >= 1 ? T.primary : T.primary_c, 0);
+}
+#define KDRAG_GO 80   /* 拖 Kobi 超过 80 px 松手才进入，抖动与小幅拖动不会误开页面 */
+static imu_det_t s_imu; static lv_timer_t *s_imu_t; static bool s_imu_ok = true;
+static void imu_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_root || !KOBI || kui_screen_is_off() || !s_imu_ok) return;
+    float ax, ay, az;
+    if (!hal_imu_read(&ax, &ay, &az)) { s_imu_ok = false; return; }   /* 没有 IMU：停止轮询 */
+    int ev = imu_det_feed(&s_imu, ax, ay, az, 100);
+    if (ev == 1) { kobi_look(KOBI, 0, -.9f, 1500, .5f); kobi_expr(KOBI, "surprised", 900); }               /* 拿起：抬眼 */
+    else if (ev == 2) { kobi_phys_t p = kobi_phys(KOBI); p.sy->v += 1.4f; p.sx->v -= .7f; kobi_look_off(KOBI, .6f); }   /* 放平：回弹 */
+    else if (ev == 3) kui_toast("屏幕倒过来了？长按 BOOT 2 秒可以翻转显示");                              /* 持续倒置才建议 */
+}
+
 /* ---------- 触摸处理 ---------- */
 typedef struct { bool down, on_kobi, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
 static touch_t TS;
@@ -252,7 +287,15 @@ static void touch_ev(lv_event_t *e)
             else if (ax >= ay && dx < 0) TS.tgt = "ai";
             else if (ax >= ay && dx > 0) TS.tgt = "apps";
             else TS.tgt = NULL;
-            if (TS.tgt) nav_desk_begin(TS.tgt);
+            if (TS.tgt && !TS.on_kobi) nav_desk_begin(TS.tgt);
+        }
+        if (TS.moved && TS.on_kobi) {
+            /* 拖 Kobi：Kobi 跟手（有阻尼），对应方向预显目标，不直接切页 */
+            kobi_phys_t p = kobi_phys(KOBI);
+            p.ox->t = LV_CLAMP(-60.f, dx * .45f, 60.f); p.oy->t = LV_CLAMP(-50.f, dy * .45f, 30.f);
+            float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
+            if (TS.tgt && raw > 12) pv_show(TS.tgt, raw / KDRAG_GO); else pv_hide();
+            return;
         }
         if (TS.moved) {
             kobi_phys_t p = kobi_phys(KOBI);
@@ -276,6 +319,14 @@ static void touch_ev(lv_event_t *e)
             return;
         }
         p.oy->t = 0; *p.stretch_x = 1; *p.stretch_y = 1; *p.extra_rot = 0; p.sx->v += .8f;
+        if (TS.on_kobi) {
+            p.ox->t = 0;
+            float dx = pt.x - TS.start.x, dy = pt.y - TS.start.y;
+            float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
+            const char *tg = TS.tgt; pv_hide();
+            if (tg && raw >= KDRAG_GO) { nav_desk_begin(tg); nav_desk_drag(.45f); nav_desk_release(.45f, .6f); }
+            return;
+        }
         if (TS.tgt) {
             float v = !strcmp(TS.tgt, "ai") ? -TS.vx : !strcmp(TS.tgt, "apps") ? TS.vx : -TS.vy;
             nav_desk_release(0, v);
@@ -311,7 +362,8 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESS_LOST, NULL);
     if (!s_sched) s_sched = lv_timer_create(sched_cb, 50, NULL);
+    if (!s_imu_t) { imu_det_init(&s_imu); s_imu_t = lv_timer_create(imu_tick, 100, NULL); } else lv_timer_resume(s_imu_t);
 }
-static void destroy(void) { s_root = NULL; s_deco = NULL; }
+static void destroy(void) { pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
 
 const kui_page_def_t PAGE_DESKTOP = {"desktop", create, destroy, false};

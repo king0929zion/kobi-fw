@@ -15,6 +15,7 @@ static const app_t APPS[] = {
     {"pomo", "番茄钟", "tomato", "flower", 'a', &PAGE_POMO},
     {"draw", "画板", "palette", "cookie12", 't', &PAGE_DRAW},
     {"store", "Kobi Store", "bag", "gem", 'p', &PAGE_STORE},
+    {"vmemo", "语音备忘", "mic", "cookie9", 's', &PAGE_VMEMO},
 };
 #define NAPPS (int)(sizeof APPS / sizeof APPS[0])
 

@@ -6,8 +6,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-typedef struct { int id; char title[64]; int y, m, d, hh, mm; int remind; int repeat; char fired[16]; } ev_t;   /* repeat:0 不重复 1 每天 2 每周 3 每月 */
-static ev_t E[64]; static int NE; static bool s_loaded;
+typedef sch_ev_t ev_t;   /* r3：日程逻辑移到 kobi_core（sch_*），主机测试覆盖 */
+static ev_t E[SCH_MAX]; static int NE; static bool s_loaded, s_corrupt; static char *s_bad;   /* s_bad：校验不通过的条目原样保留在档里 */
 static const struct { int m, d; const char *n; } FEST[] = {
     {1, 1, "元旦"}, {2, 14, "情人节"}, {3, 8, "妇女节"}, {3, 12, "植树节"}, {4, 1, "愚人节"}, {5, 1, "劳动节"}, {5, 4, "青年节"},
     {6, 1, "儿童节"}, {7, 1, "建党节"}, {8, 1, "建军节"}, {9, 10, "教师节"}, {10, 1, "国庆节"}, {12, 24, "平安夜"}, {12, 25, "圣诞节"}};
@@ -17,77 +17,47 @@ static const char *REM_L[] = {"不提醒", "准时", "提前 5 分钟", "提前 
 static const char *REP_L[] = {"不重复", "每天", "每周", "每月"};
 static const char *WD[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
 
-static int dim(int y, int m) { static const int d[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; return m == 2 && (y % 4 == 0 && (y % 100 || y % 400 == 0)) ? 29 : d[m - 1]; }
-static int wday(int y, int m, int d) { static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4}; if (m < 3) y--; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
-static void path(char *o, size_t c) { snprintf(o, c, "%s/events.json", hal_data_dir()); }
+static int dim(int y, int m) { return sch_dim(y, m); }
+static int wday(int y, int m, int d) { return sch_wday(y, m, d); }
 static void ev_save(void)
 {
-    cJSON *a = cJSON_CreateArray();
-    for (int i = 0; i < NE; i++) {
-        cJSON *o = cJSON_CreateObject(); ev_t *e = &E[i];
-        cJSON_AddNumberToObject(o, "id", e->id); cJSON_AddStringToObject(o, "title", e->title);
-        char ds[16]; snprintf(ds, sizeof ds, "%04d-%02d-%02d", e->y, e->m, e->d); cJSON_AddStringToObject(o, "date", ds);
-        char ts[8]; snprintf(ts, sizeof ts, "%02d:%02d", e->hh, e->mm); cJSON_AddStringToObject(o, "time", ts);
-        cJSON_AddNumberToObject(o, "remind", e->remind); cJSON_AddNumberToObject(o, "repeat", e->repeat);
-        cJSON_AddStringToObject(o, "fired", e->fired);
-        cJSON_AddItemToArray(a, o);
-    }
-    char *s = cJSON_PrintUnformatted(a); cJSON_Delete(a);
-    char p[96]; path(p, sizeof p); FILE *f = fopen(p, "w"); if (f) { fputs(s, f); fclose(f); } free(s);
+    if (s_corrupt) { kui_toast("日程文件损坏，已停止保存以保护原档"); return; }
+    char *s = sch_to_json(E, NE, s_bad); kui_save_file("events.json", s); free(s);
 }
 static void ev_load(void)
 {
     if (s_loaded) return;
     s_loaded = true;
-    char p[96]; path(p, sizeof p); FILE *f = fopen(p, "r");
-    if (!f) { struct tm t; hal_time_now(&t); E[0] = (ev_t){1, "项目周会", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, 15, 0, 15, 0, ""}; NE = 1; return; }
-    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
-    char *s = (char *)malloc(l + 1); fread(s, 1, l, f); s[l] = 0; fclose(f);
-    cJSON *a = cJSON_Parse(s), *o; free(s);
-    cJSON_ArrayForEach(o, a) {
-        if (NE >= 64) break;
-        ev_t *e = &E[NE++]; memset(e, 0, sizeof *e);
-        e->id = cJSON_GetObjectItem(o, "id")->valueint;
-        snprintf(e->title, sizeof e->title, "%s", cJSON_GetStringValue(cJSON_GetObjectItem(o, "title")) ?: "");
-        sscanf(cJSON_GetStringValue(cJSON_GetObjectItem(o, "date")) ?: "2026-01-01", "%d-%d-%d", &e->y, &e->m, &e->d);
-        sscanf(cJSON_GetStringValue(cJSON_GetObjectItem(o, "time")) ?: "09:00", "%d:%d", &e->hh, &e->mm);
-        e->remind = cJSON_GetObjectItem(o, "remind") ? cJSON_GetObjectItem(o, "remind")->valueint : -1;
-        e->repeat = cJSON_GetObjectItem(o, "repeat") ? cJSON_GetObjectItem(o, "repeat")->valueint : 0;
-        snprintf(e->fired, sizeof e->fired, "%s", cJSON_GetStringValue(cJSON_GetObjectItem(o, "fired")) ?: "");
+    char *s = kui_load_file("events.json", 256 * 1024, &s_corrupt);
+    if (!s) {
+        if (kui_demo_on()) { struct tm t; hal_time_now(&t); E[0] = (ev_t){1, "项目周会", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, 15, 0, 15, 0, 0}; NE = 1; }   /* 05：演示数据 */
+        return;
     }
-    cJSON_Delete(a);
+    int nb = 0; free(s_bad); s_bad = NULL;
+    NE = sch_parse(s, E, SCH_MAX, &s_bad, &nb);
+    free(s);
+    if (NE < 0) { NE = 0; s_corrupt = true; }
+    if (nb) { char m[48]; snprintf(m, sizeof m, "有 %d 条日程数据损坏，已隔离", nb); kui_toast(m); }
 }
-static bool on_day(const ev_t *e, int y, int m, int d)
-{
-    long a = (long)e->y * 10000 + e->m * 100 + e->d, b = (long)y * 10000 + m * 100 + d;
-    if (b < a) return false;
-    switch (e->repeat) {
-    case 0: return a == b;
-    case 1: return true;
-    case 2: return wday(y, m, d) == wday(e->y, e->m, e->d);
-    default: return d == e->d;   /* 每月：月底边界沿用原型“待确认”，不顺延 */
-    }
-}
+void calendar_reload(void) { s_loaded = false; s_corrupt = false; NE = 0; ev_load(); }
+static bool on_day(const ev_t *e, int y, int m, int d) { return sch_on_day(e, y, m, d); }
+static int64_t now_min(void) { struct tm n; hal_time_now(&n); return sch_min(n.tm_year + 1900, n.tm_mon + 1, n.tm_mday, n.tm_hour, n.tm_min); }
 
 /* 提醒检查（每 20 秒） */
 static void remind_tick(lv_timer_t *t)
 {
     (void)t;
     ev_load();
-    struct tm n; hal_time_now(&n);
-    int y = n.tm_year + 1900, m = n.tm_mon + 1, d = n.tm_mday, now_min = n.tm_hour * 60 + n.tm_min;
-    char key[16]; snprintf(key, sizeof key, "%04d%02d%02d", y, m, d);
+    int64_t now = now_min(); bool dirty = false;
     for (int i = 0; i < NE; i++) {
         ev_t *e = &E[i];
-        if (e->remind < 0 || !on_day(e, y, m, d) || !strcmp(e->fired, key)) continue;
-        int at = e->hh * 60 + e->mm - e->remind;
-        if (now_min >= at && now_min <= e->hh * 60 + e->mm + 1) {
-            snprintf(e->fired, sizeof e->fired, "%s", key);
-            char txt[64]; snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, e->remind ? "即将开始" : "现在开始");
-            kui_banner("cal", e->title, txt);
-            ev_save();
-        }
+        int64_t o = sch_due(e, now);   /* 18：按每次发生的完整时间计算（跨午夜提前提醒准时） */
+        if (o < 0) continue;
+        e->fired = o; dirty = true;
+        char txt[64]; snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, o > now ? "即将开始" : "现在开始");
+        kui_notify(NK_CAL, "cal", e->title, txt, "eventEdit", e->id);
     }
+    if (dirty) ev_save();
 }
 void calendar_service_start(void) { static lv_timer_t *t; if (!t) t = lv_timer_create(remind_tick, 20000, NULL); }
 
@@ -190,11 +160,13 @@ const kui_page_def_t PAGE_CALENDAR = {"calendar", cal_create, cal_destroy, false
 
 /* ---------------- 日程编辑 ---------------- */
 static ev_t s_ev; static bool s_new; static lv_obj_t *s_eb;
+static char s_pending_title[64];
+void calendar_new_with_title(const char *title) { snprintf(s_pending_title, sizeof s_pending_title, "%s", title ? title : ""); nav_go(&PAGE_EVENT_EDIT, (void *)0, VIA_SUB); }
 static void ed_draw(void);
 static void title_done(const char *t, void *ud) { (void)ud; if (t) snprintf(s_ev.title, sizeof s_ev.title, "%s", t); if (s_eb) ed_draw(); }
 static void f_title(lv_event_t *e) { (void)e; kui_keyboard_open("日程名称", s_ev.title, false, title_done, NULL); }
 /* 滚轮对话框 */
-static lv_obj_t *s_dlg, *s_r1, *s_r2, *s_r3; static int s_dlg_kind;
+static lv_obj_t *s_dlg, *s_r1, *s_r2, *s_r3; static int s_dlg_kind, s_ylo = 2025;
 static char *mkopts(int a, int b, const char *suf, int step)
 {
     char *o = (char *)malloc(16 * ((b - a) / step + 1)), *p = o;
@@ -221,12 +193,20 @@ static void dlg_btn(lv_event_t *e)
     bool ok = lv_event_get_user_data(e) != NULL;
     if (ok) {
         if (s_dlg_kind == 0) {
-            s_ev.y = 2024 + lv_roller_get_selected(s_r1); s_ev.m = 1 + lv_roller_get_selected(s_r2); s_ev.d = 1 + lv_roller_get_selected(s_r3);
+            s_ev.y = s_ylo + lv_roller_get_selected(s_r1); s_ev.m = 1 + lv_roller_get_selected(s_r2); s_ev.d = 1 + lv_roller_get_selected(s_r3);
             if (s_ev.d > dim(s_ev.y, s_ev.m)) s_ev.d = dim(s_ev.y, s_ev.m);
-        } else { s_ev.hh = lv_roller_get_selected(s_r1); s_ev.mm = lv_roller_get_selected(s_r2) * 5; }
+        } else { s_ev.hh = lv_roller_get_selected(s_r1); s_ev.mm = lv_roller_get_selected(s_r2); }
     }
     lv_obj_delete(s_dlg); s_dlg = NULL;
     if (s_eb) ed_draw();
+}
+/* 第 3 节：年份范围随当前年滚动；月份或年份改变时日滚轮立即更新天数（闰年 2 月 29 日） */
+static void day_refresh(lv_event_t *e)
+{
+    (void)e;
+    int y = s_ylo + lv_roller_get_selected(s_r1), m = 1 + lv_roller_get_selected(s_r2), cur = lv_roller_get_selected(s_r3);
+    char *o = mkopts(1, dim(y, m), "日", 1); lv_roller_set_options(s_r3, o, LV_ROLLER_MODE_NORMAL); free(o);
+    lv_roller_set_selected(s_r3, LV_MIN(cur, dim(y, m) - 1), LV_ANIM_OFF);
 }
 static void open_dlg(int kind)
 {
@@ -241,12 +221,16 @@ static void open_dlg(int kind)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     char *o1, *o2, *o3;
     if (kind == 0) {
-        o1 = mkopts(2024, 2030, "", 1); o2 = mkopts(1, 12, "月", 1); o3 = mkopts(1, 31, "日", 1);
-        s_r1 = wheel(row, o1, LV_CLAMP(0, s_ev.y - 2024, 6), 76); s_r2 = wheel(row, o2, s_ev.m - 1, 70); s_r3 = wheel(row, o3, s_ev.d - 1, 70);
+        struct tm t; hal_time_now(&t); int yhi; sch_year_range(t.tm_year + 1900, &s_ylo, &yhi);
+        if (s_ev.y < s_ylo) s_ylo = s_ev.y;
+        if (s_ev.y > yhi) yhi = s_ev.y;
+        o1 = mkopts(s_ylo, yhi, "", 1); o2 = mkopts(1, 12, "月", 1); o3 = mkopts(1, dim(s_ev.y, s_ev.m), "日", 1);
+        s_r1 = wheel(row, o1, s_ev.y - s_ylo, 76); s_r2 = wheel(row, o2, s_ev.m - 1, 70); s_r3 = wheel(row, o3, s_ev.d - 1, 70);
+        lv_obj_add_event_cb(s_r1, day_refresh, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(s_r2, day_refresh, LV_EVENT_VALUE_CHANGED, NULL);
         free(o3);
     } else {
-        o1 = mkopts(0, 23, "", 1); o2 = mkopts(0, 55, "", 5);
-        s_r1 = wheel(row, o1, s_ev.hh, 80); s_r2 = wheel(row, o2, s_ev.mm / 5, 80);
+        o1 = mkopts(0, 23, "", 1); o2 = mkopts(0, 59, "", 1);   /* 分钟逐分可选 */
+        s_r1 = wheel(row, o1, s_ev.hh, 80); s_r2 = wheel(row, o2, s_ev.mm, 80);
     }
     free(o1); free(o2);
     lv_obj_t *br = kui_obj(d); lv_obj_set_size(br, lv_pct(100), LV_SIZE_CONTENT);
@@ -256,17 +240,19 @@ static void open_dlg(int kind)
 }
 static void f_date(lv_event_t *e) { (void)e; open_dlg(0); }
 static void f_time(lv_event_t *e) { (void)e; open_dlg(1); }
-static void rem_pick(int k, void *ud) { (void)ud; s_ev.remind = REM_V[k]; s_ev.fired[0] = 0; ed_draw(); }
-static void rep_pick(int k, void *ud) { (void)ud; s_ev.repeat = k; s_ev.fired[0] = 0; ed_draw(); }
+static void rem_pick(int k, void *ud) { (void)ud; s_ev.remind = REM_V[k]; ed_draw(); }
+static void rep_pick(int k, void *ud) { (void)ud; s_ev.repeat = k; ed_draw(); }
 static void f_rem(lv_event_t *e) { (void)e; kui_menu(170, 120, REM_L, NULL, 5, -1, rem_pick, NULL); }
 static void f_rep(lv_event_t *e) { (void)e; kui_menu(170, 120, REP_L, NULL, 4, -1, rep_pick, NULL); }
 static void save_cb(lv_event_t *e)
 {
     (void)e;
     if (!s_ev.title[0]) { f_title(NULL); return; }
+    if (!sch_valid(&s_ev)) { kui_toast("日期或时间无效"); return; }
     int i; for (i = 0; i < NE; i++) if (E[i].id == s_ev.id) break;
-    if (i == NE) { if (NE >= 64) { kui_toast("日程已满"); return; } NE++; }
-    E[i] = s_ev; ev_save();
+    if (i == NE) { if (NE >= SCH_MAX) { kui_toast("日程已满"); return; } NE++; E[i] = s_ev; E[i].fired = 0; }
+    else sch_edit_apply(&E[i], &s_ev);   /* 改时间/日期/重复/提醒 → 清除已提醒标记；只改标题保留 */
+    ev_save();
     sy = s_ev.y; sm = s_ev.m; sd = s_ev.d; vy = sy; vm = sm;
     nav_back();
 }
@@ -320,7 +306,8 @@ static void ed_create(lv_obj_t *root, void *p)
     if (s_new) {
         int mx = 0; for (int i = 0; i < NE; i++) if (E[i].id > mx) mx = E[i].id;
         struct tm t; hal_time_now(&t);
-        s_ev = (ev_t){mx + 1, "", sy ? sy : t.tm_year + 1900, sm ? sm : t.tm_mon + 1, sd ? sd : t.tm_mday, (t.tm_hour + 1) % 24, 0, 15, 0, ""};
+        s_ev = (ev_t){mx + 1, "", sy ? sy : t.tm_year + 1900, sm ? sm : t.tm_mon + 1, sd ? sd : t.tm_mday, (t.tm_hour + 1) % 24, 0, 15, 0, 0};
+        if (s_pending_title[0]) { snprintf(s_ev.title, sizeof s_ev.title, "%s", s_pending_title); s_pending_title[0] = 0; }
     }
     lv_obj_t *right;
     kui_bar(root, s_new ? "新日程" : "编辑日程", &right);

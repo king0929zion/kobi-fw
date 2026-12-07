@@ -5,6 +5,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
+#include <time.h>
 
 extern void nav_back_cb(lv_event_t *e);
 
@@ -95,18 +96,33 @@ static void pomo_next(bool count)
     PS.st = T_IDLE; PS.remain_ms = pomo_len_ms();
 }
 
+/* 第 3 节：开始 / 暂停 / 结束时持久化阶段、截止时刻（RTC 时间）和暂停剩余；重启后用 RTC 恢复，到期只补报一次 */
+static void persist(void)
+{
+    char b[96]; tp_state_t t;
+    int64_t now = (int64_t)time(NULL);
+    t = (tp_state_t){TS.st, TS.dur, now + timer_left_ms() / 1000, timer_left_ms() / 1000, 0, 0};
+    tp_to_str(&t, b, sizeof b); hal_kv_set_str("tmr_st", b);
+    t = (tp_state_t){PS.st, pomo_len_ms() / 1000, now + pomo_left_ms() / 1000, pomo_left_ms() / 1000, PS.ph, PS.done};
+    tp_to_str(&t, b, sizeof b); hal_kv_set_str("pomo_st", b);
+}
+bool tools_timer_running(void) { return TS.st == T_RUN || PS.st == T_RUN; }
 static lv_timer_t *s_svc;
+static void svc_init(void);
+void tools_service_start(void) { svc_init(); }
 static void svc_tick(lv_timer_t *t)
 {
     (void)t;
     if (TS.st == T_RUN && timer_left_ms() <= 0) {
         TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000;
-        kui_banner("timer", "计时结束", "设定的时间到了");
+        persist();
+        kui_notify(NK_TIMER, "timer", "计时结束", "设定的时间到了", "timer", 0);
     }
     if (PS.st == T_RUN && pomo_left_ms() <= 0) {
         bool focus = PS.ph == PH_FOCUS;
         pomo_next(true);   /* 下一阶段需要手动开始 */
-        kui_banner("tomato", focus ? "专注完成" : "休息结束", focus ? "休息一下吧" : "准备开始下一轮专注");
+        persist();
+        kui_notify(NK_POMO, "tomato", focus ? "专注完成" : "休息结束", focus ? "休息一下吧" : "准备开始下一轮专注", "pomo", 0);
         if (s_pomo_phase_end) s_pomo_phase_end();
     }
 }
@@ -116,6 +132,23 @@ static void svc_init(void)
     TS.dur = hal_kv_get_i32("timer_dur", 300); TS.remain_ms = TS.dur * 1000;
     PS.focus = hal_kv_get_i32("pomo_f", 25); PS.shortb = hal_kv_get_i32("pomo_s", 5); PS.longb = hal_kv_get_i32("pomo_l", 15);
     PS.remain_ms = pomo_len_ms();
+    char b[96]; tp_state_t t; bool due; int64_t now = (int64_t)time(NULL);
+    if (hal_kv_get_str("tmr_st", b, sizeof b) && tp_from_str(&t, b) && t.st) {
+        int left = tp_restore(&t, now, &due);
+        if (due) kui_notify(NK_TIMER, "timer", "计时结束", "计时在关机期间到点", "timer", 0);
+        else if (t.st == 1) { TS.st = T_RUN; TS.end_at = now_ms() + left * 1000; }
+        else if (t.st == 2) { TS.st = T_PAUSE; TS.remain_ms = left * 1000; }
+    }
+    if (hal_kv_get_str("pomo_st", b, sizeof b) && tp_from_str(&t, b)) {
+        PS.ph = (phase_t)LV_CLAMP(0, t.phase, 2); PS.done = t.done; PS.remain_ms = pomo_len_ms();
+        if (t.st) {
+            int left = tp_restore(&t, now, &due);
+            if (due) { bool focus = PS.ph == PH_FOCUS; pomo_next(true); kui_notify(NK_POMO, "tomato", focus ? "专注完成" : "休息结束", "在关机期间到点", "pomo", 0); }
+            else if (t.st == 1) { PS.st = T_RUN; PS.end_at = now_ms() + left * 1000; }
+            else if (t.st == 2) { PS.st = T_PAUSE; PS.remain_ms = left * 1000; }
+        }
+    }
+    persist();
     s_svc = lv_timer_create(svc_tick, 250, NULL);
 }
 
@@ -159,9 +192,10 @@ static void timer_main(lv_event_t *e)
     (void)e;
     if (TS.st == T_RUN) { TS.remain_ms = timer_left_ms(); TS.st = T_PAUSE; }
     else { TS.end_at = now_ms() + TS.remain_ms; TS.st = T_RUN; }
+    persist();
     timer_draw(NULL);
 }
-static void reset_yes(bool yes, void *ud) { (void)ud; if (yes) { TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000; } }
+static void reset_yes(bool yes, void *ud) { (void)ud; if (yes) { TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000; persist(); } }
 static void timer_reset(lv_event_t *e)
 {
     (void)e;
@@ -339,9 +373,10 @@ static void pomo_main(lv_event_t *e)
     (void)e;
     if (PS.st == T_RUN) { PS.remain_ms = pomo_left_ms(); PS.st = T_PAUSE; }
     else { PS.end_at = now_ms() + PS.remain_ms; PS.st = T_RUN; }
+    persist();
     s_pkey = -1; pomo_draw(NULL);
 }
-static void pomo_reset_yes(bool y, void *u) { (void)u; if (y) { PS.st = T_IDLE; PS.remain_ms = pomo_len_ms(); s_pkey = -1; } }
+static void pomo_reset_yes(bool y, void *u) { (void)u; if (y) { PS.st = T_IDLE; PS.remain_ms = pomo_len_ms(); s_pkey = -1; persist(); } }
 static void pomo_reset(lv_event_t *e) { (void)e; if (PS.st == T_RUN) kui_confirm("重置当前阶段？", "本轮不计入完成次数。", "重置", true, pomo_reset_yes, NULL); else pomo_reset_yes(true, NULL); }
 static lv_obj_t *s_menu;
 static void menu_close(void) { if (s_menu) { lv_obj_delete(s_menu); s_menu = NULL; } }

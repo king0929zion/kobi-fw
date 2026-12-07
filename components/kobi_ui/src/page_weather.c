@@ -218,6 +218,23 @@ static void build(void)
     lv_obj_t *ft_l = kui_label(s_sheet, b, &kobi_font_r11, T.on_surface_var);
     lv_obj_set_style_text_opa(ft_l, 166, 0);
     lv_obj_align(ft_l, LV_ALIGN_TOP_RIGHT, -22, 22 + 3 * 40 + 4);
+    /* 第 5 节：未来降雨窗口 + 板载室内温湿度（与室外分列） */
+    int pr[24], hh[24], n = 0, a, z, mx; bool known = false;
+    for (int i = 0; i < w->n_hours && n < 24; i++) { pr[n] = w->hours[i].prob < 0 ? 0 : w->hours[i].prob; hh[n] = w->hours[i].hour; known |= w->hours[i].prob >= 0; n++; }
+    if (known) {
+        if (wx_rain_window(pr, hh, n, 40, &a, &z, &mx)) snprintf(b, sizeof b, "%02d:00–%02d:00 可能下雨（最高 %d%%）", a, z, mx);
+        else snprintf(b, sizeof b, "未来 24 小时没有明显降雨");
+    } else snprintf(b, sizeof b, "降雨概率暂缺");
+    lv_obj_t *rw = kui_obj(s_sheet); lv_obj_set_pos(rw, 22, 22 + 3 * 40 + 24); lv_obj_set_size(rw, 276, 20);
+    lv_obj_set_flex_flow(rw, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(rw, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(rw, 6, 0);
+    kui_icon(rw, "drop", 16, T.primary); kui_label(rw, b, F_BODY_S, T.on_surface);
+    float it, ih;
+    if (hal_env_read(&it, &ih)) {
+        lv_obj_t *in = kui_obj(s_sheet); lv_obj_set_pos(in, 22, 22 + 3 * 40 + 46); lv_obj_set_size(in, 276, 20);
+        lv_obj_set_flex_flow(in, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(in, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(in, 6, 0);
+        kui_icon(in, "storage", 16, T.tertiary);
+        snprintf(b, sizeof b, "室内 %.1f° · 湿度 %.0f%%（板载传感器）", it, ih); kui_label(in, b, F_BODY_S, T.on_surface);
+    }
 }
 
 static void create(lv_obj_t *root, void *param)

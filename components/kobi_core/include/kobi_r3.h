@@ -219,6 +219,10 @@ typedef struct { char ver[16]; int64_t ts; bk_entry_t f[24]; int n; } bk_manifes
 char *bk_manifest_json(const bk_manifest_t *m);
 bool bk_manifest_parse(const char *json, bk_manifest_t *m);
 int  bk_count_items(const char *name, const char *json);     /* 便签 / 日程 / 画作条数，聊天会话数 */
+int  bk_create(const char *data_dir, const char *dst_dir, int mask, int64_t ts);   /* 返回文件数，失败 -1 */
+bool bk_read_manifest(const char *dir, bk_manifest_t *m);
+/* 先全部校验再写；返回恢复的文件数，失败 -1（err 给原因，原数据不动） */
+int  bk_restore(const char *src_dir, const char *data_dir, int mask, char *err, size_t ecap);
 
 /* ===================== 配网表单（第 5 节手机配网） ===================== */
 typedef struct { char ssid[33], pass[65], base[160], model[64], key[200], stt_model[48]; } prov_form_t;

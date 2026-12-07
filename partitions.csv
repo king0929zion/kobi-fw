@@ -1,9 +1,11 @@
-# Kobi OS 分区表 r2（32MB Flash）
-# r2 起应用分区由 7M 扩到 10M（r1 为 7M），升级需整片烧录合并镜像
+# Kobi OS 分区表 r3（32MB Flash）
+# r3：在 phy_init 与 ota_0 之间的空隙（0x12000–0x20000，原本未用）加入 56 KiB core dump 分区；
+#     其余分区偏移和大小与 r2 完全相同 —— 从 r2 升级不需要整片擦除，/data 数据保留。
 # Name,    Type, SubType,  Offset,    Size
 nvs,       data, nvs,      0x9000,    0x6000
 otadata,   data, ota,      0xf000,    0x2000
 phy_init,  data, phy,      0x11000,   0x1000
+coredump,  data, coredump, 0x12000,   0xE000
 ota_0,     app,  ota_0,    0x20000,   10M
 ota_1,     app,  ota_1,    ,          10M
 storage,   data, fat,      ,          0xBE0000

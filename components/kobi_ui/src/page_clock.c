@@ -38,11 +38,11 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_t *row = kui_obj(col);
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    s_h = kui_label(row, "00", &kobi_font_d62, T.on_surface);
+    s_h = kui_label(row, "00", &kobi_font_l76, T.on_surface);
     s_col = kui_label(row, ":", &kobi_font_d62, T.primary);
     lv_obj_set_style_translate_y(s_col, -4, 0);
-    s_m = kui_label(row, "00", &kobi_font_d62, T.on_surface);
-    lv_obj_set_style_text_letter_space(s_h, -2, 0); lv_obj_set_style_text_letter_space(s_m, -2, 0);
+    s_m = kui_label(row, "00", &kobi_font_l76, T.on_surface);
+    lv_obj_set_style_text_letter_space(s_h, -4, 0); lv_obj_set_style_text_letter_space(s_m, -4, 0);
     lv_obj_t *dr = kui_obj(col);
     lv_obj_set_size(dr, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(dr, LV_FLEX_FLOW_ROW);

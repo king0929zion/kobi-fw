@@ -39,21 +39,24 @@ static void strokes_from(strokes_t *a, cJSON *arr)
     cJSON *o;
     cJSON_ArrayForEach(o, arr) {
         stroke_t s = {0};
-        s.tool = cJSON_GetObjectItem(o, "t")->valueint; s.color = cJSON_GetObjectItem(o, "c")->valueint; s.size = cJSON_GetObjectItem(o, "s")->valueint;
-        cJSON *p = cJSON_GetObjectItem(o, "p");
+        cJSON *ft = cJSON_GetObjectItem(o, "t"), *fc = cJSON_GetObjectItem(o, "c"), *fs = cJSON_GetObjectItem(o, "s"), *p = cJSON_GetObjectItem(o, "p");
+        if (!cJSON_IsNumber(ft) || !cJSON_IsNumber(fc) || !cJSON_IsNumber(fs) || !cJSON_IsArray(p)) continue;   /* 坏笔画跳过 */
+        s.tool = ft->valueint; s.color = fc->valueint; s.size = fs->valueint;
         int n = cJSON_GetArraySize(p) / 2;
         s.n = n; s.xy = (int16_t *)malloc(sizeof(int16_t) * 2 * (n ? n : 1));
         for (int k = 0; k < n * 2; k++) s.xy[k] = (int16_t)cJSON_GetArrayItem(p, k)->valueint;
         st_push(a, s);
     }
 }
-static char *slurp(const char *p)
+/* r3：原子写 + 读失败回退 .bak；作品档读不出来时停止写回 */
+static bool s_arts_corrupt;
+static const char *base_of(const char *p) { const char *b = strrchr(p, '/'); return b ? b + 1 : p; }
+static char *slurp(const char *p) { bool bad = false; char *s = kui_load_file(base_of(p), 4 * 1024 * 1024, &bad); if (bad && strstr(p, "arts.json")) s_arts_corrupt = true; return s; }
+static void spit(const char *p, const char *s)
 {
-    FILE *f = fopen(p, "r"); if (!f) return NULL;
-    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
-    char *s = (char *)malloc(l + 1); fread(s, 1, l, f); s[l] = 0; fclose(f); return s;
+    if (s_arts_corrupt && strstr(p, "arts.json")) { kui_toast("画作文件损坏，已停止保存以保护原档"); return; }
+    kui_save_file(base_of(p), s);
 }
-static void spit(const char *p, const char *s) { FILE *f = fopen(p, "w"); if (f) { fputs(s, f); fclose(f); } }
 static void draft_save(void)
 {
     cJSON *o = cJSON_CreateObject();
@@ -332,3 +335,7 @@ static void gal_create(lv_obj_t *root, void *p)
 }
 static void gal_destroy(void) { lv_obj_clean(s_gl); for (int i = 0; i < s_nthumb; i++) lv_free(s_thumbs[i]); s_nthumb = 0; s_gl = NULL; }
 const kui_page_def_t PAGE_DRAW_GALLERY = {"drawGallery", gal_create, gal_destroy, false};
+
+/* r3：网页管理导出画作（笔画 JSON，浏览器端渲染成 SVG/PNG） */
+char *draw_export_json(void) { cJSON *a = arts_load(); char *t = cJSON_PrintUnformatted(a); cJSON_Delete(a); return t; }
+void draw_reload(void) { s_loaded = false; s_arts_corrupt = false; }

@@ -456,6 +456,31 @@ TEST(t5_backup_manifest_and_exclude_creds)
     bool has_cred = false; for (int i = 0; i < BK_FILE_N; i++) if (BK_FILES[i].cat == BK_CREDS) has_cred = true; CHECK(has_cred);
     CHECK(bk_count_items("notes.json", "[{},{},{}]") == 3);
 }
+TEST(t5_backup_restore_pull_card)
+{
+    char data[] = DIR "/bkdata", card[] = DIR "/bkcard", dst[] = DIR "/bkcard/b1", fresh[] = DIR "/bkfresh";
+    mkdir(data, 0755); mkdir(card, 0755); mkdir(fresh, 0755);
+    char p[160];
+    snprintf(p, sizeof p, "%s/notes.json", data); kfs_write_str(p, "[{\"id\":1},{\"id\":2}]");
+    snprintf(p, sizeof p, "%s/events.json", data); kfs_write_str(p, "[{\"id\":1}]");
+    snprintf(p, sizeof p, "%s/ai.json", data); kfs_write_str(p, "{\"providers\":[{\"key\":\"sk-secret\"}]}");
+    chatlog_t c; cl_init(&c); cl_store_load_index(&c, data); cl_session_t *s = cl_new_session(&c, 9); cl_add(s, false, "你好", 9); cl_store_save_sess(&c, s, data); cl_free(&c);
+    int n = bk_create(data, dst, BK_NOTES | BK_EVENTS | BK_ARTS | BK_CHATS, 1765000000);   /* 默认不含凭据 */
+    CHECK(n >= 4);
+    snprintf(p, sizeof p, "%s/ai.json", dst); CHECK(!kfs_exists(p));
+    bk_manifest_t m; CHECK(bk_read_manifest(dst, &m) && m.n == n && !strcmp(m.ver, "r3"));
+    char err[96];
+    CHECK(bk_restore(dst, fresh, BK_NOTES | BK_EVENTS | BK_CHATS, err, sizeof err) == n);
+    snprintf(p, sizeof p, "%s/notes.json", fresh); char *r = kfs_read(p, 1000, NULL, NULL); CHECK(r && strstr(r, "\"id\":2")); free(r);
+    chatlog_t d; cl_init(&d); CHECK(cl_store_load_index(&d, fresh) == 1 && cl_store_load_sess(d.s[0], fresh) && !strcmp(d.s[0]->m[0].text, "你好")); cl_free(&d);
+    /* 模拟中途拔卡 / 卡上文件损坏：校验失败，原数据完好 */
+    snprintf(p, sizeof p, "%s/notes.json", data); kfs_write_str(p, "[{\"id\":7}]");
+    snprintf(p, sizeof p, "%s/events.json", dst); remove(p);
+    CHECK(bk_restore(dst, data, BK_NOTES | BK_EVENTS, err, sizeof err) < 0 && strstr(err, "未做任何改动"));
+    snprintf(p, sizeof p, "%s/notes.json", data); r = kfs_read(p, 1000, NULL, NULL); CHECK(r && !strcmp(r, "[{\"id\":7}]")); free(r);
+    /* 没写完清单的备份不会被当成可恢复 */
+    snprintf(p, sizeof p, "%s/manifest.json", dst); remove(p); CHECK(bk_restore(dst, data, BK_NOTES, err, sizeof err) < 0);
+}
 TEST(t5_provision_form)
 {
     prov_form_t f; CHECK(prov_parse_form("ssid=Kobi+Home&pass=abc%2B12345&base=https%3A%2F%2Fapi.deepseek.com%2Fv1%2F&model=deepseek-chat&key=sk-1", &f));
@@ -518,7 +543,7 @@ int main(void)
     RUN(t3_calendar_input_leap_minute_year); RUN(t3_fat_mount_no_autoformat); RUN(t3_timer_restore_rtc); RUN(t3_ai_cut_marked_not_success);
     RUN(t4_api_key_single_store_migration); RUN(t4_memory_rules); RUN(t4_persona_and_reply_language); RUN(t4_text_alternatives);
     RUN(t4_boot_record_safe_mode); RUN(t4_ota_metadata); RUN(t4_battery_percent);
-    RUN(t5_backup_manifest_and_exclude_creds); RUN(t5_provision_form); RUN(t5_selftest_report_has_version); RUN(t5_rain_window);
+    RUN(t5_backup_manifest_and_exclude_creds); RUN(t5_backup_restore_pull_card); RUN(t5_provision_form); RUN(t5_selftest_report_has_version); RUN(t5_rain_window);
     RUN(t5_imu_pick_flat_invert); RUN(t5_wifi_saved_networks); RUN(t5_voice_memo_index);
     printf("r3 回归：%d 个用例，通过 %d 项检查，失败 %d 项\n", ntest, pass, fail);
     return fail ? 1 : 0;

@@ -203,3 +203,92 @@ int bk_count_items(const char *name, const char *json)
     (void)name;
     cJSON_Delete(o); return n;
 }
+
+/* ================= SD 备份引擎（第 5 节） =================
+ * 备份：按类别复制到 <dst>/，每个文件记长度、CRC32、条数，最后写 manifest.json（没有清单的目录视为未完成，不会被恢复）。
+ * 恢复：先把清单里所有选中的文件读进内存并逐个校验长度与 CRC，全部通过才开始写；写入走原子写（保留 .bak）。
+ *       校验阶段拔卡 → 失败退出，原数据不动；写入阶段数据已在内存里，与 SD 无关。 */
+#include <dirent.h>
+static bool copy_one(const char *src, const char *dst, bk_entry_t *e, const char *name)
+{
+    size_t n = 0; kfs_err_t er; char *b = kfs_read(src, 8 * 1024 * 1024, &n, &er);
+    if (!b) return er == KFS_NOTFOUND;   /* 没有这个文件：跳过 */
+    FILE *f = fopen(dst, "wb"); bool ok = f && fwrite(b, 1, n, f) == n;
+    if (f) { ok = fflush(f) == 0 && ok; fsync(fileno(f)); ok = fclose(f) == 0 && ok; }
+    if (ok) { snprintf(e->name, sizeof e->name, "%s", name); e->len = (long)n; e->crc = crc32_buf(0, b, n); e->count = bk_count_items(name, b); }
+    free(b);
+    return ok;
+}
+int bk_create(const char *data_dir, const char *dst, int mask, int64_t ts)
+{
+    if (mkdir(dst, 0755) != 0 && !kfs_exists(dst)) return -1;
+    bk_manifest_t m; memset(&m, 0, sizeof m); snprintf(m.ver, sizeof m.ver, "%s", KOBI_FW_VERSION); m.ts = ts;
+    char s[200], d[200];
+    for (int i = 0; i < BK_FILE_N && m.n < 24; i++) {
+        if (!(BK_FILES[i].cat & mask)) continue;
+        if (!strncmp(BK_FILES[i].name, "chats/", 6)) continue;
+        snprintf(s, sizeof s, "%s/%s", data_dir, BK_FILES[i].name); snprintf(d, sizeof d, "%s/%s", dst, BK_FILES[i].name);
+        bk_entry_t e; memset(&e, 0, sizeof e);
+        if (!copy_one(s, d, &e, BK_FILES[i].name)) return -1;
+        if (e.name[0]) m.f[m.n++] = e;
+    }
+    if (mask & BK_CHATS) {   /* 聊天：索引 + 每个会话文件（最多 24 个会话） */
+        snprintf(d, sizeof d, "%s/chats", dst); mkdir(d, 0755);
+        snprintf(s, sizeof s, "%s/chats", data_dir);
+        DIR *dir = opendir(s); struct dirent *de;
+        while (dir && (de = readdir(dir)) && m.n < 24) {
+            size_t l = strlen(de->d_name);
+            if (l < 6 || strcmp(de->d_name + l - 5, ".json")) continue;
+            char nm[40]; snprintf(nm, sizeof nm, "chats/%s", de->d_name);
+            snprintf(s, sizeof s, "%s/%s", data_dir, nm); snprintf(d, sizeof d, "%s/%s", dst, nm);
+            bk_entry_t e; memset(&e, 0, sizeof e);
+            if (!copy_one(s, d, &e, nm)) { closedir(dir); return -1; }
+            if (e.name[0]) m.f[m.n++] = e;
+        }
+        if (dir) closedir(dir);
+    }
+    char *j = bk_manifest_json(&m);
+    snprintf(d, sizeof d, "%s/manifest.json", dst);
+    kfs_err_t er = j ? kfs_write_str(d, j) : KFS_IOERR; free(j);
+    return er == KFS_OK ? m.n : -1;
+}
+bool bk_read_manifest(const char *dir, bk_manifest_t *m)
+{
+    char p[200]; snprintf(p, sizeof p, "%s/manifest.json", dir);
+    char *j = kfs_read(p, 64 * 1024, NULL, NULL); bool ok = j && bk_manifest_parse(j, m); free(j); return ok;
+}
+static int cat_of(const char *name)
+{
+    if (!strncmp(name, "chats/", 6)) return BK_CHATS;
+    for (int i = 0; i < BK_FILE_N; i++) if (!strcmp(BK_FILES[i].name, name)) return BK_FILES[i].cat;
+    return 0;
+}
+int bk_restore(const char *src, const char *data_dir, int mask, char *err, size_t ecap)
+{
+    bk_manifest_t m;
+    if (!bk_read_manifest(src, &m)) { snprintf(err, ecap, "备份清单缺失或损坏"); return -1; }
+    char *buf[24] = {0}; size_t len[24] = {0}; int use[24], nu = 0; size_t total = 0;
+    char p[200];
+    for (int i = 0; i < m.n; i++) {
+        int c = cat_of(m.f[i].name);
+        if (!c || !(c & mask)) continue;
+        snprintf(p, sizeof p, "%s/%s", src, m.f[i].name);
+        kfs_err_t er; buf[nu] = kfs_read(p, 8 * 1024 * 1024, &len[nu], &er);
+        if (!buf[nu] || (long)len[nu] != m.f[i].len || crc32_buf(0, buf[nu], len[nu]) != m.f[i].crc || (total += len[nu]) > 16u * 1024 * 1024) {
+            snprintf(err, ecap, "%s 校验失败，未做任何改动", m.f[i].name);
+            for (int k = 0; k <= nu; k++) free(buf[k]);
+            return -1;
+        }
+        use[nu++] = i;
+    }
+    if (!nu) { snprintf(err, ecap, "备份里没有所选内容"); return -1; }
+    snprintf(p, sizeof p, "%s/chats", data_dir); mkdir(p, 0755);
+    int done = 0;
+    for (int k = 0; k < nu; k++) {
+        snprintf(p, sizeof p, "%s/%s", data_dir, m.f[use[k]].name);
+        if (kfs_write(p, buf[k], len[k]) == KFS_OK) done++;
+        else snprintf(err, ecap, "写入 %s 失败（该文件保留原样）", m.f[use[k]].name);
+    }
+    for (int k = 0; k < nu; k++) free(buf[k]);
+    return done;
+}

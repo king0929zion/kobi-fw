@@ -17,15 +17,24 @@ void   hal_kv_set_str(const char *key, const char *val);
 int32_t hal_kv_get_i32(const char *key, int32_t def);
 void   hal_kv_set_i32(const char *key, int32_t v);
 void   hal_kv_erase_all(void);
+/* r3：不立即提交的写入 + 批量提交（设置差量保存用） */
+void   hal_kv_set_str_nc(const char *key, const char *val);
+void   hal_kv_set_i32_nc(const char *key, int32_t v);
+void   hal_kv_erase(const char *key);
+void   hal_kv_commit(void);
 
 /* ---------- 显示 / 声音 ---------- */
 void hal_backlight_set(int percent);       /* 0..100 */
 void hal_volume_set(int percent);          /* 0..100 */
-void hal_beep(void);                       /* 单次提示音 */
+void hal_beep(void);                       /* 单次提示音（r3：音频忙时 8 秒内补播） */
 
 /* ---------- 时间 ---------- */
 void hal_time_now(struct tm *out);         /* 本地时间（Asia/Shanghai 默认） */
 bool hal_time_synced(void);                /* 是否已通过 SNTP 校时 */
+/* r3：校时来源 0 未校时 1 RTC 2 SNTP；时区（分钟偏移） */
+int  hal_time_source(void);
+void hal_time_set_tz(int minutes);
+bool hal_rtc_read(struct tm *out);
 
 /* ---------- 传感器 ---------- */
 bool hal_env_read(float *temp_c, float *rh);           /* SHTC3 */
@@ -43,6 +52,8 @@ void hal_wifi_scan_async(hal_scan_cb_t cb, void *ud);
 typedef void (*hal_result_cb_t)(bool ok, const char *msg, void *ud);
 void hal_wifi_connect_async(const char *ssid, const char *pass, hal_result_cb_t cb, void *ud);
 void hal_wifi_forget(const char *ssid);
+/* r3：已存网络（最多 5 个，连通后才写入）；返回个数 */
+int  hal_wifi_saved(char (*ssids)[33], int max);
 
 /* ---------- 蓝牙（BLE 扫描） ---------- */
 typedef struct { char name[32]; char addr[18]; int8_t rssi; uint8_t addr_type; } hal_ble_dev_t;
@@ -55,8 +66,11 @@ typedef void (*hal_passkey_cb_t)(uint32_t code, void *ud);
 void hal_ble_pair_async(const char *addr, uint8_t addr_type, hal_passkey_cb_t pk, hal_result_cb_t cb, void *ud);
 void hal_ble_passkey_reply(bool accept);
 void hal_ble_unpair(const char *addr, uint8_t addr_type);
+/* r3：真实绑定列表（NimBLE 持久化），返回个数；蓝牙未就绪返回 -1 */
+int  hal_ble_bonded(char (*addrs)[18], int max);
 
 /* ---------- HTTP（天气等） ---------- */
+/* status：HTTP 状态；-1 网络失败；-2 响应超出预算（r3） */
 typedef void (*hal_http_cb_t)(int status, const char *body, size_t len, void *ud);
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud);
 /* 带 Authorization: Bearer 的 GET（模型列表 / 测试连接） */
@@ -68,18 +82,26 @@ typedef struct {
     char key[200];
     char model[64];
 } hal_ai_cfg_t;
-/* 流式 chat。delta 回调可能多次；结束时 done=true（err 非空表示失败）。返回请求句柄，可取消。 */
-typedef void (*hal_chat_cb_t)(const char *delta, bool done, const char *err, void *ud);
-int  hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *messages_json, hal_chat_cb_t cb, void *ud);
-void hal_ai_cancel(int handle);
+/* 流式 chat（r3）：delta 回调可能多次；思考中（只有推理内容）回调 delta=NULL done=false err=HAL_CHAT_THINKING；
+ * 结束 done=true，err 为 ai_err_t（0 成功，AE_CUT 中断，AE_TOOLONG 事件超长…）。返回请求序号（不重复），可取消。 */
+#define HAL_CHAT_THINKING (-1)
+typedef void (*hal_chat_cb_t)(const char *delta, bool done, int err, void *ud);
+uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *messages_json, int max_tokens, hal_chat_cb_t cb, void *ud);
+void hal_ai_cancel(uint32_t handle);
 /* 录音（按住说话） */
 bool hal_rec_start(void);
 void hal_rec_stop(void);              /* 停止并保留数据 */
 void hal_rec_cancel(void);
 float hal_rec_level(void);            /* 0..1 当前音量，用于波形 */
-/* STT：上传刚才的录音，回调识别文本 */
+bool hal_rec_limit_hit(void);         /* 已到 15 秒上限 */
+/* STT（r3）：调用时复制一份录音（独立音频块），lang 为 NULL 表示自动 */
 typedef void (*hal_text_cb_t)(const char *text, const char *err, void *ud);
-void hal_stt_async(const hal_ai_cfg_t *cfg, hal_text_cb_t cb, void *ud);
+void hal_stt_async(const hal_ai_cfg_t *cfg, const char *lang, hal_text_cb_t cb, void *ud);
+/* r3：录音另存 / 回放（语音备忘、自检） */
+bool hal_rec_save_wav(const char *path, int *ms);       /* 把最近一次录音写成 WAV */
+void hal_play_wav_async(const char *path, hal_result_cb_t cb, void *ud);
+void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *lang, hal_text_cb_t cb, void *ud);
+float hal_rec_peak(void);             /* 最近一次录音的峰值 0..1（自检判定麦克风） */
 /* TTS：请求语音并播放；done 回调在播放结束 / 失败 / 停止时调用 */
 void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, hal_result_cb_t cb, void *ud);
 void hal_tts_stop(void);
@@ -91,15 +113,40 @@ typedef struct {
     bool sd_present; uint64_t sd_total, sd_free;
 } hal_storage_t;
 void hal_storage_info(hal_storage_t *out);
+const char *hal_sd_dir(void);           /* r3：SD 挂载点（同时占用一个租约，用完 hal_sd_release），未插卡返回 NULL */
+void hal_sd_release(void);
+bool hal_data_readonly(void);           /* 数据分区挂载异常：已停写 */
+bool hal_data_format(void);             /* 用户确认后格式化数据分区 */
 
 /* ---------- 设备信息 ---------- */
 typedef struct { char chip[32]; char idf[24]; char mac[20]; uint32_t psram_total, psram_free, sram_free; } hal_devinfo_t;
 void hal_device_info(hal_devinfo_t *out);
 void hal_restart(void);
+/* r3：恢复出厂（清 Wi-Fi 驱动凭据、BLE 绑定、全部 NVS 与 /data，核对后重启）；返回 false 表示核对失败（不重启） */
+bool hal_factory_reset(void);
+/* r3：启动记录 */
+typedef struct { int last_stage; int reset_reason; int crash_streak; bool safe_mode; bool coredump; uint32_t heap_min_int, heap_min_psram, largest_int; } hal_bootinfo_t;
+void hal_boot_info(hal_bootinfo_t *o);
+const char *hal_reset_reason_text(int r);
+bool hal_coredump_export(const char *path);
+/* r3：OTA */
+typedef void (*hal_ota_cb_t)(int stage, int pct, const char *msg, void *ud);   /* stage 0 检查结果 1 下载中 2 完成（将重启）-1 失败 */
+void hal_ota_check_async(const char *meta_url, hal_ota_cb_t cb, void *ud);
+void hal_ota_install_async(hal_ota_cb_t cb, void *ud);   /* 安装上次检查通过的版本 */
+void hal_ota_mark_valid(void);                           /* 健康检查通过后确认新版本 */
+bool hal_ota_pending_verify(void);
+/* r3：配网 / 网页管理（SoftAP 或局域网 HTTP 服务，限时 + 配对码） */
+typedef void (*hal_web_req_t)(const char *method, const char *path, const char *body, char **resp, const char **ctype, int *status);
+bool hal_web_start(bool softap, int minutes, const char *pair_code, hal_web_req_t handler);
+void hal_web_stop(void);
+bool hal_web_running(char *addr, size_t cap);
+/* r3：自检用 */
+void hal_heap_info(uint32_t *int_free, uint32_t *int_min, uint32_t *psram_free, uint32_t *psram_min);
 const char *hal_data_dir(void);   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */
 void hal_ui_post(void (*fn)(void *), void *arg);
+uint32_t hal_rand(void);
 
 #ifdef __cplusplus
 }

@@ -362,6 +362,7 @@ static void forget_cb(lv_event_t *e)
     char s[33] = {0}; hal_wifi_state(s, sizeof s);
     kui_dialog_show(kui_dialog(s, "断开并忘记此网络的密码？", L, S, 2, forget_do, NULL));
 }
+static void wifi_saved_cb(lv_event_t *e) { (void)e; nav_go(&PAGE_WIFI_SAVED, NULL, VIA_SUB); }
 static void wifi_draw(void)
 {
     lv_obj_clean(s_wl);
@@ -399,6 +400,9 @@ static void wifi_draw(void)
         if (s_aps[i].secure) kui_icon(row, "lock", 16, T.on_surface_var);
     }
     if (!s_naps && !s_scanning) kui_label(s_wl, "  未发现网络，点右上角重新扫描", F_BODY_S, T.on_surface_var);
+    /* 15：已保存的网络（最多 5 个，新网络连通后才写入），可按 SSID 逐个删除 */
+    char sv[5][33]; int ns = hal_wifi_saved(sv, 5);
+    if (ns > 0) { char v[16]; snprintf(v, sizeof v, "%d 个", ns); lv_obj_t *sr = kui_row(s_wl, "save", "已保存的网络", v, true, wifi_saved_cb, NULL); lv_obj_set_style_margin_top(sr, 8, 0); }
 }
 static void wifi_create(lv_obj_t *root, void *p)
 {
@@ -419,31 +423,41 @@ typedef struct { char name[32]; char addr[18]; uint8_t type; } btp_t;
 static btp_t s_paired[8]; static int s_npaired = -1;
 static lv_obj_t *s_bl; static hal_ble_dev_t s_devs[24]; static int s_ndev; static bool s_bscan; static char s_pairing[18];
 static void bt_draw(void);
+static void paired_save(void);
 static void paired_load(void)
 {
     if (s_npaired >= 0) return;
     s_npaired = 0;
-    char p[96]; snprintf(p, sizeof p, "%s/bt_paired.json", hal_data_dir());
-    FILE *f = fopen(p, "rb"); if (!f) return;
-    char buf[2048]; size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f);
-    cJSON *a = cJSON_Parse(buf), *o;
-    cJSON_ArrayForEach(o, a) {
-        if (s_npaired >= 8) break;
-        cJSON *nm = cJSON_GetObjectItem(o, "n"), *ad = cJSON_GetObjectItem(o, "a"), *ty = cJSON_GetObjectItem(o, "t");
-        if (!cJSON_IsString(ad)) continue;
-        btp_t *b = &s_paired[s_npaired++];
-        snprintf(b->name, sizeof b->name, "%s", cJSON_IsString(nm) ? nm->valuestring : "");
-        snprintf(b->addr, sizeof b->addr, "%s", ad->valuestring); b->type = cJSON_IsNumber(ty) ? (uint8_t)ty->valueint : 0;
+    char *buf = kui_load_file("bt_paired.json", 8192, NULL);
+    if (buf) {
+        cJSON *a = cJSON_Parse(buf), *o; free(buf);
+        cJSON_ArrayForEach(o, a) {
+            if (s_npaired >= 8) break;
+            cJSON *nm = cJSON_GetObjectItem(o, "n"), *ad = cJSON_GetObjectItem(o, "a"), *ty = cJSON_GetObjectItem(o, "t");
+            if (!cJSON_IsString(ad)) continue;
+            btp_t *b = &s_paired[s_npaired++];
+            snprintf(b->name, sizeof b->name, "%s", cJSON_IsString(nm) ? nm->valuestring : "");
+            snprintf(b->addr, sizeof b->addr, "%s", ad->valuestring); b->type = cJSON_IsNumber(ty) ? (uint8_t)ty->valueint : 0;
+        }
+        cJSON_Delete(a);
     }
-    cJSON_Delete(a);
+    /* 10：按真实绑定恢复列表（NimBLE 绑定已持久化）；蓝牙未就绪时保持文件里的列表 */
+    char bonds[8][18]; int nb = hal_ble_bonded(bonds, 8);
+    if (nb >= 0) {
+        bt_entry_t l[8]; for (int i = 0; i < s_npaired; i++) { memset(&l[i], 0, sizeof l[i]); snprintf(l[i].name, 32, "%s", s_paired[i].name); snprintf(l[i].addr, 18, "%s", s_paired[i].addr); l[i].type = s_paired[i].type; }
+        int n = bt_reconcile(l, s_npaired, 8, (const char (*)[18])bonds, nb);
+        bool changed = n != s_npaired;
+        for (int i = 0; i < n; i++) { if (i >= s_npaired || strcmp(s_paired[i].addr, l[i].addr)) changed = true; snprintf(s_paired[i].name, 32, "%s", l[i].name); snprintf(s_paired[i].addr, 18, "%s", l[i].addr); s_paired[i].type = l[i].type; }
+        s_npaired = n;
+        if (changed) paired_save();
+    }
 }
 static void paired_save(void)
 {
     cJSON *a = cJSON_CreateArray();
     for (int i = 0; i < s_npaired; i++) { cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "n", s_paired[i].name); cJSON_AddStringToObject(o, "a", s_paired[i].addr); cJSON_AddNumberToObject(o, "t", s_paired[i].type); cJSON_AddItemToArray(a, o); }
     char *t = cJSON_PrintUnformatted(a); cJSON_Delete(a);
-    char p[96]; snprintf(p, sizeof p, "%s/bt_paired.json", hal_data_dir());
-    FILE *f = fopen(p, "wb"); if (f) { fputs(t, f); fclose(f); }
+    kui_save_file("bt_paired.json", t);
     free(t);
 }
 static bool is_paired(const char *addr) { for (int i = 0; i < s_npaired; i++) if (!strcmp(s_paired[i].addr, addr)) return true; return false; }
@@ -700,11 +714,13 @@ static void about_kv(lv_obj_t *l, const char *k, const char *v)
     lv_obj_t *vl = kui_label(r, v, &kobi_font_b12, T.on_surface); lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT); lv_obj_set_style_max_width(vl, 180, 0);
 }
 static const char *const DATA_FILES[] = {"notes.json", "events.json", "arts.json", "draw_draft.json", "chats.json", "ltm.json", "ai.json", "apps_order.txt", "wx_cache.json", "bt_paired.json", NULL};
+/* 04：恢复出厂 = 清 Wi-Fi 驱动凭据、BLE 绑定、全部 NVS 与 /data，核对后重启（hal_factory_reset） */
 static void reset_go(void)
 {
-    for (int i = 0; DATA_FILES[i]; i++) { char p[128]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), DATA_FILES[i]); remove(p); }
-    hal_kv_erase_all();
-    hal_restart();
+    if (!hal_factory_reset()) {
+        for (int i = 0; DATA_FILES[i]; i++) { char p[128]; snprintf(p, sizeof p, "%s/%s", hal_data_dir(), DATA_FILES[i]); remove(p); }
+        kui_toast("清除未完全成功，请重试或用 USB 整片擦除");
+    }
 }
 static void reset2(int i, void *ud) { (void)ud; if (i == 1) reset_go(); }
 static void reset1(int i, void *ud)
@@ -718,8 +734,9 @@ static void reset_cb(lv_event_t *e)
 {
     (void)e;
     static const char *const L[] = {"取消", "继续"}; static const btn_style_t S[] = {BTN_TEXT, BTN_DANGER};
-    kui_dialog_show(kui_dialog("恢复出厂设置？", "将清除便签、画作、日程、聊天记录、长期记忆、模型配置与全部设置。", L, S, 2, reset1, NULL));
+    kui_dialog_show(kui_dialog("恢复出厂设置？", "将清除便签、画作、日程、聊天记录、长期记忆、模型配置、已存 Wi-Fi、蓝牙配对与全部设置。", L, S, 2, reset1, NULL));
 }
+static void about_go(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
 static void about_create(lv_obj_t *root, void *p)
 {
     (void)p;
@@ -731,7 +748,7 @@ static void about_create(lv_obj_t *root, void *p)
     lv_obj_t *l = kui_list(b);
     snprintf(v, sizeof v, "%s 桌宠", g_set.kobi_name); about_kv(l, "设备名称", v);
     about_kv(l, "型号", "ESP32-C5-Touch-LCD-2.8");
-    about_kv(l, "系统版本", "Kobi OS 固件 r2");
+    about_kv(l, "系统版本", "Kobi OS 固件 " KOBI_FW_VERSION);
     /* 序列号：由 Wi-Fi MAC 生成（与原型 KBC5-xxxx-xxxx 格式一致） */
     unsigned m[6] = {0}; sscanf(d.mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
     snprintf(v, sizeof v, "KBC5-%02X%02X-%02X%02X", m[2], m[3], m[4], m[5]); about_kv(l, "序列号", v);
@@ -752,16 +769,33 @@ static void about_create(lv_obj_t *root, void *p)
     float tc, rh;
     if (hal_env_read(&tc, &rh)) { snprintf(v, sizeof v, "%.1f°C · %.0f%%RH", tc, rh); about_kv(l3, "环境温湿度", v); }
     float bv;
-    if (hal_battery_voltage(&bv)) { snprintf(v, sizeof v, "%.2f V", bv); about_kv(l3, "电池电压", v); }
+    if (hal_battery_voltage(&bv)) { snprintf(v, sizeof v, "%d%% · %.2f V（估算）", battery_percent(bv), bv); about_kv(l3, "电池", v); }
+    static const char *const TS[] = {"未校时", "RTC", "网络校时"};
+    about_kv(l3, "时间来源", TS[LV_CLAMP(0, hal_time_source(), 2)]);
     kui_list_done(l3);
+    kui_sec(b, "维护");
+    lv_obj_t *l4 = kui_list(b);
+    kui_row(l4, "check", "硬件自检", NULL, true, about_go, (void *)&PAGE_SELFTEST);
+    kui_row(l4, "save", "备份与恢复", NULL, true, about_go, (void *)&PAGE_BACKUP);
+    kui_row(l4, "phone", "手机配网", NULL, true, about_go, (void *)&PAGE_PROVISION);
+    kui_row(l4, "globe", "网页管理", NULL, true, about_go, (void *)&PAGE_WEBMGR);
+    kui_row(l4, "info", "启动与诊断", NULL, true, about_go, (void *)&PAGE_DIAG);
+    kui_row(l4, "tune", "高级设置", NULL, true, about_go, (void *)&PAGE_ADVANCED);
+    kui_list_done(l4);
 }
 const kui_page_def_t PAGE_ABOUT = {"about", about_create, NULL, false};
 
-/* ---------- 系统更新（原型：检查 → 结果；固件没有 OTA 服务器，如实显示，可重新检查） ---------- */
+/* ---------- 系统更新（r3）：可配置更新地址；元数据含板型、版本、大小、SHA256、ECDSA 签名；下载校验后切换启动分区，
+ * 新版本运行 90 秒无异常才确认（否则下次复位自动回滚）；没有更新地址时如实显示，仍可用 USB 烧录 ---------- */
 static lv_obj_t *s_ub; static lv_timer_t *s_ut;
+static int s_ust = -2, s_upct; static char s_umsg[96];
 static void upd_draw(bool checking);
 static void upd_found(lv_timer_t *t) { (void)t; s_ut = NULL; upd_draw(false); }
+static void ota_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; s_ust = stage; s_upct = pct; snprintf(s_umsg, sizeof s_umsg, "%s", msg ? msg : ""); if (s_ub && !s_ut) upd_draw(false); }
 static void upd_check(lv_event_t *e) { (void)e; upd_draw(true); }
+static void upd_install(lv_event_t *e) { (void)e; s_ust = 1; s_upct = 0; snprintf(s_umsg, sizeof s_umsg, "准备下载"); upd_draw(false); hal_ota_install_async(ota_cb, NULL); }
+static void url_done(const char *t, void *ud) { (void)ud; if (t) { snprintf(g_set.ota_url, sizeof g_set.ota_url, "%s", t); kui_settings_save(); } if (s_ub) upd_draw(false); }
+static void upd_url(lv_event_t *e) { (void)e; kui_keyboard_open_ex("更新地址（元数据 JSON）", g_set.ota_url, KB_URL, 159, url_done, NULL); }
 static void upd_draw(bool checking)
 {
     if (!s_ub) return;
@@ -770,23 +804,38 @@ static void upd_draw(bool checking)
         lv_obj_t *c = kui_obj(s_ub); lv_obj_set_size(c, lv_pct(100), 170);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(c, 10, 0);
-        lv_obj_t *ic = kui_icon(c, "refresh", 30, T.primary);
-        lv_obj_set_style_transform_pivot_x(ic, 15, 0); lv_obj_set_style_transform_pivot_y(ic, 15, 0);
+        kui_icon(c, "refresh", 30, T.primary);
         kui_label(c, "正在检查更新", F_BODY_M, T.on_surface_var);
         if (s_ut) lv_timer_delete(s_ut);
         s_ut = lv_timer_create(upd_found, 1300, NULL); lv_timer_set_repeat_count(s_ut, 1);
+        s_ust = -2;
+        if (g_set.ota_url[0]) hal_ota_check_async(g_set.ota_url, ota_cb, NULL);
         return;
     }
     lv_obj_t *h = kui_obj(s_ub); lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(h, 4, 0);
     lv_obj_set_flex_flow(h, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(h, 10, 0);
     kui_icon(h, "update", 26, T.primary);
     lv_obj_t *g = kui_obj(h); lv_obj_set_size(g, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_flow(g, LV_FLEX_FLOW_COLUMN);
-    kui_label(g, "Kobi OS 固件 r2", &kobi_font_b14, T.on_surface);
-    kui_label(g, "当前版本 · 已是本机可获得的最新版本", F_BODY_S, T.on_surface_var);
-    lv_obj_t *n = kui_label(s_ub, "· 在线更新需要 OTA 服务器，本版本未配置\n· 分区表已预留双 OTA 分区\n· 新版本请用 USB 烧录（见烧录说明）", F_BODY_M, T.on_surface_var);
+    kui_label(g, "Kobi OS 固件 " KOBI_FW_VERSION, &kobi_font_b14, T.on_surface);
+    const char *sub = !g_set.ota_url[0] ? "当前版本 · 已是本机可获得的最新版本" : s_ust == 0 && s_upct == 100 ? s_umsg : s_ust == 0 ? "当前版本 · 已是最新版本" :
+                      s_ust == 1 ? "正在下载…" : s_ust == 2 ? "安装完成" : s_ust == -1 ? s_umsg : "当前版本";
+    kui_label(g, sub, F_BODY_S, s_ust == -1 ? T.error : T.on_surface_var);
+    if (s_ust == 1) {
+        lv_obj_t *tr = kui_obj(s_ub); lv_obj_set_size(tr, lv_pct(100), 8); lv_obj_set_style_margin_top(tr, 12, 0);
+        lv_obj_set_style_radius(tr, 4, 0); lv_obj_set_style_bg_color(tr, T.sc_highest, 0); lv_obj_set_style_bg_opa(tr, LV_OPA_COVER, 0);
+        lv_obj_t *bar = kui_obj(tr); lv_obj_set_size(bar, lv_pct(LV_CLAMP(1, s_upct, 100)), 8); lv_obj_set_style_radius(bar, 4, 0);
+        lv_obj_set_style_bg_color(bar, T.primary, 0); lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        return;
+    }
+    const char *note = g_set.ota_url[0] ? "· 更新包须带本机板型与有效签名，否则拒绝安装\n· 新版本运行正常后才确认，失败会自动回到旧版本\n· USB 烧录始终可用（见烧录说明）"
+                                        : "· 未设置更新地址：可在下方填写 OTA 元数据地址\n· 分区表已预留双 OTA 分区，已开启回滚\n· 新版本也可用 USB 烧录（见烧录说明）";
+    lv_obj_t *n = kui_label(s_ub, note, F_BODY_M, T.on_surface_var);
     lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_line_space(n, 5, 0); lv_obj_set_style_margin_top(n, 8, 0); lv_obj_set_style_margin_bottom(n, 10, 0);
-    kui_btn(s_ub, "refresh", "重新检查", BTN_TONAL, upd_check, NULL);
+    lv_obj_t *br = kui_obj(s_ub); lv_obj_set_size(br, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(br, 8, 0); lv_obj_set_style_pad_row(br, 8, 0);
+    if (s_ust == 0 && s_upct == 100) kui_btn(br, "update", "下载并安装", BTN_FILLED, upd_install, NULL);
+    kui_btn(br, "refresh", "重新检查", BTN_TONAL, upd_check, NULL);
+    kui_btn(br, "edit", g_set.ota_url[0] ? "更新地址" : "设置更新地址", BTN_TEXT, upd_url, NULL);
 }
 static void update_create(lv_obj_t *root, void *p)
 {

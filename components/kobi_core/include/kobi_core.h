@@ -65,7 +65,7 @@ void kobi_mask_key(const char *key, char *out, size_t cap);
 
 /* ===================== 天气（open-meteo） ===================== */
 typedef enum { WX_SUN, WX_PART, WX_CLOUD, WX_RAIN, WX_SNOW, WX_FOG, WX_THUNDER, WX_NIGHT } wx_kind_t;
-typedef struct { int hour; float temp; int code; bool is_day; } wx_hour_t;
+typedef struct { int hour; float temp; int code; bool is_day; int prob; } wx_hour_t;   /* prob：降水概率 %（-1 未知） */
 typedef struct { int wday; float tmin, tmax; int code; } wx_day_t;
 typedef struct {
     float temp; int code; bool is_day;

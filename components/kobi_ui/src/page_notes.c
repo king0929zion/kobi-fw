@@ -37,7 +37,8 @@ static note_t *N; static int NN, NCAP;
 static bool s_loaded;
 static time_t now_t(void) { struct tm tm; hal_time_now(&tm); return mktime(&tm); }
 static void path(char *o, size_t c) { snprintf(o, c, "%s/notes.json", hal_data_dir()); }
-static void notes_save(void)
+static bool s_corrupt;   /* 读不出来（主档与 .bak 都坏）：不覆盖原档 */
+static char *notes_json(void)
 {
     cJSON *a = cJSON_CreateArray();
     for (int i = 0; i < NN; i++) {
@@ -55,9 +56,12 @@ static void notes_save(void)
         cJSON_AddItemToArray(a, o);
     }
     char *s = cJSON_PrintUnformatted(a); cJSON_Delete(a);
-    char p[96]; path(p, sizeof p);
-    FILE *f = fopen(p, "w"); if (f) { fputs(s, f); fclose(f); }
-    free(s);
+    return s;
+}
+static void notes_save(void)
+{
+    if (s_corrupt) { kui_toast("便签文件损坏，已停止保存以保护原档"); return; }
+    char *s = notes_json(); kui_save_file("notes.json", s); free(s);
 }
 static note_t *add_note(void)
 {
@@ -65,27 +69,13 @@ static note_t *add_note(void)
     note_t *n = &N[NN++]; memset(n, 0, sizeof *n);
     return n;
 }
-static void notes_load(void)
+static void notes_parse(cJSON *a)
 {
-    if (s_loaded) return;
-    s_loaded = true;
-    char p[96]; path(p, sizeof p);
-    FILE *f = fopen(p, "r");
-    if (!f) {
-        /* 首次使用：两条示例便签（与原型一致的内容，便于对照） */
-        note_t *n = add_note(); n->id = 1; snprintf(n->title, sizeof n->title, "周末清单"); n->pinned = true; n->ts = now_t() - 86400;
-        n->b[0] = (blk_t){true, true, strdup("买咖啡豆")}; n->b[1] = (blk_t){true, false, strdup("给植物浇水")}; n->b[2] = (blk_t){false, false, strdup("记得把画板里的小猫画完。")}; n->nb = 3;
-        n = add_note(); n->id = 2; snprintf(n->title, sizeof n->title, "灵感"); n->ts = now_t() - 7200;
-        n->b[0] = (blk_t){false, false, strdup("Kobi 的待机动作可以再多一点歪头。")}; n->nb = 1;
-        return;
-    }
-    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
-    char *s = (char *)malloc(l + 1); fread(s, 1, l, f); s[l] = 0; fclose(f);
-    cJSON *a = cJSON_Parse(s); free(s);
     cJSON *o;
     cJSON_ArrayForEach(o, a) {
+        if (!cJSON_IsObject(o)) continue;
         note_t *n = add_note();
-        n->id = cJSON_GetObjectItem(o, "id") ? cJSON_GetObjectItem(o, "id")->valueint : NN;
+        n->id = cJSON_IsNumber(cJSON_GetObjectItem(o, "id")) ? cJSON_GetObjectItem(o, "id")->valueint : NN;
         cJSON *t = cJSON_GetObjectItem(o, "title"); if (cJSON_IsString(t)) snprintf(n->title, sizeof n->title, "%s", t->valuestring);
         n->pinned = cJSON_IsTrue(cJSON_GetObjectItem(o, "pinned"));
         cJSON *ts = cJSON_GetObjectItem(o, "ts"); n->ts = cJSON_IsNumber(ts) ? (time_t)ts->valuedouble : now_t();
@@ -96,6 +86,22 @@ static void notes_load(void)
             n->b[n->nb++] = (blk_t){cJSON_IsString(ty) && !strcmp(ty->valuestring, "check"), cJSON_IsTrue(cJSON_GetObjectItem(b, "c")), strdup(cJSON_IsString(v) ? v->valuestring : "")};
         }
     }
+}
+static void notes_load(void)
+{
+    if (s_loaded) return;
+    s_loaded = true;
+    char *s = kui_load_file("notes.json", 1024 * 1024, &s_corrupt);
+    if (!s) {
+        if (!kui_demo_on()) return;   /* 05：首次为空状态；演示数据仅在用户打开「演示数据」时加载 */
+        note_t *n = add_note(); n->id = 1; snprintf(n->title, sizeof n->title, "周末清单"); n->pinned = true; n->ts = now_t() - 86400;
+        n->b[0] = (blk_t){true, true, strdup("买咖啡豆")}; n->b[1] = (blk_t){true, false, strdup("给植物浇水")}; n->b[2] = (blk_t){false, false, strdup("记得把画板里的小猫画完。")}; n->nb = 3;
+        n = add_note(); n->id = 2; snprintf(n->title, sizeof n->title, "灵感"); n->ts = now_t() - 7200;
+        n->b[0] = (blk_t){false, false, strdup("Kobi 的待机动作可以再多一点歪头。")}; n->nb = 1;
+        return;
+    }
+    cJSON *a = cJSON_Parse(s); free(s);
+    notes_parse(a);
     cJSON_Delete(a);
 }
 static void free_note(note_t *n) { for (int k = 0; k < n->nb; k++) free(n->b[k].v); }
@@ -305,3 +311,29 @@ static void ed_create(lv_obj_t *root, void *p)
 }
 static void ed_destroy(void) { ed_save(); for (int k = 0; k < s_ed.nb; k++) { free(s_ed.b[k].v); s_ed.b[k].v = NULL; } s_body = NULL; }
 const kui_page_def_t PAGE_NOTE_EDIT = {"noteEdit", ed_create, ed_destroy, false};
+
+/* ---------------- r3：跨页接口（网页管理、语音备忘、备份恢复） ---------------- */
+char *notes_export_json(void) { notes_load(); return notes_json(); }
+void notes_reload(void) { for (int i = 0; i < NN; i++) free_note(&N[i]); NN = 0; s_loaded = false; s_corrupt = false; notes_load(); }
+bool notes_import_json(const char *json, int *count)
+{
+    cJSON *a = cJSON_Parse(json);
+    if (!cJSON_IsArray(a)) { cJSON_Delete(a); return false; }
+    notes_load();
+    for (int i = 0; i < NN; i++) free_note(&N[i]);
+    NN = 0; s_corrupt = false;
+    notes_parse(a); cJSON_Delete(a);
+    if (count) *count = NN;
+    notes_save();
+    return true;
+}
+int notes_add_text(const char *title, const char *text)
+{
+    notes_load();
+    int mx = 0; for (int i = 0; i < NN; i++) if (N[i].id > mx) mx = N[i].id;
+    note_t *n = add_note(); n->id = mx + 1; n->ts = now_t();
+    snprintf(n->title, sizeof n->title, "%s", title && *title ? title : "语音备忘");
+    n->b[0] = (blk_t){false, false, strdup(text ? text : "")}; n->nb = 1;
+    notes_save();
+    return n->id;
+}

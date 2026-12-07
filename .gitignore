@@ -8,3 +8,4 @@ sdkconfig.old
 *.ppm
 dist/*.zip
 dist/r1/
+tools/ota_keys/

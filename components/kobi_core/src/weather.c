@@ -80,7 +80,8 @@ bool wx_parse_forecast(const char *json, wx_data_t *out)
     out->cur_hour = cur_h;
     /* 逐小时：从当前小时开始取 24 个 */
     cJSON *ht = cJSON_GetObjectItem(hourly, "time"), *htemp = cJSON_GetObjectItem(hourly, "temperature_2m"),
-          *hc = cJSON_GetObjectItem(hourly, "weather_code"), *hd = cJSON_GetObjectItem(hourly, "is_day");
+          *hc = cJSON_GetObjectItem(hourly, "weather_code"), *hd = cJSON_GetObjectItem(hourly, "is_day"),
+          *hp = cJSON_GetObjectItem(hourly, "precipitation_probability");
     int nh = cJSON_GetArraySize(ht);
     float tmin = out->temp, tmax = out->temp;
     for (int i = 0; i < nh && out->n_hours < 24; i++) {
@@ -93,6 +94,7 @@ bool wx_parse_forecast(const char *json, wx_data_t *out)
         wx_hour_t *o = &out->hours[out->n_hours++];
         o->hour = h; o->temp = (float)t; o->code = (int)num(hc, i);
         o->is_day = hd ? num(hd, i) != 0 : (h >= 6 && h < 18);
+        double pp = hp ? num(hp, i) : NAN; o->prob = isnan(pp) ? -1 : (int)pp;
     }
     cJSON *dt = cJSON_GetObjectItem(daily, "time"), *dc = cJSON_GetObjectItem(daily, "weather_code"),
           *dmax = cJSON_GetObjectItem(daily, "temperature_2m_max"), *dmin = cJSON_GetObjectItem(daily, "temperature_2m_min");
@@ -140,7 +142,7 @@ int wx_parse_geocode(const char *json, wx_place_t *out, int max)
 void wx_build_forecast_url(char *out, size_t cap, float lat, float lon)
 {
     snprintf(out, cap, "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-             "&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day"
+             "&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day,precipitation_probability"
              "&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=3", lat, lon);
 }
 

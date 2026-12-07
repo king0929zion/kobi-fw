@@ -73,6 +73,7 @@ int main(int argc, char **argv)
     lv_indev_t *in = lv_indev_create();
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_ptr);
+    hal_kv_set_i32("demo", 1);   /* r3：样例数据只在打开「演示数据」时加载；模拟器截图对照原型需要样例 */
     kui_start();
     FILE *sc = fopen(argv[1], "r");
     if (!sc) { printf("无脚本\n"); return 1; }
