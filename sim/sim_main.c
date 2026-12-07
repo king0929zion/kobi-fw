@@ -74,7 +74,11 @@ int main(int argc, char **argv)
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_ptr);
     hal_kv_set_i32("demo", 1);   /* r3：样例数据只在打开「演示数据」时加载；模拟器截图对照原型需要样例 */
+    { extern const char *hal_data_dir(void); char fp[256]; snprintf(fp, sizeof fp, "%s/bt_paired.json", hal_data_dir()); FILE *bf = fopen(fp, "r");
+      if (!bf) { bf = fopen(fp, "w"); if (bf) fputs("[{\"n\":\"Kobi Buds\",\"a\":\"A4:C1:38:11:22:33\",\"t\":0}]", bf); }   /* r3.2 公平对照：原型初始已配对 Kobi Buds */
+      if (bf) fclose(bf); }
     kui_start();
+    g_set.bt_on = true;   /* r3.2 公平对照：原型初始状态蓝牙为开（只影响模拟器输入，固件默认值不变） */
     /* r3.2 公平对照：存储页注入与原型相同的示意容量（原型 storage 页：系统 9.6 MB、应用 3.2 MB、便签 0.6 KB、画作 0、聊天与记忆 0.2 KB、临时缓存 1.8 MB + 天气缓存） */
     { extern void storage_inject(const uint64_t v[6]); static const uint64_t V[6] = {10066330, 3355443, 614, 0, 205, 1887437 + 2500}; storage_inject(V); }
     FILE *sc = fopen(argv[1], "r");

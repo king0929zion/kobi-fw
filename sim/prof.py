@@ -6,7 +6,7 @@ from score import gauss
 from PIL import Image
 t, n = sys.argv[1], sys.argv[2]
 A = np.asarray(Image.open(f'/workspace/work/kobi-os/shots/{t}/{n}.png').convert('RGB').resize((320, 240), Image.LANCZOS), float)
-B = np.asarray(Image.open(f'/workspace/work/kobi-fw/sim/shots/{t}-{n}.png').convert('RGB'), float)
+B = np.asarray(Image.open(f'/workspace/handoff/kobi/kobi-fw/sim/shots/{t}-{n}.png').convert('RGB'), float)
 g = lambda X: X @ np.array([0.299, 0.587, 0.114])
 a, b = g(A), g(B)
 C1 = (0.01 * 255) ** 2; C2 = (0.03 * 255) ** 2

@@ -53,7 +53,7 @@ static void srow(lv_obj_t *list, int i)
     lv_obj_set_style_pad_column(r, 10, 0);
     app_icon(r, a, 40);
     lv_obj_t *c = kui_obj(r); lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_grow(c, 1);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_translate_y(c, -1, 0);   /* r3.2：量尺校正（原型文字列高 1px） */
     kui_label(c, a->name, &kobi_font_b12, T.on_surface);
     kui_label(c, a->desc, &kobi_font_r11, T.on_surface_var);
     lv_obj_t *g = kui_btn(r, NULL, "获取", BTN_PTONAL, get_cb, NULL); lv_obj_set_height(g, 32); lv_obj_set_style_pad_hor(g, 14, 0);
@@ -163,7 +163,7 @@ static void chip_fix(lv_obj_t *c, const char *icon)
 {
     /* 原型芯片：高 32、紧凑内边距、圆角 10、文字色 on_surface，图标 14 */
     lv_obj_set_height(c, 32); lv_obj_set_style_radius(c, 10, 0);
-    lv_obj_set_style_pad_hor(c, 11, 0); lv_obj_set_style_pad_column(c, 6, 0);
+    lv_obj_set_style_pad_hor(c, 10, 0); lv_obj_set_style_pad_column(c, 4, 0);
     for (uint32_t k = 0; k < lv_obj_get_child_count(c); k++) {
         lv_obj_t *ch = lv_obj_get_child(c, k);
         if (lv_obj_check_type(ch, &lv_label_class)) lv_obj_set_style_text_color(ch, T.on_surface, 0);

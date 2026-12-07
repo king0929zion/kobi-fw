@@ -298,7 +298,7 @@ static void tile(const char *k, const char *icon, const char *label, bool on, in
 {
     lv_obj_t *b = kui_obj(s_tiles);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(b, span == 2 ? 192 : 93, 46);
+    lv_obj_set_size(b, span == 2 ? 195 : ((lv_obj_get_child_count(s_tiles) - 1) % 3 == 2 ? 94 : 95), 46);   /* r3.2：原型 94.7/195.3 */
     lv_obj_set_style_radius(b, on ? 14 : 23, 0);
     lv_obj_set_style_radius(b, 10, LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(b, on ? T.primary : T.sc_high, 0);

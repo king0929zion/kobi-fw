@@ -4,7 +4,7 @@ import sys, numpy as np
 from PIL import Image
 t, n = sys.argv[1], sys.argv[2]; x0, y0, x1, y1 = map(int, sys.argv[3:7])
 A = np.asarray(Image.open(f'/workspace/work/kobi-os/shots/{t}/{n}.png').convert('L').resize((320, 240), Image.LANCZOS), float)
-B = np.pad(np.asarray(Image.open(f'/workspace/work/kobi-fw/sim/shots/{t}-{n}.png').convert('L'), float), 4, mode='edge')
+B = np.pad(np.asarray(Image.open(f'/workspace/handoff/kobi/kobi-fw/sim/shots/{t}-{n}.png').convert('L'), float), 4, mode='edge')
 best = []
 for dy in range(-4, 5):
     for dx in range(-4, 5):

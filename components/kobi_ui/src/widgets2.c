@@ -230,7 +230,7 @@ lv_obj_t *kui_chip(lv_obj_t *parent, const char *txt, bool on, lv_event_cb_t cb,
     lv_obj_t *b = kui_obj(parent);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(b, LV_SIZE_CONTENT, 32);
-    lv_obj_set_style_pad_hor(b, 11, 0);
+    lv_obj_set_style_pad_hor(b, 10, 0); lv_obj_set_style_min_width(b, 45, 0);   /* r3.2：原型 .chip 11.5px/600，两字芯片宽 45 */
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(b, 4, 0);
@@ -242,7 +242,7 @@ lv_obj_t *kui_chip(lv_obj_t *parent, const char *txt, bool on, lv_event_cb_t cb,
     lv_obj_set_style_transition(b, kui_tr_fast(), 0);
     lv_obj_set_style_transition(b, kui_tr_fast(), LV_STATE_PRESSED);
     if (on) kui_icon(b, "check", 14, fg);
-    kui_label(b, txt, &kobi_font_b12, fg);
+    kui_label(b, txt, &kobi_font_b11, fg);
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
 }

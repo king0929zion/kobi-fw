@@ -604,7 +604,7 @@ static void bt_draw(void)
     lv_obj_set_style_text_font(lv_obj_get_child(r, 0), &kobi_font_b12, 0);
     kui_switch(r, g_set.bt_on, bt_sw, NULL);
     kui_list_done(l0);
-    lv_obj_set_style_margin_bottom(l0, 4, 0);
+    lv_obj_set_style_margin_bottom(l0, 14, 0);   /* r3.2：原型开关行与分区标题间距 14 */
     if (!g_set.bt_on) return;
     if (s_npaired > 0) {
         kui_sec(s_bl, "已配对");
@@ -616,9 +616,9 @@ static void bt_draw(void)
         kui_list_done(l1);
         lv_obj_set_style_margin_bottom(l1, 4, 0);
     }
-    lv_obj_t *h = kui_obj(s_bl); lv_obj_set_size(h, lv_pct(100), 23);
-    lv_obj_t *hl = kui_label(h, "可用设备", &kobi_font_b11, T.primary); lv_obj_align(hl, LV_ALIGN_LEFT_MID, 10, 2);
-    lv_obj_t *hr = kui_label(h, "BLE", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_RIGHT_MID, -10, 2); lv_obj_set_style_text_opa(hr, 178, 0);
+    lv_obj_t *h = kui_obj(s_bl); lv_obj_set_size(h, lv_pct(100), 37);   /* r3.2：原型「可用设备」标题区高约 41（含间距），文字距顶 16 */
+    lv_obj_t *hl = kui_label(h, "可用设备", &kobi_font_b11, T.primary); lv_obj_align(hl, LV_ALIGN_TOP_LEFT, 10, 18);
+    lv_obj_t *hr = kui_label(h, "BLE", &kobi_font_r11, T.on_surface_var); lv_obj_align(hr, LV_ALIGN_TOP_RIGHT, -10, 18); lv_obj_set_style_text_opa(hr, 178, 0);
     lv_obj_t *l2 = kui_list(s_bl);
     for (int i = 0; i < s_ndev; i++) {
         if (is_paired(s_devs[i].addr)) continue;
@@ -833,7 +833,7 @@ static void about_create(lv_obj_t *root, void *p)
     unsigned m[6] = {0}; sscanf(d.mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
     snprintf(v, sizeof v, "KBC5-%02X%02X-%02X%02X", m[2], m[3], m[4], m[5]); about_kv(l, "序列号", v);
     kui_list_done(l);
-    lv_obj_t *l2 = kui_list(b);
+    lv_obj_t *l2 = kui_list(b); lv_obj_set_style_margin_top(l2, 10, 0);   /* r3.2：原型两组间距 16 */
     kui_row(l2, "update", "系统更新", NULL, true, upd_cb, NULL);
     lv_obj_t *rr = kui_row(l2, "restart", "恢复出厂设置", NULL, false, reset_cb, NULL);
     lv_obj_set_style_image_recolor(lv_obj_get_child(rr, 0), T.error, 0);
