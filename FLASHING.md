@@ -1,37 +1,50 @@
-# Kobi OS 固件 r2 烧录说明
+# Kobi OS 固件 r3 烧录说明
 
 适用硬件：微雪（Waveshare）**ESP32-C5-Touch-LCD-2.8**（模组 ESP32-C5-WROOM-1-N32R8：32 MB Flash、8 MB PSRAM）。
 固件基于 ESP-IDF v5.5.4 编译，目标芯片 esp32c5。
 
-> **r2 分区表变了（应用分区 7 MB → 10 MB）：从 r1 或出厂固件升级到 r2 必须整片烧录**（先 erase_flash，再从 0x0 烧合并镜像，或四个分开的 bin 一起烧）。只烧 app.bin 会因为分区表不匹配而无法启动。整片烧录会清掉之前的便签、日程、画作、聊天记录和设置。
+> 重要：本固件**尚未在真机上验证过**。显示/触摸方向、音频、传感器、Wi-Fi/BLE 都只在电脑上的模拟器和主机测试里验证过。第一次上机请按第 7 节逐项确认，也可以用 r3 新增的「设置 › 关于设备 › 硬件自检」。
 
-> 重要：本固件**尚未在真机上验证过**。显示/触摸方向、音频、传感器等都是按官方 BSP 和原理图写的，只在电脑上的模拟器里看过界面。第一次上机请按下面的「首次上机自查」逐项确认。
+## 0. 先选用法（两种）
 
-## 1. 产物一览（`dist/` 目录）
+| 你的板子现在是 | 用法 | 会不会清数据 |
+|---|---|---|
+| 出厂固件、r1、或想彻底重装 | **A. 全新安装**：`erase_flash` 后从 **0x0** 烧 `kobi-os-fw-r3-merged.bin` | 清空全部（设置、Wi-Fi、配对、便签、日程、画作、聊天） |
+| 已经是 r2 | **B. r2→r3 升级**：运行 `upgrade-r2-to-r3.sh` / `.bat` | **保留** NVS（设置、Wi-Fi、蓝牙配对）和 /data（便签、日程、画作、聊天） |
+
+**为什么 r2 升级不能直接烧合并镜像**：合并镜像从 0x0 一直写到应用末尾（0x7030E0），中间空隙填 0xFF，**NVS 分区（0x9000–0xEFFF）正好在这段里，会被抹成空白**（`tools/make_dist.py` 每次构建都会核实并打印这一点）。/data（FAT，0x1420000 起）不在合并镜像范围内，但全新安装前的 `erase_flash` 会把它一起擦掉。
+
+**为什么 r2→r3 要重烧 bootloader**：r3 开启了应用回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`），r2 的 bootloader 不支持；只烧 app 会导致 OTA 回滚逻辑失效。分区表也要重烧（r3 在 phy_init 与 ota_0 之间原本空着的 0x12000 处加了 56 KiB coredump 分区；nvs、otadata、ota_0、ota_1、storage 的偏移和大小与 r2 完全相同，所以数据能保留）。
+
+## 1. 产物一览（`dist/r3/`，烧录包 `kobi-os-fw-r3-flash.zip` 里是同一批文件）
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `kobi-os-fw-r2-merged.bin` | **0x0** | 合并镜像（推荐，一个文件搞定） |
-| `bootloader.bin` | 0x2000 | 二级引导（ESP32-C5 的引导程序在 0x2000，不是 0x0） |
-| `partition-table.bin` | 0x8000 | 分区表 |
+| `kobi-os-fw-r3-merged.bin` | **0x0** | 合并镜像，全新安装用（会覆盖 NVS） |
+| `bootloader.bin` | 0x2000 | 二级引导（ESP32-C5 的引导程序在 0x2000，不是 0x0）；r3 开了回滚，需要重烧 |
+| `partition-table.bin` | 0x8000 | 分区表（r3 加 coredump） |
 | `ota_data_initial.bin` | 0xF000 | OTA 选择数据（让设备从 ota_0 启动） |
-| `kobi-os-fw-r2-app.bin` | 0x20000 | 应用程序 |
+| `coredump-blank.bin` | 0x12000 | 56 KiB 的 0xFF，升级时把新 coredump 分区写成空白 |
+| `kobi-os-fw-r3-app.bin` | 0x20000 | 应用程序（7.22 MB，占 10 MB 应用分区约 69%） |
+| `upgrade-r2-to-r3.sh` / `.bat` | — | r2→r3 保数据升级脚本 |
+| `README-flash.txt` | — | 两种用法速查 |
 | `SHA256SUMS.txt` | — | 校验值 |
+| `RELEASE-r3.json` | — | 发布记录：版本、板型、git 提交、sdkconfig/分区表摘要、测试结果、是否真机验证、合并镜像覆盖范围 |
+| `kobi-fw-r3-src.zip` | — | 源码（git archive） |
 
 Flash 参数：SPI 模式 DIO（引导程序启动后自动切换 QIO）、80 MHz、32 MB。
 
-分区表（`partitions.csv`，r2）：
+分区表（`partitions.csv`，r3）：
 
-| 分区 | 类型 | 偏移 | 大小 |
-|---|---|---|---|
-| nvs | data/nvs | 0x9000 | 24 KB |
-| otadata | data/ota | 0xF000 | 8 KB |
-| phy_init | data/phy | 0x11000 | 4 KB |
-| ota_0 | app | 0x20000 | 10 MB（r1 为 7 MB） |
-| ota_1 | app | 0xA20000 | 10 MB |
-| storage | data/fat | 0x1420000 | 11.875 MB（挂载为 `/data`，存便签/日历/画作/聊天记录/模型配置，首次开机自动格式化） |
-
-r2 应用 6.56 MB（0x68F000），占 10 MB 应用分区约 66%。字库与拼音词库编译在应用里（XIP 直接从 Flash 读），不需要单独写数据分区。
+| 分区 | 类型 | 偏移 | 大小 | 与 r2 |
+|---|---|---|---|---|
+| nvs | data/nvs | 0x9000 | 24 KB | 相同 |
+| otadata | data/ota | 0xF000 | 8 KB | 相同 |
+| phy_init | data/phy | 0x11000 | 4 KB | 相同 |
+| coredump | data/coredump | 0x12000 | 56 KB | **新增**（原空隙） |
+| ota_0 | app | 0x20000 | 10 MB | 相同 |
+| ota_1 | app | 0xA20000 | 10 MB | 相同 |
+| storage | data/fat | 0x1420000 | 11.875 MB | 相同（挂载为 `/data`）。r3 起**挂载失败不再自动格式化**：首次开机的空卷会初始化，已有数据的卷出错时停写并提示 |
 
 ## 2. 进入下载模式
 
@@ -49,30 +62,41 @@ r2 应用 6.56 MB（0x68F000），占 10 MB 应用分区约 66%。字库与拼�
 pip install --upgrade esptool
 ```
 
-**首次烧录 / 从 r1 升级（必须先整片擦除，会清掉板子上原来的固件和数据）：**
+### A. 全新安装（清空全部数据）
 
-Windows（把 COM5 换成你的端口）：
-```bat
-esptool.py --chip esp32c5 -p COM5 erase_flash
-esptool.py --chip esp32c5 -p COM5 -b 460800 write_flash 0x0 kobi-os-fw-r2-merged.bin
-```
-
-macOS（把端口换成 `ls /dev/cu.usbmodem*` 看到的那个）：
 ```bash
-esptool.py --chip esp32c5 -p /dev/cu.usbmodem1101 erase_flash
-esptool.py --chip esp32c5 -p /dev/cu.usbmodem1101 -b 460800 write_flash 0x0 kobi-os-fw-r2-merged.bin
+esptool.py --chip esp32c5 -p <端口> erase_flash
+esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash 0x0 kobi-os-fw-r3-merged.bin
 ```
 
-> 新版 esptool（v5）命令名也可写成 `esptool --chip esp32c5 -p ... write-flash 0x0 ...`。
+Windows 端口写 `COM5` 这类，macOS 写 `/dev/cu.usbmodem1101` 这类。也可以用分开的 bin（效果相同）：
 
-**用分开的 bin 烧录（效果相同）：**
 ```bash
 esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
-  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r2-app.bin
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r3-app.bin
 ```
 
-**已经是 r2 之后再小版本升级（分区表不变时）**：可以只烧 `0x20000 kobi-os-fw-r2-app.bin`，保留设置和数据。
-**从 r1 升到 r2 不能这样做**：r1 的分区表是 7 MB 应用分区，r2 应用放不进去，而且 storage 分区位置变了。请按上面的整片烧录。
+### B. 从 r2 升级（保留设置和数据，**不要** erase_flash）
+
+```bash
+# macOS / Linux
+sh upgrade-r2-to-r3.sh /dev/cu.usbmodem1101
+```
+```bat
+REM Windows
+upgrade-r2-to-r3.bat COM5
+```
+
+脚本等价于：
+
+```bash
+esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r3-app.bin
+```
+
+只写 bootloader、分区表、ota_data、coredump（空白）和 app；NVS（0x9000）与 /data（0x1420000 起）不动。升级后第一次开机会把旧版放在 NVS 里的 API Key 迁移到 `/data/ai.json` 并从 NVS 删除（服务商配置不变）。
+
+> 新版 esptool（v5）命令名也可写成 `esptool --chip esp32c5 -p ... write-flash ...`。
 
 烧完按一下 RESET 或重新插拔 USB。
 
@@ -80,11 +104,10 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 
 1. 从乐鑫官网下载**最新版** Flash Download Tool（旧版本的芯片列表里没有 ESP32-C5，选不到就说明版本太旧）。
 2. 打开后 ChipType 选 **ESP32-C5**，WorkMode 选 Develop，LoadMode 选 USB。
-3. 在第一行勾选 `kobi-os-fw-r2-merged.bin`，地址填 **0x0**；其它行全部不勾。
-   （或者用四个分开的文件：0x2000 / 0x8000 / 0xF000 / 0x20000，见上表。）
+3. **全新安装**：第一行勾选 `kobi-os-fw-r3-merged.bin`，地址 **0x0**，其它行不勾；先点 **ERASE**，再点 **START**。
+   **r2 升级**：不要点 ERASE，勾选五行：`bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`coredump-blank.bin` @0x12000、`kobi-os-fw-r3-app.bin` @0x20000，点 START。
 4. SPI SPEED 选 80MHz，SPI MODE 选 **DIO**，FLASH SIZE 选 32MB（若无此项选 256Mbit）。
-5. COM 选设备端口，BAUD 选 460800。
-6. 第一次烧录或从 r1 升级，先点 **ERASE**，完成后再点 **START**。显示「完成」后按 RESET。
+5. COM 选设备端口，BAUD 选 460800。显示「完成」后按 RESET。
 
 ## 5. 首次开机配置
 
@@ -98,7 +121,7 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 ## 6. BOOT 键：熄屏 / 屏幕方向翻转
 
 - **短按 BOOT**：熄屏 / 唤醒。
-- **开机后长按 BOOT 约 2 秒**：屏幕方向旋转 180°（显示和触摸一起转），设备自动重启后生效，设置会被记住；再长按一次转回来。
+- **开机后长按 BOOT**：屏幕上出现进度「继续按住翻转屏幕 · 松手取消」，按满约 2 秒屏幕方向旋转 180°（显示和触摸一起转），设备自动重启后生效，设置会被记住；中途松手取消。
 
 > 不要在按 RESET 或插电的那一刻按住 BOOT：BOOT（GPIO28）同时是芯片的下载模式引脚，那样会进入烧录模式、屏幕不亮。万一进了下载模式，松开 BOOT 再按一下 RESET 即可。
 
@@ -118,12 +141,19 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 . /path/to/esp-idf/export.sh          # ESP-IDF v5.5.4
 cd kobi-fw
 idf.py set-target esp32c5             # 第一次
-idf.py build                          # 新增/删除字体文件后要 idf.py reconfigure（字体用 GLOB 收集）
-python tools/make_dist.py <构建目录>    # 生成 dist/ 下的分开 bin、合并镜像并校验偏移
+idf.py reconfigure build              # 新增/删除源文件或字体后必须 reconfigure（用 GLOB 收集）
+python tools/make_dist.py <构建目录>    # 生成 dist/r3/：分开 bin、合并镜像、偏移校验、升级脚本、flash/src zip、RELEASE-r3.json
 idf.py -p <端口> flash monitor
 ```
 
 ## 9. 校验
 
-`SHA256SUMS.txt` 列出 dist 里五个 bin 的 SHA-256。Windows：`certutil -hashfile kobi-os-fw-r2-merged.bin SHA256`；macOS：`shasum -a 256 kobi-os-fw-r2-merged.bin`。
-合并镜像在 0x2000 / 0x8000 / 0xF000 / 0x20000 处的内容已逐字节核对，与四个分开的 bin 完全一致，其余空隙为 0xFF。
+`SHA256SUMS.txt` 列出各 bin 的 SHA-256：`sha256sum -c SHA256SUMS.txt`（macOS：`shasum -a 256 -c SHA256SUMS.txt`；Windows：`certutil -hashfile <文件> SHA256` 逐个对照）。
+合并镜像在 0x2000 / 0x8000 / 0xF000 / 0x20000 处的内容已逐字节核对，与分开的 bin 完全一致，其余空隙为 0xFF。
+
+## 10. 安全相关（正式发布前必须处理）
+
+- **OTA 签名用的是开发密钥**：固件里内置的公钥 `main/ota_pub.pem` 对应开发私钥（`tools/ota_keys/dev_private.pem`，不进 git）。任何拿到这把开发私钥的人都能签出被设备接受的更新。正式发布前：生成自己的 ECDSA-P256 密钥对 → 替换 `main/ota_pub.pem` → 重新编译 → 用 `python tools/ota_sign.py <app.bin> <版本> <URL> <你的私钥>` 生成更新元数据。
+- **未开启 Flash 加密和 NVS 加密，未开启 Secure Boot**：拿到板子的人可以用 esptool 读出 Flash，包括 `/data/ai.json` 里的 API Key 和 NVS 里的 Wi-Fi 密码。开启加密是一次性的 eFuse 操作，需要上板确认流程后再做，r3 没有动。
+- **bootloader 需重烧**：r3 开启了应用回滚，r2→r3 升级时 bootloader 必须一起烧（升级脚本已包含）。只烧 app 的话新固件能跑，但 OTA 失败后无法自动回滚到旧版。
+- 系统更新页目前没有更新服务器；签名校验、回滚和「健康检查通过才确认新版」的逻辑在主机测试里验证过，未上板。
