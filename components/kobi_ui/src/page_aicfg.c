@@ -350,7 +350,7 @@ static void form_draw(void)
         lv_obj_set_style_radius(r, 12, 0); lv_obj_set_style_bg_color(r, T.sc_high, 0); lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
         lv_obj_set_style_pad_hor(r, 10, 0);
         lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_t *l = kui_label(r, F.kind == F_STT ? "识别后自动发送" : "流式合成", F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
+        lv_obj_t *l = kui_label(r, F.kind == F_STT ? "自动发送" : "流式合成", F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
         kui_switch(r, F.voice.stream, sw_cb, NULL);
         lv_obj_add_event_cb(r, sw_row_cb, LV_EVENT_CLICKED, NULL);
         if (same && 0) {

@@ -423,7 +423,7 @@ static void stt_cb(const char *text, const char *err, void *ud)
         render();
         return;
     }
-    if (!g_ai.stt.stream) { ST = S_IDLE; render(); kui_keyboard_open("确认识别结果", text, false, stt_edit_done, NULL); return; }   /* 「识别后自动发送」关闭：先确认再发送 */
+    if (!g_ai.stt.stream) { ST = S_IDLE; render(); kui_keyboard_open("确认识别结果", text, false, stt_edit_done, NULL); return; }   /* 「自动发送」（识别后自动发送）关闭：先确认再发送 */
     ask(text, true);
 }
 static void rec_finish(bool cancel)

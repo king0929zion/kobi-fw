@@ -10,3 +10,6 @@ dist/*.zip
 dist/r1/
 tools/ota_keys/
 dist/r2/
+dist/r3/*
+!dist/r3/SHA256SUMS.txt
+!dist/r3/RELEASE-r3.json

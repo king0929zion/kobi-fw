@@ -79,7 +79,7 @@ static void personal_create(lv_obj_t *root, void *p)
     const kui_page_def_t *const P[] = {&PAGE_APPEARANCE, &PAGE_KNAME, &PAGE_PERSONA, &PAGE_VOICE};
     kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
     /* r3：第 5 张卡「角色装饰」在下方，页面可上下滑动（首屏保持原型的 2×2） */
-    kui_bcard(root, "sparkle", "角色装饰", 'r', &PAGE_DECO, 12, 240 - 12 + 8, 296, 56, true);
+    kui_bcard(root, "sparkle", "角色装饰", 'r', &PAGE_DECO, 12, 240 + 4, 296, 56, true);   /* 放在首屏之下（上滑可见），首屏与原型一致 */
     lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_pad_bottom(root, 12, 0);
 }
