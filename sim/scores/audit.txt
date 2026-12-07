@@ -4,17 +4,17 @@ AUDIT light-02-ai: 对象 33 个，阴影/描边违规 0 处
 AUDIT light-03-apps: 对象 64 个，阴影/描边违规 0 处
 AUDIT light-04-control: 对象 40 个，阴影/描边违规 0 处
 AUDIT light-05-notif: 对象 14 个，阴影/描边违规 0 处
-AUDIT light-06-clock: 对象 17 个，阴影/描边违规 0 处
-AUDIT light-07-weather: 对象 150 个，阴影/描边违规 0 处
-AUDIT light-08-notes: 对象 28 个，阴影/描边违规 0 处
-AUDIT light-09-noteEdit: 对象 20 个，阴影/描边违规 0 处
-AUDIT light-10-timer: 对象 23 个，阴影/描边违规 0 处
-AUDIT light-11-timerSet: 对象 26 个，阴影/描边违规 0 处
-AUDIT light-12-calendar: 对象 128 个，阴影/描边违规 0 处
+AUDIT light-06-clock: 对象 14 个，阴影/描边违规 0 处
+AUDIT light-07-weather: 对象 151 个，阴影/描边违规 0 处
+AUDIT light-08-notes: 对象 26 个，阴影/描边违规 0 处
+AUDIT light-09-noteEdit: 对象 29 个，阴影/描边违规 0 处
+AUDIT light-10-timer: 对象 22 个，阴影/描边违规 0 处
+AUDIT light-11-timerSet: 对象 166 个，阴影/描边违规 0 处
+AUDIT light-12-calendar: 对象 132 个，阴影/描边违规 0 处
 AUDIT light-13-eventEdit: 对象 37 个，阴影/描边违规 0 处
 AUDIT light-14-calc: 对象 183 个，阴影/描边违规 0 处
-AUDIT light-15-pomo: 对象 31 个，阴影/描边违规 0 处
-AUDIT light-16-pomoSet: 对象 43 个，阴影/描边违规 0 处
+AUDIT light-15-pomo: 对象 28 个，阴影/描边违规 0 处
+AUDIT light-16-pomoSet: 对象 38 个，阴影/描边违规 0 处
 AUDIT light-17-draw: 对象 33 个，阴影/描边违规 0 处
 AUDIT light-18-drawGallery: 对象 16 个，阴影/描边违规 0 处
 AUDIT light-19-store: 对象 109 个，阴影/描边违规 0 处
@@ -29,7 +29,7 @@ AUDIT light-27-persona: 对象 33 个，阴影/描边违规 0 处
 AUDIT light-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT light-29-aisvc: 对象 22 个，阴影/描边违规 0 处
 AUDIT light-30-models: 对象 18 个，阴影/描边违规 0 处
-AUDIT light-31-defmodel: 对象 18 个，阴影/描边违规 0 处
+AUDIT light-31-defmodel: 对象 17 个，阴影/描边违规 0 处
 AUDIT light-32-voicesvc: 对象 16 个，阴影/描边违规 0 处
 AUDIT light-33-stt: 对象 34 个，阴影/描边违规 0 处
 AUDIT light-34-tts: 对象 34 个，阴影/描边违规 0 处
@@ -37,11 +37,11 @@ AUDIT light-35-memory: 对象 16 个，阴影/描边违规 0 处
 AUDIT light-36-chats: 对象 16 个，阴影/描边违规 0 处
 AUDIT light-37-ltm: 对象 28 个，阴影/描边违规 0 处
 AUDIT light-38-network: 对象 16 个，阴影/描边违规 0 处
-AUDIT light-39-wifi: 对象 45 个，阴影/描边违规 0 处
-AUDIT light-40-bt: 对象 20 个，阴影/描边违规 0 处
+AUDIT light-39-wifi: 对象 44 个，阴影/描边违规 0 处
+AUDIT light-40-bt: 对象 42 个，阴影/描边违规 0 处
 AUDIT light-41-display: 对象 34 个，阴影/描边违规 0 处
-AUDIT light-42-storage: 对象 53 个，阴影/描边违规 0 处
-AUDIT light-43-about: 对象 92 个，阴影/描边违规 0 处
+AUDIT light-42-storage: 对象 43 个，阴影/描边违规 0 处
+AUDIT light-43-about: 对象 95 个，阴影/描边违规 0 处
 AUDIT light-44-update: 对象 14 个，阴影/描边违规 0 处
 AUDIT light-45-keyboard: 对象 96 个，阴影/描边违规 0 处
 AUDIT light-46-kbpw: 对象 96 个，阴影/描边违规 0 处
@@ -59,17 +59,17 @@ AUDIT dark-02-ai: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-03-apps: 对象 64 个，阴影/描边违规 0 处
 AUDIT dark-04-control: 对象 40 个，阴影/描边违规 0 处
 AUDIT dark-05-notif: 对象 17 个，阴影/描边违规 0 处
-AUDIT dark-06-clock: 对象 17 个，阴影/描边违规 0 处
-AUDIT dark-07-weather: 对象 150 个，阴影/描边违规 0 处
-AUDIT dark-08-notes: 对象 28 个，阴影/描边违规 0 处
-AUDIT dark-09-noteEdit: 对象 20 个，阴影/描边违规 0 处
-AUDIT dark-10-timer: 对象 23 个，阴影/描边违规 0 处
-AUDIT dark-11-timerSet: 对象 26 个，阴影/描边违规 0 处
-AUDIT dark-12-calendar: 对象 128 个，阴影/描边违规 0 处
+AUDIT dark-06-clock: 对象 14 个，阴影/描边违规 0 处
+AUDIT dark-07-weather: 对象 151 个，阴影/描边违规 0 处
+AUDIT dark-08-notes: 对象 26 个，阴影/描边违规 0 处
+AUDIT dark-09-noteEdit: 对象 29 个，阴影/描边违规 0 处
+AUDIT dark-10-timer: 对象 22 个，阴影/描边违规 0 处
+AUDIT dark-11-timerSet: 对象 166 个，阴影/描边违规 0 处
+AUDIT dark-12-calendar: 对象 132 个，阴影/描边违规 0 处
 AUDIT dark-13-eventEdit: 对象 37 个，阴影/描边违规 0 处
 AUDIT dark-14-calc: 对象 183 个，阴影/描边违规 0 处
-AUDIT dark-15-pomo: 对象 31 个，阴影/描边违规 0 处
-AUDIT dark-16-pomoSet: 对象 43 个，阴影/描边违规 0 处
+AUDIT dark-15-pomo: 对象 28 个，阴影/描边违规 0 处
+AUDIT dark-16-pomoSet: 对象 38 个，阴影/描边违规 0 处
 AUDIT dark-17-draw: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-18-drawGallery: 对象 16 个，阴影/描边违规 0 处
 AUDIT dark-19-store: 对象 109 个，阴影/描边违规 0 处
@@ -84,7 +84,7 @@ AUDIT dark-27-persona: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT dark-29-aisvc: 对象 22 个，阴影/描边违规 0 处
 AUDIT dark-30-models: 对象 18 个，阴影/描边违规 0 处
-AUDIT dark-31-defmodel: 对象 18 个，阴影/描边违规 0 处
+AUDIT dark-31-defmodel: 对象 17 个，阴影/描边违规 0 处
 AUDIT dark-32-voicesvc: 对象 16 个，阴影/描边违规 0 处
 AUDIT dark-33-stt: 对象 34 个，阴影/描边违规 0 处
 AUDIT dark-34-tts: 对象 34 个，阴影/描边违规 0 处
@@ -92,11 +92,11 @@ AUDIT dark-35-memory: 对象 16 个，阴影/描边违规 0 处
 AUDIT dark-36-chats: 对象 16 个，阴影/描边违规 0 处
 AUDIT dark-37-ltm: 对象 28 个，阴影/描边违规 0 处
 AUDIT dark-38-network: 对象 16 个，阴影/描边违规 0 处
-AUDIT dark-39-wifi: 对象 45 个，阴影/描边违规 0 处
-AUDIT dark-40-bt: 对象 20 个，阴影/描边违规 0 处
+AUDIT dark-39-wifi: 对象 44 个，阴影/描边违规 0 处
+AUDIT dark-40-bt: 对象 42 个，阴影/描边违规 0 处
 AUDIT dark-41-display: 对象 34 个，阴影/描边违规 0 处
-AUDIT dark-42-storage: 对象 53 个，阴影/描边违规 0 处
-AUDIT dark-43-about: 对象 92 个，阴影/描边违规 0 处
+AUDIT dark-42-storage: 对象 43 个，阴影/描边违规 0 处
+AUDIT dark-43-about: 对象 95 个，阴影/描边违规 0 处
 AUDIT dark-44-update: 对象 14 个，阴影/描边违规 0 处
 AUDIT dark-45-keyboard: 对象 96 个，阴影/描边违规 0 处
 AUDIT dark-46-kbpw: 对象 96 个，阴影/描边违规 0 处
@@ -109,12 +109,12 @@ AUDIT dark-overlay-banner: 对象 34 个，阴影/描边违规 0 处
 AUDIT dark-keyboard-open: 对象 100 个，阴影/描边违规 0 处
 AUDIT dark-keyboard-pinyin: 对象 150 个，阴影/描边违规 0 处
 AUDIT dark-after-home: 对象 15 个，阴影/描边违规 0 处
-FPS desktop-idle: 1000 ms 内刷新 37 帧（LVGL 定时 37.0 fps），送屏 10887 像素/帧，主机渲染 0.50 ms/帧
-FPS desk-to-apps: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 75671 像素/帧，主机渲染 0.87 ms/帧
-FPS sub-transition-in: 600 ms 内刷新 20 帧（LVGL 定时 33.3 fps），送屏 76800 像素/帧，主机渲染 0.80 ms/帧
-FPS sub-transition-back: 600 ms 内刷新 29 帧（LVGL 定时 48.3 fps），送屏 55315 像素/帧，主机渲染 0.83 ms/帧
-FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52711 像素/帧，主机渲染 1.10 ms/帧
-FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 0.97 ms/帧
-FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.36 ms/帧
-FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.45 ms/帧
-FPS desk-to-ai: 600 ms 内刷新 28 帧（LVGL 定时 46.7 fps），送屏 55886 像素/帧，主机渲染 0.62 ms/帧
+FPS desktop-idle: 1000 ms 内刷新 37 帧（LVGL 定时 37.0 fps），送屏 10887 像素/帧，主机渲染 0.60 ms/帧
+FPS desk-to-apps: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 75671 像素/帧，主机渲染 0.99 ms/帧
+FPS sub-transition-in: 600 ms 内刷新 20 帧（LVGL 定时 33.3 fps），送屏 76800 像素/帧，主机渲染 0.94 ms/帧
+FPS sub-transition-back: 600 ms 内刷新 29 帧（LVGL 定时 48.3 fps），送屏 55315 像素/帧，主机渲染 0.98 ms/帧
+FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52711 像素/帧，主机渲染 1.31 ms/帧
+FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 1.12 ms/帧
+FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.38 ms/帧
+FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.47 ms/帧
+FPS desk-to-ai: 600 ms 内刷新 28 帧（LVGL 定时 46.7 fps），送屏 55886 像素/帧，主机渲染 0.67 ms/帧

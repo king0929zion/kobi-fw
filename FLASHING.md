@@ -1,6 +1,8 @@
-# Kobi OS 固件 r3.1 烧录说明
+# Kobi OS 固件 r3.2 烧录说明
 
-> r3.1 = r3 + 角色装饰左右镜像（贴纸图像水平翻转、水平偏移与旋转取反；Kobi 眼睛朝右，参考图角色眼睛朝左）。分区表、bootloader、数据布局与 r3 相同。**已是 r3 的板子**也用下面 B 的升级脚本（或只写 0x20000 的 app），设置与 /data 保留。
+> r3.2 = r3.1 + 对照 HTML 原型逐页修复界面（天气、时钟、计时器/番茄钟、计算器、日历、便签、控制中心、商店、个性化、存储、关于设备、Wi-Fi/蓝牙、显示与声音、默认模型等页面的字号、间距、量尺；西文/数字改用 DejaVu Sans）。**只改了界面**：分区表、bootloader 配置、NVS 与 /data 数据格式与 r3 / r3.1 完全相同。
+> **从 r2、r3、r3.1 升级**都用下面 B 的升级脚本 `upgrade-to-r3.2.sh` / `.bat`，设置、Wi-Fi、配对和 /data 里的便签、日程、画作、聊天都保留；已是 r3 或 r3.1 的板子也可以只写 0x20000 的 app（效果相同）。
+> **r3.2 同样未经真机验证。**
 
 适用硬件：微雪（Waveshare）**ESP32-C5-Touch-LCD-2.8**（模组 ESP32-C5-WROOM-1-N32R8：32 MB Flash、8 MB PSRAM）。
 固件基于 ESP-IDF v5.5.4 编译，目标芯片 esp32c5。
@@ -11,28 +13,28 @@
 
 | 你的板子现在是 | 用法 | 会不会清数据 |
 |---|---|---|
-| 出厂固件、r1、或想彻底重装 | **A. 全新安装**：`erase_flash` 后从 **0x0** 烧 `kobi-os-fw-r3.1-merged.bin` | 清空全部（设置、Wi-Fi、配对、便签、日程、画作、聊天） |
-| 已经是 r2 或 r3 | **B. 升级到 r3.1**：运行 `upgrade-to-r3.1.sh` / `.bat` | **保留** NVS（设置、Wi-Fi、蓝牙配对）和 /data（便签、日程、画作、聊天） |
+| 出厂固件、r1、或想彻底重装 | **A. 全新安装**：`erase_flash` 后从 **0x0** 烧 `kobi-os-fw-r3.2-merged.bin` | 清空全部（设置、Wi-Fi、配对、便签、日程、画作、聊天） |
+| 已经是 r2、r3 或 r3.1 | **B. 升级到 r3.2**：运行 `upgrade-to-r3.2.sh` / `.bat` | **保留** NVS（设置、Wi-Fi、蓝牙配对）和 /data（便签、日程、画作、聊天） |
 
-**为什么 r2 升级不能直接烧合并镜像**：合并镜像从 0x0 一直写到应用末尾（0x7030E0），中间空隙填 0xFF，**NVS 分区（0x9000–0xEFFF）正好在这段里，会被抹成空白**（`tools/make_dist.py` 每次构建都会核实并打印这一点）。/data（FAT，0x1420000 起）不在合并镜像范围内，但全新安装前的 `erase_flash` 会把它一起擦掉。
+**为什么 r2 升级不能直接烧合并镜像**：合并镜像从 0x0 一直写到应用末尾（0x763060），中间空隙填 0xFF，**NVS 分区（0x9000–0xEFFF）正好在这段里，会被抹成空白**（`tools/make_dist.py` 每次构建都会核实并打印这一点）。/data（FAT，0x1420000 起）不在合并镜像范围内，但全新安装前的 `erase_flash` 会把它一起擦掉。
 
 **为什么 r2→r3 要重烧 bootloader**：r3 开启了应用回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`），r2 的 bootloader 不支持；只烧 app 会导致 OTA 回滚逻辑失效。分区表也要重烧（r3 在 phy_init 与 ota_0 之间原本空着的 0x12000 处加了 56 KiB coredump 分区；nvs、otadata、ota_0、ota_1、storage 的偏移和大小与 r2 完全相同，所以数据能保留）。
 
-## 1. 产物一览（`dist/r3/`，烧录包 `kobi-os-fw-r3.1-flash.zip` 里是同一批文件）
+## 1. 产物一览（`dist/r3/`，烧录包 `kobi-os-fw-r3.2-flash.zip` 里是同一批文件）
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `kobi-os-fw-r3.1-merged.bin` | **0x0** | 合并镜像，全新安装用（会覆盖 NVS） |
+| `kobi-os-fw-r3.2-merged.bin` | **0x0** | 合并镜像，全新安装用（会覆盖 NVS） |
 | `bootloader.bin` | 0x2000 | 二级引导（ESP32-C5 的引导程序在 0x2000，不是 0x0）；r3 开了回滚，需要重烧 |
 | `partition-table.bin` | 0x8000 | 分区表（r3 加 coredump） |
 | `ota_data_initial.bin` | 0xF000 | OTA 选择数据（让设备从 ota_0 启动） |
 | `coredump-blank.bin` | 0x12000 | 56 KiB 的 0xFF，升级时把新 coredump 分区写成空白 |
-| `kobi-os-fw-r3.1-app.bin` | 0x20000 | 应用程序（7.22 MB，占 10 MB 应用分区约 69%） |
-| `upgrade-to-r3.1.sh` / `.bat` | — | r2→r3 保数据升级脚本 |
+| `kobi-os-fw-r3.2-app.bin` | 0x20000 | 应用程序（7.26 MB，0x743060，占 10 MB 应用分区约 73%） |
+| `upgrade-to-r3.2.sh` / `.bat` | — | r2 / r3 / r3.1 → r3.2 保数据升级脚本 |
 | `README-flash.txt` | — | 两种用法速查 |
 | `SHA256SUMS.txt` | — | 校验值 |
-| `RELEASE-r3.1.json` | — | 发布记录：版本、板型、git 提交、sdkconfig/分区表摘要、测试结果、是否真机验证、合并镜像覆盖范围 |
-| `kobi-fw-r3.1-src.zip` | — | 源码（git archive） |
+| `RELEASE-r3.2.json` | — | 发布记录：版本、板型、git 提交、sdkconfig/分区表摘要、测试结果、是否真机验证、合并镜像覆盖范围 |
+| `kobi-fw-r3.2-src.zip` | — | 源码（git archive） |
 
 Flash 参数：SPI 模式 DIO（引导程序启动后自动切换 QIO）、80 MHz、32 MB。
 
@@ -68,32 +70,32 @@ pip install --upgrade esptool
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> erase_flash
-esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash 0x0 kobi-os-fw-r3.1-merged.bin
+esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash 0x0 kobi-os-fw-r3.2-merged.bin
 ```
 
 Windows 端口写 `COM5` 这类，macOS 写 `/dev/cu.usbmodem1101` 这类。也可以用分开的 bin（效果相同）：
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
-  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r3.1-app.bin
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r3.2-app.bin
 ```
 
-### B. 从 r2 升级（保留设置和数据，**不要** erase_flash）
+### B. 从 r2 / r3 / r3.1 升级（保留设置和数据，**不要** erase_flash）
 
 ```bash
 # macOS / Linux
-sh upgrade-to-r3.1.sh /dev/cu.usbmodem1101
+sh upgrade-to-r3.2.sh /dev/cu.usbmodem1101
 ```
 ```bat
 REM Windows
-upgrade-to-r3.1.bat COM5
+upgrade-to-r3.2.bat COM5
 ```
 
 脚本等价于：
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
-  0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r3.1-app.bin
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r3.2-app.bin
 ```
 
 只写 bootloader、分区表、ota_data、coredump（空白）和 app；NVS（0x9000）与 /data（0x1420000 起）不动。升级后第一次开机会把旧版放在 NVS 里的 API Key 迁移到 `/data/ai.json` 并从 NVS 删除（服务商配置不变）。
@@ -106,8 +108,8 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 
 1. 从乐鑫官网下载**最新版** Flash Download Tool（旧版本的芯片列表里没有 ESP32-C5，选不到就说明版本太旧）。
 2. 打开后 ChipType 选 **ESP32-C5**，WorkMode 选 Develop，LoadMode 选 USB。
-3. **全新安装**：第一行勾选 `kobi-os-fw-r3.1-merged.bin`，地址 **0x0**，其它行不勾；先点 **ERASE**，再点 **START**。
-   **r2 升级**：不要点 ERASE，勾选五行：`bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`coredump-blank.bin` @0x12000、`kobi-os-fw-r3.1-app.bin` @0x20000，点 START。
+3. **全新安装**：第一行勾选 `kobi-os-fw-r3.2-merged.bin`，地址 **0x0**，其它行不勾；先点 **ERASE**，再点 **START**。
+   **从 r2 / r3 / r3.1 升级**：不要点 ERASE，勾选五行：`bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`coredump-blank.bin` @0x12000、`kobi-os-fw-r3.2-app.bin` @0x20000，点 START。
 4. SPI SPEED 选 80MHz，SPI MODE 选 **DIO**，FLASH SIZE 选 32MB（若无此项选 256Mbit）。
 5. COM 选设备端口，BAUD 选 460800。显示「完成」后按 RESET。
 
@@ -144,7 +146,7 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 cd kobi-fw
 idf.py set-target esp32c5             # 第一次
 idf.py reconfigure build              # 新增/删除源文件或字体后必须 reconfigure（用 GLOB 收集）
-python tools/make_dist.py <构建目录>    # 生成 dist/r3/：分开 bin、合并镜像、偏移校验、升级脚本、flash/src zip、RELEASE-r3.1.json
+python tools/make_dist.py <构建目录>    # 生成 dist/r3/：分开 bin、合并镜像、偏移校验、升级脚本、flash/src zip、RELEASE-r3.2.json
 idf.py -p <端口> flash monitor
 ```
 
