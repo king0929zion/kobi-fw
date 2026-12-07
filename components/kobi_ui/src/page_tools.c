@@ -165,7 +165,10 @@ static void timer_draw(lv_timer_t *t)
     int L = timer_left_ms();
     fmt_dur(b, sizeof b, (L + 999) / 1000);
     lv_label_set_text(s_tt, b);
-    lv_obj_set_style_text_font(s_tt, strlen(b) > 5 ? &kobi_font_d26 : &kobi_font_d42, 0);
+    lv_obj_set_style_text_font(s_tt, strlen(b) > 5 ? &kobi_font_d26 : &kobi_font_d38, 0);
+    /* r3.2：原型 .tt 38px、字距 −1.2，圆环中心 x=92、基线 128（相对 s_left 原点 14,46） */
+    lv_obj_update_layout(s_tt);
+    kui_place_baseline(s_tt, 78 - lv_obj_get_width(s_tt) / 2, strlen(b) > 5 ? 124 - 46 : 128 - 46);
     ring_set(s_ring, TS.st == T_IDLE ? 1 : (float)L / (TS.dur * 1000), TS.st == T_RUN);
     if (TS.st == T_RUN) {
         struct tm tm; hal_time_now(&tm);
@@ -173,7 +176,16 @@ static void timer_draw(lv_timer_t *t)
         snprintf(b, sizeof b, "%02d:%02d", mm / 60 % 24, mm % 60);
     }
     lv_label_set_text(s_ts, TS.st == T_RUN ? b : TS.st == T_PAUSE ? "已暂停" : "设置");
-    if (s_ts_ic) { kui_icon_set(s_ts_ic, TS.st == T_RUN ? "bell" : "edit", 11); if (TS.st == T_PAUSE) lv_obj_add_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN); lv_obj_align_to(s_ts_ic, s_ts, LV_ALIGN_OUT_LEFT_MID, -3, 0); }
+    if (s_ts_ic) {
+        kui_icon_set(s_ts_ic, TS.st == T_RUN ? "bell" : "edit", 11);
+        bool ic = TS.st != T_PAUSE;
+        if (!ic) lv_obj_add_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_ts_ic, LV_OBJ_FLAG_HIDDEN);
+        /* 原型 .ts：图标 11px + 3px + 文字，整体以圆环中心居中，文字基线 148.5 */
+        lv_obj_update_layout(s_ts);
+        int w = lv_obj_get_width(s_ts) + (ic ? 14 : 0), x0 = 78 - w / 2;
+        lv_obj_set_pos(s_ts_ic, x0, 139 - 46);
+        kui_place_baseline(s_ts, x0 + (ic ? 14 : 0), 148 - 46);
+    }
     if ((int)TS.st != s_last_state) {
         s_last_state = TS.st;
         bool run = TS.st == T_RUN;
@@ -235,15 +247,23 @@ static void tmr_create(lv_obj_t *root, void *p)
     lv_obj_add_flag(tb, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(tb, 120, 80); lv_obj_center(tb);
     lv_obj_add_event_cb(tb, timer_set_cb, LV_EVENT_CLICKED, NULL);
-    s_tt = kui_label(tb, "", &kobi_font_d42, T.on_surface); lv_obj_align(s_tt, LV_ALIGN_CENTER, 0, -8);
-    s_ts = kui_label(tb, "", &kobi_font_b10, T.on_surface_var); lv_obj_align(s_ts, LV_ALIGN_CENTER, 4, 22);
-    s_ts_ic = kui_icon(tb, "edit", 11, T.on_surface_var); lv_obj_align_to(s_ts_ic, s_ts, LV_ALIGN_OUT_LEFT_MID, -3, 0);
-    lv_obj_t *rc = kui_obj(root);
-    lv_obj_set_pos(rc, 186, 77); lv_obj_set_size(rc, 118, 130);
-    lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(rc, 10, 0);
-    s_main = xbtn(rc, "play", "开始", 118, 72, true, timer_main, &s_main_ic, &s_main_l);
-    lv_obj_set_flex_flow(s_main, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(s_main, 1, 0); lv_obj_set_style_text_font(s_main_l, &kobi_font_b12, 0);
-    s_reset = xbtn(rc, "restart", "重置", 118, 40, false, timer_reset, NULL, NULL);
+    lv_obj_set_size(tb, 156, 156); lv_obj_set_pos(tb, 0, 0);
+    s_tt = kui_label(tb, "", &kobi_font_d38, T.on_surface);
+    lv_obj_set_style_text_letter_space(s_tt, -1, 0);
+    s_ts = kui_label(tb, "", &kobi_font_b11, T.on_surface_var);
+    s_ts_ic = kui_icon(tb, "edit", 11, T.on_surface_var);
+    /* 原型量尺：主按钮 (187,77) 118×72，图标 26px 中心 (246,104)，「开始」12px 基线 131；副按钮 (187,159) 118×40，图标 18 在 (221.5,172)，文字基线 185 */
+    s_main = xbtn(root, "play", "开始", 118, 72, true, timer_main, &s_main_ic, &s_main_l);
+    lv_obj_set_pos(s_main, 187, 77); lv_obj_set_layout(s_main, LV_LAYOUT_NONE);
+    lv_obj_set_style_text_font(s_main_l, &kobi_font_b12, 0);
+    lv_obj_set_pos(s_main_ic, 234 - 187, 92 - 77);
+    lv_obj_update_layout(s_main_l);
+    kui_place_baseline(s_main_l, 59 - lv_obj_get_width(s_main_l) / 2, 131 - 77);
+    lv_obj_t *rsl;
+    s_reset = xbtn(root, "restart", "重置", 118, 40, false, timer_reset, NULL, &rsl);
+    lv_obj_set_pos(s_reset, 187, 159); lv_obj_set_layout(s_reset, LV_LAYOUT_NONE);
+    lv_obj_set_pos(lv_obj_get_child(s_reset, 0), 221 - 187, 172 - 159);
+    kui_place_baseline(rsl, 245 - 187, 185 - 159);
     s_last_state = -1;
     timer_draw(NULL);
     s_draw = lv_timer_create(timer_draw, 200, NULL);
@@ -252,7 +272,65 @@ static void timer_destroy(void) { lv_timer_delete(s_draw); ring_free(s_ring); s_
 const kui_page_def_t PAGE_TIMER = {"timer", tmr_create, timer_destroy, false};
 
 /* ================= 时长设置：三个滚轮共用一条横贯的选中带 ================= */
-static lv_obj_t *s_r[3], *s_ok;
+static lv_obj_t *s_ok;
+/* r3.2：原型 mkWheel 复刻（替代 lv_roller）：行高 34、选中行居中于 73；离中心 d 行的数字缩到 1−0.1·min(d,2)（用 22/20/18px 三档字号代替缩放，
+ * 不生成离屏图层）、不透明度 1−0.32·min(d,2.4)；选中行 600 字重、on-primary-container 色；上下 28% 渐隐（原型 mask） */
+typedef struct { lv_obj_t *box; lv_obj_t *it[60]; int n, sel; float off; int base_y; float base_off; } wheel_t;
+static wheel_t s_wh[3];
+static void wheel_draw(wheel_t *w)
+{
+    const int H = 180, IH = 34, C = 73;
+    for (int i = 0; i < w->n; i++) {
+        lv_obj_t *l = w->it[i];
+        float y = C + i * IH - w->off;
+        if (y < -IH || y > H) { lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN); continue; }
+        lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
+        float dist = fabsf(y - C) / IH; bool sel = dist < .5f;
+        float sc = 1 - (dist < 2 ? dist : 2) * .1f;
+        const lv_font_t *f = sel ? &kobi_font_w22b : sc > .95f ? &kobi_font_d22 : sc > .85f ? &kobi_font_d20 : &kobi_font_d18;
+        lv_obj_set_style_text_font(l, f, 0);
+        lv_obj_set_style_text_color(l, sel ? T.on_primary_c : T.on_surface_var, 0);
+        float op = 1 - (dist < 2.4f ? dist : 2.4f) * .32f;
+        float cy = y + IH / 2.f, m = cy < H * .28f ? cy / (H * .28f) : cy > H * .72f ? (H - cy) / (H * .28f) : 1;   /* 原型 .wc 渐隐 */
+        if (m < 0) m = 0;
+        lv_obj_set_style_text_opa(l, (lv_opa_t)(255 * op * m), 0);
+        lv_obj_update_layout(l);
+        /* 基线：未缩放时 y+24.6，按行中心缩放 */
+        int bl = (int)lroundf(cy + (22.6f - 17) * sc);   /* 量尺校正：比按字体度量估算高 2px */
+        kui_place_baseline(l, 34 - lv_obj_get_width(l) / 2, bl);
+    }
+}
+static void wheel_ev(lv_event_t *e)
+{
+    wheel_t *w = (wheel_t *)lv_event_get_user_data(e);
+    lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) { w->base_y = p.y; w->base_off = w->off; }
+    else if (c == LV_EVENT_PRESSING) {
+        float o = w->base_off - (p.y - w->base_y);
+        if (o < -34) o = -34; if (o > w->n * 34) o = w->n * 34;
+        w->off = o; wheel_draw(w);
+    } else if (c == LV_EVENT_RELEASED) {
+        int i;
+        if (LV_ABS(p.y - w->base_y) < 6) { lv_area_t a; lv_obj_get_coords(w->box, &a); i = w->sel + (int)lroundf((p.y - a.y1 - 73 - 17) / 34.f); }
+        else i = (int)lroundf(w->off / 34);
+        if (i < 0) i = 0; if (i >= w->n) i = w->n - 1;
+        w->sel = i; w->off = i * 34.f; wheel_draw(w);
+        lv_obj_send_event(w->box, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+}
+static void wheel_make(wheel_t *w, lv_obj_t *p, int x, int y, int n, int sel)
+{
+    w->box = kui_obj(p); lv_obj_set_pos(w->box, x, y); lv_obj_set_size(w->box, 80, 180);
+    lv_obj_add_flag(w->box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(w->box, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    w->n = n; w->sel = sel; w->off = sel * 34.f;
+    for (int i = 0; i < n; i++) { char b[4]; snprintf(b, sizeof b, "%02d", i); w->it[i] = kui_label(w->box, b, &kobi_font_d22, T.on_surface_var); }
+    lv_obj_add_event_cb(w->box, wheel_ev, LV_EVENT_PRESSED, w);
+    lv_obj_add_event_cb(w->box, wheel_ev, LV_EVENT_PRESSING, w);
+    lv_obj_add_event_cb(w->box, wheel_ev, LV_EVENT_RELEASED, w);
+    wheel_draw(w);
+}
 static char OPT24[24 * 3 + 1], OPT60[60 * 3 + 1];
 static void build_opts(void)
 {
@@ -263,13 +341,13 @@ static void build_opts(void)
 static void tset_chk(lv_event_t *e)
 {
     (void)e;
-    int tot = lv_roller_get_selected(s_r[0]) * 3600 + lv_roller_get_selected(s_r[1]) * 60 + lv_roller_get_selected(s_r[2]);
+    int tot = s_wh[0].sel * 3600 + s_wh[1].sel * 60 + s_wh[2].sel;
     if (tot) lv_obj_remove_state(s_ok, LV_STATE_DISABLED); else lv_obj_add_state(s_ok, LV_STATE_DISABLED);
 }
 static void tset_ok(lv_event_t *e)
 {
     (void)e;
-    int tot = lv_roller_get_selected(s_r[0]) * 3600 + lv_roller_get_selected(s_r[1]) * 60 + lv_roller_get_selected(s_r[2]);
+    int tot = s_wh[0].sel * 3600 + s_wh[1].sel * 60 + s_wh[2].sel;
     if (tot > 0) { TS.dur = tot; hal_kv_set_i32("timer_dur", tot); if (TS.st == T_IDLE) TS.remain_ms = tot * 1000; }
     nav_back();
 }
@@ -302,18 +380,24 @@ static void tset_create(lv_obj_t *root, void *p)
     kui_bar(root, "设置时长", &right);
     s_ok = kui_ibtn(right, "check", 20, IB_FILLED, tset_ok, NULL);
     lv_obj_set_style_opa(s_ok, 97, LV_STATE_DISABLED);
+    /* 原型 .tset：左右 24、顶 44、高 180；选中带 (24,117) 272×34 圆角 17；三列各宽 80、间距 16；单位 10.5px/600、透明 .7，右缘距列右 14；冒号 20px/600、透明 .45 */
     lv_obj_t *band = kui_obj(root);
-    lv_obj_set_size(band, 248, 34); lv_obj_set_pos(band, 36, 40 + 98 - 17);
+    lv_obj_set_size(band, 272, 34); lv_obj_set_pos(band, 24, 117);
     lv_obj_set_style_radius(band, 17, 0); lv_obj_set_style_bg_color(band, T.primary_c, 0); lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
-    lv_obj_t *row = kui_obj(root);
-    lv_obj_set_pos(row, 36, 40); lv_obj_set_size(row, 248, 196);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     int d = TS.dur;
-    s_r[0] = roller(row, OPT24, d / 3600); s_r[1] = roller(row, OPT60, d % 3600 / 60); s_r[2] = roller(row, OPT60, d % 60);
+    wheel_make(&s_wh[0], root, 24, 44, 24, d / 3600); wheel_make(&s_wh[1], root, 120, 44, 60, d % 3600 / 60); wheel_make(&s_wh[2], root, 216, 44, 60, d % 60);
+    for (int i = 0; i < 3; i++) lv_obj_add_event_cb(s_wh[i].box, tset_chk, LV_EVENT_VALUE_CHANGED, NULL);
     const char *u[] = {"时", "分", "秒"};
-    for (int i = 0; i < 3; i++) { lv_obj_t *l = kui_label(band, u[i], &kobi_font_r11, T.on_primary_c); lv_obj_set_pos(l, i * 87 + 58, 10); }
-    for (int i = 0; i < 2; i++) { lv_obj_t *l = kui_label(band, ":", &kobi_font_b14, T.on_primary_c); lv_obj_set_pos(l, i * 87 + 79, 6); }
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *l = kui_label(root, u[i], &kobi_font_b11, T.on_primary_c); lv_obj_set_style_text_opa(l, 178, 0);
+        lv_obj_update_layout(l);
+        kui_place_baseline(l, 24 + i * 96 + 66 - lv_obj_get_width(l), 137);
+    }
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *l = kui_label(root, ":", &kobi_font_b20d, T.on_primary_c); lv_obj_set_style_text_opa(l, 115, 0);
+        lv_obj_update_layout(l);
+        kui_place_baseline(l, (i ? 208 : 112) - lv_obj_get_width(l) / 2, 139);
+    }
     tset_chk(NULL);
 }
 const kui_page_def_t PAGE_TIMERSET = {"timerSet", tset_create, NULL, false};
@@ -347,11 +431,13 @@ static void pomo_draw(lv_timer_t *t)
             bool done = full || i < n, cur = !full && i == n && foc;
             lv_obj_t *d = kui_obj(s_rd);
             lv_obj_set_size(d, cur ? 14 : 6, 6); lv_obj_set_style_radius(d, 3, 0);
-            lv_obj_set_style_bg_color(d, done || cur ? (foc ? T.tertiary : T.secondary) : T.outline_var, 0);
+            /* 原型 .rd i.c：tertiary 45% 混 outline-var；.d：tertiary */
+            lv_color_t ac = foc ? T.tertiary : T.secondary;
+            lv_obj_set_style_bg_color(d, done ? ac : cur ? lv_color_mix(ac, T.outline_var, 115) : T.outline_var, 0);
             lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
         }
         bool run = PS.st == T_RUN;
-        kui_icon_set(s_pmain_ic, run ? "pause" : "play", 18);
+        kui_icon_set(s_pmain_ic, run ? "pause" : "play", 20);
         lv_label_set_text(s_pmain_l, run ? "暂停" : PS.st == T_PAUSE ? "继续" : "开始");
         lv_obj_set_style_radius(s_pmain, run ? 16 : 24, 0);
         if (s_pk) {
@@ -422,24 +508,26 @@ static void pomo_create(lv_obj_t *root, void *p)
     s_pring = ring_create(rw, 144, 6, T.tertiary, 1.5f, 15);
     s_pk = kobi_create(root, 104);
     kobi_set_pos(s_pk, 86, 131, 1);
-    lv_obj_t *rc = kui_obj(root);
-    lv_obj_set_pos(rc, 172, 66); lv_obj_set_size(rc, 140, 160);
-    lv_obj_set_flex_flow(rc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(rc, 10, 0);
-    lv_obj_t *phr = kui_obj(rc); lv_obj_set_size(phr, lv_pct(100), 22);
-    lv_obj_set_flex_flow(phr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(phr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(phr, 8, 0);
-    s_ph = kui_label(phr, "", &kobi_font_b12, T.on_tertiary_c);
-    lv_obj_set_style_bg_opa(s_ph, LV_OPA_COVER, 0); lv_obj_set_style_radius(s_ph, 9, 0);
-    lv_obj_set_style_pad_hor(s_ph, 8, 0); lv_obj_set_style_pad_ver(s_ph, 2, 0);
-    s_rd = kui_obj(phr); lv_obj_set_size(s_rd, LV_SIZE_CONTENT, 6);
+    /* r3.2 按原型量尺：阶段胶囊 (172,65) 高 26、圆角 13、左右 11；轮次点 x=228 起 y=75；时间 46px 字距 −1.6 起点 170、基线 140；
+     * 主按钮 (172,159) 83×48，图标 20 在 (187,173)，文字 13px 基线 187；重置 (263,159) 45×48，图标 (275,173) */
+    s_ph = kui_label(root, "", &kobi_font_b12, T.on_tertiary_c);
+    lv_obj_set_style_bg_opa(s_ph, LV_OPA_COVER, 0); lv_obj_set_style_radius(s_ph, 13, 0);
+    lv_obj_set_style_pad_hor(s_ph, 11, 0); lv_obj_set_height(s_ph, 26);
+    lv_obj_set_style_pad_top(s_ph, (26 - kobi_font_b12.line_height) / 2, 0);
+    lv_obj_set_pos(s_ph, 172, 65);
+    s_rd = kui_obj(root); lv_obj_set_size(s_rd, LV_SIZE_CONTENT, 6); lv_obj_set_pos(s_rd, 228, 75);
     lv_obj_set_flex_flow(s_rd, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(s_rd, 4, 0);
-    s_tm = kui_label(rc, "", &kobi_font_d46, T.on_surface);
-    lv_obj_t *br = kui_obj(rc); lv_obj_set_size(br, lv_pct(100), 48);
-    lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(br, 8, 0);
-    lv_obj_set_style_margin_top(br, 14, 0);
-    s_pmain = xbtn(br, "play", "开始", 83, 47, true, pomo_main, &s_pmain_ic, &s_pmain_l);
-    lv_obj_t *rs = xbtn(br, "restart", NULL, 47, 47, false, pomo_reset, NULL, NULL);
-    (void)rs;
+    s_tm = kui_label(root, "", &kobi_font_d46, T.on_surface);
+    lv_obj_set_style_text_letter_space(s_tm, -2, 0);
+    kui_place_baseline(s_tm, 170, 140);
+    s_pmain = xbtn(root, "play", "开始", 83, 48, true, pomo_main, &s_pmain_ic, &s_pmain_l);
+    lv_obj_set_pos(s_pmain, 172, 159); lv_obj_set_layout(s_pmain, LV_LAYOUT_NONE);
+    kui_icon_set(s_pmain_ic, "play", 20); lv_obj_set_pos(s_pmain_ic, 187 - 172, 173 - 159);
+    lv_obj_set_style_text_font(s_pmain_l, &kobi_font_b13, 0);
+    kui_place_baseline(s_pmain_l, 213 - 172, 187 - 159);
+    lv_obj_t *rs = xbtn(root, "restart", NULL, 45, 48, false, pomo_reset, NULL, NULL);
+    lv_obj_set_pos(rs, 263, 159); lv_obj_set_layout(rs, LV_LAYOUT_NONE);
+    kui_icon_set(lv_obj_get_child(rs, 0), "restart", 20); lv_obj_set_pos(lv_obj_get_child(rs, 0), 275 - 263, 173 - 159);
     s_pomo_phase_end = pomo_phase_end;
     s_pkey = -1; s_pt = 4;
     pomo_draw(NULL);
@@ -458,6 +546,7 @@ static void ps_cb(lv_event_t *e)
     int *dst = k == 0 ? &PS.focus : k == 1 ? &PS.shortb : &PS.longb;
     *dst = v;
     char b[8]; snprintf(b, sizeof b, "%d", v); lv_label_set_text(s_pv[k], b);
+    { lv_obj_t *u = (lv_obj_t *)lv_obj_get_user_data(s_pv[k]); if (u) { lv_obj_update_layout(s_pv[k]); lv_obj_set_x(s_pv[k], lv_obj_get_x(u) - 3 - lv_obj_get_width(s_pv[k])); } }
     if (PS.st == T_IDLE && (int)PS.ph == k) PS.remain_ms = pomo_len_ms();
     if (lv_event_get_code(e) == LV_EVENT_READY) { hal_kv_set_i32("pomo_f", PS.focus); hal_kv_set_i32("pomo_s", PS.shortb); hal_kv_set_i32("pomo_l", PS.longb); }
 }
@@ -466,21 +555,21 @@ static void pset_create(lv_obj_t *root, void *p)
     (void)p;
     svc_init();
     kui_bar(root, "专注设置", NULL);
-    lv_obj_t *b = kui_obj(root);
-    lv_obj_set_pos(b, 18, 47); lv_obj_set_size(b, 284, 192);
-    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(b, 0, 0);
+    /* r3.2 按原型量尺：三行行距 58.9；标签 12.5px/600 x=20 基线 64；数值 17px/600 + 「分钟」11px 右缘 300；
+     * 滑条轨道 (18,79) 高 12、手柄 4×26；行间分隔线 y=100 / 159（outline-var 50%）；底注 10.5px 居中，图标 12px */
     const char *lab[] = {"专注", "短休息", "长休息"};
     int vals[] = {PS.focus, PS.shortb, PS.longb}, mn[] = {5, 1, 5}, mx[] = {60, 30, 45};
     for (int i = 0; i < 3; i++) {
-        lv_obj_t *h = kui_obj(b); lv_obj_set_size(h, lv_pct(100), 24);
-        lv_obj_t *l = kui_label(h, lab[i], &kobi_font_b12, T.on_surface); lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_t *u = kui_label(h, "分钟", &kobi_font_r11, T.on_surface_var); lv_obj_align(u, LV_ALIGN_RIGHT_MID, 0, 2);
+        int y0 = (int)lroundf(i * 58.9f);
+        lv_obj_t *l = kui_label(root, lab[i], &kobi_font_b12, T.on_surface); kui_place_baseline(l, 20, 64 + y0);
+        lv_obj_t *u = kui_label(root, "分钟", &kobi_font_r11, T.on_surface_var);
+        lv_obj_update_layout(u); kui_place_baseline(u, 300 - lv_obj_get_width(u), 64 + y0);
         char vb[8]; snprintf(vb, sizeof vb, "%d", vals[i]);
-        s_pv[i] = kui_label(h, vb, &kobi_font_b16, i == 0 ? T.tertiary : T.secondary);
-        lv_obj_align_to(s_pv[i], u, LV_ALIGN_OUT_LEFT_BOTTOM, -3, 1);
-        lv_obj_t *s = kui_slider(b, 284, (vals[i] - mn[i]) * 100 / (mx[i] - mn[i]), NULL, ps_cb, (void *)(intptr_t)i);
-        lv_obj_set_height(s, 28);
-        /* 细轨道 + tertiary/secondary 配色 */
+        s_pv[i] = kui_label(root, vb, &kobi_font_b17d, i == 0 ? T.tertiary : T.secondary);
+        lv_obj_update_layout(s_pv[i]); kui_place_baseline(s_pv[i], 300 - lv_obj_get_width(u) - 3 - lv_obj_get_width(s_pv[i]), 65 + y0);
+        lv_obj_set_user_data(s_pv[i], u);
+        lv_obj_t *s = kui_slider(root, 284, (vals[i] - mn[i]) * 100 / (mx[i] - mn[i]), NULL, ps_cb, (void *)(intptr_t)i);
+        lv_obj_set_pos(s, 18, 71 + y0); lv_obj_set_height(s, 28);
         lv_color_t a = i == 0 ? T.tertiary : T.secondary, bb = i == 0 ? T.tertiary_c : T.secondary_c;
         for (uint32_t k = 0; k < lv_obj_get_child_count(s); k++) {
             lv_obj_t *c = lv_obj_get_child(s, k);
@@ -489,13 +578,12 @@ static void pset_create(lv_obj_t *root, void *p)
             if (k == 2) { lv_obj_set_y(c, 12); lv_obj_set_style_bg_color(c, a, 0); }
             if (k == 3) { lv_obj_set_height(c, 26); lv_obj_set_y(c, 1); lv_obj_set_style_bg_color(c, a, 0); }
         }
-        if (i < 2) { lv_obj_t *ln = kui_obj(b); lv_obj_set_size(ln, lv_pct(100), 1); lv_obj_set_style_bg_color(ln, T.outline_var, 0); lv_obj_set_style_bg_opa(ln, 120, 0); lv_obj_set_style_margin_ver(ln, 3, 0); }
+        if (i < 2) { lv_obj_t *ln = kui_obj(root); lv_obj_set_pos(ln, 18, 100 + y0); lv_obj_set_size(ln, 284, 1); lv_obj_set_style_bg_color(ln, T.outline_var, 0); lv_obj_set_style_bg_opa(ln, 128, 0); }
     }
-    lv_obj_t *nr = kui_obj(b); lv_obj_set_size(nr, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_top(nr, 3, 0);
-    lv_obj_set_flex_flow(nr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(nr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(nr, 4, 0);
-    kui_icon(nr, "restart", 11, T.on_surface_var);
-    kui_label(nr, "每完成 4 轮专注，进入一次长休息", &kobi_font_r11, T.on_surface_var);
+    lv_obj_t *nt = kui_label(root, "每完成 4 轮专注，进入一次长休息", &kobi_font_r11, T.on_surface_var);
+    lv_obj_update_layout(nt);
+    int nw = 12 + 4 + lv_obj_get_width(nt), nx = 160 - nw / 2;
+    lv_obj_t *ni = kui_icon(root, "restart", 12, T.on_surface_var); lv_obj_set_pos(ni, nx, 225);
+    kui_place_baseline(nt, nx + 16, 234);
 }
 const kui_page_def_t PAGE_POMOSET = {"pomoSet", pset_create, NULL, false};

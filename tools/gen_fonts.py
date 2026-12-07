@@ -33,7 +33,7 @@ jobs=[
 ]
 digits='0123456789:°.-+−% '
 calcset='0123456789.+-−×÷=()[]{}√π∠°^²³⁻¹ⁿ/,:;!|eEsincotaglbxyABCDEFMRrSv ±≈≤≥∞_·…%错误'
-big=[('kobi_font_r26','Regular',26,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_r28','Regular',28,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d42','Regular',42,digits),('kobi_font_d24','Regular',24,'0123456789:.-−+/ MBKG'),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits),('kobi_font_d14','Regular',14,digits),('kobi_font_d32','Regular',32,'°')]
+big=[('kobi_font_r26','Regular',26,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_r28','Regular',28,calcset+'abcdefghijklmnopqrstuvwxyz'),('kobi_font_d22','Regular',22,'0123456789:.-−+/ MBKG'),('kobi_font_d26','Regular',26,digits),('kobi_font_d42','Regular',42,digits),('kobi_font_d24','Regular',24,'0123456789:.-−+/ MBKG'),('kobi_font_d38','Regular',38,digits),('kobi_font_d46','Regular',46,digits),('kobi_font_d62','Regular',62,digits),('kobi_font_l76','Light',76,digits),('kobi_font_d14','Regular',14,digits),('kobi_font_d32','Regular',32,'°'),('kobi_font_w22b','Bold',22,'0123456789:'),('kobi_font_d20','Regular',20,'0123456789:'),('kobi_font_d18','Regular',18,'0123456789:'),('kobi_font_b20d','Bold',20,'0123456789:'),('kobi_font_b17d','Bold',17,'0123456789')]
 procs=[]
 DJ_R='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'; DJ_B='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 LATIN_EXTRA='°·±×÷−'

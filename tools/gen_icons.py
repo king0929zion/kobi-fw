@@ -6,7 +6,7 @@ from PIL import Image
 import io
 HTML='file:///workspace/work/kobi-os/kobi-os-m3e.html?bare=1&k=1&noboot=1&shoot=1&page=desktop'
 OUT=sys.argv[1]
-LINE_SIZES=[14,16,18,20,22,24]
+LINE_SIZES=[11,12,14,16,18,20,22,24,26]
 W_KINDS=['sun','part','cloud','rain','night','snow']
 W_SIZES=[20,24,46]
 async def main():

@@ -2,6 +2,7 @@
 #include "kui.h"
 #include "cJSON.h"
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -698,6 +699,9 @@ extern void weather_cache_clear(void);
 static lv_obj_t *s_stb;
 static void storage_draw(void);
 static void clean_cb(lv_event_t *e) { (void)e; weather_cache_clear(); kui_toast("已清理临时缓存"); storage_draw(); }
+/* r3.2：模拟器/测试注入的示意容量（与原型同一组数值）。真机始终读真实数值；注入时按原型标注「容量为示意」 */
+static bool s_st_demo; static uint64_t s_st_demo_v[6];
+void storage_inject(const uint64_t v[6]) { s_st_demo = v != NULL; if (v) memcpy(s_st_demo_v, v, sizeof s_st_demo_v); }
 static void storage_draw(void)
 {
     if (!s_stb) return;
@@ -711,51 +715,70 @@ static void storage_draw(void)
         {"聊天与记忆", fsize("chats.json") + fsize("ltm.json") + fsize("ai.json"), T.secondary},
         {"临时缓存", fsize("wx_cache.json"), T.rose},
     };
-    uint64_t used = 0, total = st.flash_total ? st.flash_total : 32u * 1024 * 1024;
+    uint64_t total = st.flash_total ? st.flash_total : 32u * 1024 * 1024;
+    if (s_st_demo) { for (int i = 0; i < 6; i++) C[i].b = s_st_demo_v[i]; total = 32u * 1024 * 1024; }
+    uint64_t used = 0;
     for (int i = 0; i < 6; i++) used += C[i].b;
     char a[24], t[24], r[40];
-    lv_obj_t *hd = kui_obj(s_stb); lv_obj_set_size(hd, lv_pct(100), 32); lv_obj_set_style_margin_top(hd, 2, 0);
+    /* 按原型量尺（sim/proto_rects.py storage）绝对定位；s_stb 顶在 y=40、左右留 14 */
+    const int Y0 = 40, X0 = 14;
     fmt_size(a, sizeof a, used); fmt_size(t, sizeof t, total);
-    lv_obj_t *big = kui_label(hd, a, &kobi_font_d24, T.on_surface); lv_obj_align(big, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *big = kui_label(s_stb, a, &kobi_font_d24, T.on_surface);
+    kui_place_baseline(big, 0, 66 - Y0);
+    lv_obj_update_layout(big);
     char tt[32]; snprintf(tt, sizeof tt, "/ %s", t);
-    lv_obj_t *tl = kui_label(hd, tt, F_BODY_M, T.on_surface_var); lv_obj_align_to(tl, big, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -3);
+    lv_obj_t *tl = kui_label(s_stb, tt, F_BODY_M, T.on_surface_var);
+    kui_place_baseline(tl, lv_obj_get_width(big) + 5, 66 - Y0);
     fmt_size(a, sizeof a, total > used ? total - used : 0); snprintf(r, sizeof r, "剩余 %s", a);
-    lv_obj_t *rl = kui_label(hd, r, F_BODY_S, T.on_surface_var); lv_obj_align(rl, LV_ALIGN_RIGHT_MID, 0, 2);
-    /* 分段条：各段宽度按占比（最小 0.8%），2px 间隔，末段为剩余 */
-    lv_obj_t *bar = kui_obj(s_stb); lv_obj_set_size(bar, lv_pct(100), 14);
-    lv_obj_set_style_margin_top(bar, 6, 0); lv_obj_set_style_margin_bottom(bar, 6, 0);
-    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(bar, 2, 0);
+    lv_obj_t *rl = kui_label(s_stb, r, F_BODY_S, T.on_surface_var);
+    lv_obj_update_layout(rl);
+    kui_place_baseline(rl, 294 - lv_obj_get_width(rl), 66 - Y0);
+    /* 分段条：原型 flex 比例（各段最小 0.8%），2px 间隔，末段为剩余；按像素累加避免取整误差 */
+    double fr[7], sum = 0;
     for (int i = 0; i < 7; i++) {
-        double fr = i < 6 ? (double)C[i].b / total : (double)(total > used ? total - used : 0) / total;
-        if (i < 6 && fr < .008) fr = .008;
-        lv_obj_t *sg = kui_obj(bar); lv_obj_set_height(sg, 14); lv_obj_set_flex_grow(sg, (uint8_t)LV_MAX(1, (int)(fr * 250)));
+        fr[i] = i < 6 ? (double)C[i].b / total : (double)(total > used ? total - used : 0) / total;
+        if (i < 6 && fr[i] < .008) fr[i] = .008;
+        sum += fr[i];
+    }
+    double avail = 292 - 2 * 6, acc = 0;
+    for (int i = 0; i < 7; i++) {
+        int xa = (int)lround(acc / sum * avail) + 2 * i; acc += fr[i];
+        int xb = (int)lround(acc / sum * avail) + 2 * i;
+        lv_obj_t *sg = kui_obj(s_stb); lv_obj_set_pos(sg, xa, 80 - Y0); lv_obj_set_size(sg, LV_MAX(1, xb - xa), 14);
         lv_obj_set_style_radius(sg, i < 6 ? 3 : 7, 0);
         lv_obj_set_style_bg_color(sg, i < 6 ? C[i].c : T.sc_highest, 0); lv_obj_set_style_bg_opa(sg, LV_OPA_COVER, 0);
     }
-    lv_obj_t *lg = kui_obj(s_stb); lv_obj_set_size(lg, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_row(lg, 1, 0); lv_obj_set_style_pad_column(lg, 12, 0);
+    /* 图例：两列（左列 14–154，右列 166–306），行距 18.5，11.5px */
     for (int i = 0; i < 6; i++) {
-        lv_obj_t *it = kui_obj(lg); lv_obj_set_size(it, 140, 18);
-        lv_obj_set_flex_flow(it, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(it, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(it, 6, 0);
-        lv_obj_t *dt = kui_obj(it); lv_obj_set_size(dt, 8, 8); lv_obj_set_style_radius(dt, 4, 0); lv_obj_set_style_bg_color(dt, C[i].c, 0); lv_obj_set_style_bg_opa(dt, LV_OPA_COVER, 0);
-        lv_obj_t *nl = kui_label(it, C[i].n, F_BODY_M, T.on_surface); lv_obj_set_flex_grow(nl, 1);
-        fmt_size(a, sizeof a, C[i].b); kui_label(it, a, F_BODY_M, T.on_surface_var);
+        int cx = (i % 2) ? 166 - X0 : 0, by = 113 - Y0 + (int)lround((i / 2) * 18.5);
+        lv_obj_t *dt = kui_obj(s_stb); lv_obj_set_size(dt, 8, 8); lv_obj_set_pos(dt, cx, by - 7);
+        lv_obj_set_style_radius(dt, 4, 0); lv_obj_set_style_bg_color(dt, C[i].c, 0); lv_obj_set_style_bg_opa(dt, LV_OPA_COVER, 0);
+        lv_obj_t *nl = kui_label(s_stb, C[i].n, F_BODY_M, T.on_surface);
+        kui_place_baseline(nl, cx + 13, by);
+        fmt_size(a, sizeof a, C[i].b);
+        lv_obj_t *vl = kui_label(s_stb, a, F_BODY_M, T.on_surface_var);
+        lv_obj_update_layout(vl);
+        kui_place_baseline(vl, cx + 140 - lv_obj_get_width(vl), by);
     }
-    lv_obj_t *br = kui_obj(s_stb); lv_obj_set_size(br, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(br, 10, 0);
-    lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(br, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(br, 8, 0);
-    lv_obj_t *cb = kui_btn(br, "refresh", "清理临时缓存", BTN_TONAL, clean_cb, NULL);
-    if (C[5].b < 1) lv_obj_add_state(cb, LV_STATE_DISABLED);
+    lv_obj_t *cb = kui_btn(s_stb, "refresh", "清理临时缓存", BTN_TONAL, clean_cb, NULL);
+    lv_obj_set_pos(cb, 0, 165 - Y0);
+    lv_obj_set_style_translate_x(cb, 0, 0);
+    if (C[5].b < 2048) lv_obj_add_state(cb, LV_STATE_DISABLED);
+    lv_obj_update_layout(cb);
     char note[64];
-    if (st.sd_present) { fmt_size(a, sizeof a, st.sd_total - st.sd_free); fmt_size(t, sizeof t, st.sd_total); snprintf(note, sizeof note, "SD 卡 %s / %s", a, t); }
+    if (s_st_demo) snprintf(note, sizeof note, "容量为示意");
+    else if (st.sd_present) { fmt_size(a, sizeof a, st.sd_total - st.sd_free); fmt_size(t, sizeof t, st.sd_total); snprintf(note, sizeof note, "SD 卡 %s / %s", a, t); }
     else snprintf(note, sizeof note, "未插入 SD 卡");
-    lv_obj_t *nl = kui_label(br, note, &kobi_font_r11, T.on_surface_var); lv_obj_set_style_text_opa(nl, 178, 0);
+    lv_obj_t *nl = kui_label(s_stb, note, &kobi_font_r11, T.on_surface_var); lv_obj_set_style_text_opa(nl, 178, 0);
+    lv_obj_update_layout(nl);
+    lv_obj_set_pos(nl, lv_obj_get_width(cb) + 8, 165 - Y0 + (34 - lv_obj_get_height(nl)) / 2);
 }
 static void storage_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "存储空间", NULL);
-    s_stb = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_hor(s_stb, 14, 0); lv_obj_set_style_pad_row(s_stb, 0, 0); lv_obj_set_style_pad_bottom(s_stb, 12, 0);
+    s_stb = kui_obj(root);
+    lv_obj_set_pos(s_stb, 14, 40); lv_obj_set_size(s_stb, 292, 200);
     storage_draw();
 }
 static void storage_destroy(void) { s_stb = NULL; }

@@ -91,7 +91,7 @@ static const lv_image_dsc_t *icon_dsc(const char *name, int size)
 {
     const uint8_t *m = kobi_icon_a8(name, size);
     if (!m) { /* 没有该尺寸时退回最接近的已生成尺寸 */
-        static const int SZ[] = {16, 18, 20, 22, 24};
+        static const int SZ[] = {11, 12, 14, 16, 18, 20, 22, 24, 26};
         int best = -1;
         for (unsigned i = 0; i < sizeof SZ / sizeof SZ[0]; i++)
             if (kobi_icon_a8(name, SZ[i]) && (best < 0 || abs(SZ[i] - size) < abs(best - size))) best = SZ[i];
@@ -201,7 +201,7 @@ lv_obj_t *kui_btn(lv_obj_t *parent, const char *icon, const char *txt, btn_style
     lv_obj_set_style_opa(b, 97, LV_STATE_DISABLED);
     lv_obj_set_style_transition(b, tr(), 0);
     lv_obj_set_style_transition(b, tr(), LV_STATE_PRESSED);
-    if (icon) kui_icon(b, icon, 18, fg);
+    if (icon) kui_icon(b, icon, 16, fg);   /* r3.2：原型 .btn 内图标一律 16px */
     if (txt) { lv_obj_t *l = kui_label(b, txt, F_LABEL, fg); lv_obj_set_style_text_font(l, &kobi_font_b12, 0); }
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
@@ -230,6 +230,8 @@ lv_obj_t *kui_bar(lv_obj_t *page, const char *title, lv_obj_t **right)
     lv_obj_set_flex_grow(t, 1);
     lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
     lv_obj_set_style_pad_left(t, 2, 0);
+    /* r3.2：原型 .ttl 14.5px 在 x=42、文字基线比 LVGL 居中结果高 1px（逐页量尺一致：右 1、上 1） */
+    lv_obj_set_style_translate_x(t, 1, 0); lv_obj_set_style_translate_y(t, -1, 0);
     if (right) {
         lv_obj_t *r = kui_obj(bar);
         lv_obj_set_size(r, LV_SIZE_CONTENT, 36);
