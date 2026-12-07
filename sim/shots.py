@@ -5,7 +5,7 @@ from PIL import Image
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT=os.path.join(ROOT,'sim/shots')
 PAGES=[('01-desktop','home'),('02-ai','go ai'),('03-apps','go apps'),('04-control','go control'),('05-notif','go notif'),
- ('06-clock','go clock'),('07-weather','go weather'),('08-notes','go notes'),('09-noteEdit','go noteEdit'),('10-timer','go timer'),
+ ('06-clock','go clock'),('07-weather','go weather'),('08-notes','go notes'),('09-noteEdit','go noteEdit 1'),('10-timer','go timer'),
  ('11-timerSet','go timerSet'),('12-calendar','go calendar'),('13-eventEdit','go eventEdit'),('14-calc','go calc'),('15-pomo','go pomo'),
  ('16-pomoSet','go pomoSet'),('17-draw','go draw'),('18-drawGallery','go drawGallery'),('19-store','go store'),('20-storeDetail','go storeDetail'),
  ('21-storeSearch','go storeSearch'),('22-storeApps','go storeApps'),('23-settings','go settings'),('24-personal','go personal'),

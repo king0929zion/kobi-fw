@@ -128,7 +128,7 @@ void hal_device_info(hal_devinfo_t *o)
 {
     snprintf(o->chip, sizeof o->chip, "ESP32-C5 v1.2");
     snprintf(o->idf, sizeof o->idf, "v5.5.4");
-    snprintf(o->mac, sizeof o->mac, "模拟器");
+    snprintf(o->mac, sizeof o->mac, "D0:CF:26:12:09:37");   /* r3.2 公平对照：模拟 MAC，序列号与原型示例 KBC5-2612-0937 一致 */
     o->psram_total = 8u * 1024 * 1024; o->psram_free = 7300000; o->sram_free = 180000;
 }
 void hal_restart(void) {}

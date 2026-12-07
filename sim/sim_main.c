@@ -105,8 +105,9 @@ int main(int argc, char **argv)
             } else if (!strcmp(a, "kbpw")) {
                 kui_keyboard_open("Kobi-Home", "secret", true, NULL, NULL);
             } else {
-                const kui_page_def_t *p = page_by_id(a);
-                if (p) nav_go(p, NULL, VIA_SUB); else printf("未知页面 %s\n", a);
+                const kui_page_def_t *p = page_by_id(a); int prm = 0;
+                sscanf(line, "%*s %*s %d", &prm);   /* r3.2：可选页面参数（如 go noteEdit 1 = 原型拍摄模式打开第一条便签） */
+                if (p) nav_go(p, (void *)(intptr_t)prm, VIA_SUB); else printf("未知页面 %s\n", a);
             }
         }
         else if (!strcmp(cmd, "back")) nav_back();

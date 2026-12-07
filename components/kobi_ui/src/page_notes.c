@@ -265,16 +265,18 @@ static void ed_draw(void)
     lv_obj_t *t = kui_label(s_body, s_ed.title[0] ? s_ed.title : "标题", &kobi_font_b16, T.on_surface);
     if (!s_ed.title[0]) lv_obj_set_style_text_opa(t, 140, 0);
     lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_width(t, lv_pct(100));
-    lv_obj_set_style_pad_bottom(t, 6, 0);
+    lv_obj_set_height(t, 31); lv_obj_set_style_pad_top(t, 5, 0);   /* r3.2：原型标题区 30.9 高 */
     lv_obj_add_event_cb(t, ed_click, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
     for (int k = 0; k < s_ed.nb; k++) {
         blk_t *b = &s_ed.b[k];
         if (b->check) {
-            lv_obj_t *r = kui_obj(s_body); lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+            /* r3.2：原型待办行 32 高，勾选框 20 贴左（x=14），文字 x=46 */
+            lv_obj_t *r = kui_obj(s_body); lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_min_height(r, 32, 0);
             lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(r, 6, 0);
             lv_obj_t *cb = kui_ibtn(r, b->c ? "boxc" : "box", 20, IB_PLAIN, ed_check, (void *)(intptr_t)k);
-            lv_obj_set_size(cb, 32, 32);
-            if (b->c) lv_obj_set_style_image_recolor(lv_obj_get_child(cb, 0), T.primary, 0);
+            lv_obj_set_size(cb, 32, 32); lv_obj_set_style_margin_left(cb, -6, 0);
+            if (b->c) { lv_obj_set_style_image_recolor(lv_obj_get_child(cb, 0), T.primary, 0); lv_obj_t *ck = kui_icon(cb, "check", 14, T.on_primary); lv_obj_center(ck); }
             lv_obj_t *l = kui_label(r, b->v[0] ? b->v : "待办事项", F_BODY_L, T.on_surface);
             lv_obj_set_flex_grow(l, 1); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
             if (b->c) { lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_STRIKETHROUGH, 0); lv_obj_set_style_text_opa(l, 140, 0); }

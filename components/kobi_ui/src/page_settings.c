@@ -793,7 +793,9 @@ static void about_kv(lv_obj_t *l, const char *k, const char *v)
     lv_obj_t *r = kui_row(l, NULL, k, NULL, false, NULL, NULL);
     lv_obj_set_height(r, 36);
     lv_obj_t *t = lv_obj_get_child(r, 0); lv_obj_set_style_text_color(t, T.on_surface_var, 0);
-    lv_obj_t *vl = kui_label(r, v, &kobi_font_b12, T.on_surface); lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT); lv_obj_set_style_max_width(vl, 180, 0);
+    lv_obj_t *vl = kui_label(r, v, &kobi_font_b12, T.on_surface); lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT);
+    /* r3.2：值右对齐到行内边（原型值文字右缘 x=300；首末行的圆角补块会让内容宽度测量偏差，改为值列伸展 + 右对齐） */
+    lv_obj_set_flex_grow(t, 0); lv_obj_set_flex_grow(vl, 1); lv_obj_set_style_text_align(vl, LV_TEXT_ALIGN_RIGHT, 0);
 }
 static const char *const DATA_FILES[] = {"notes.json", "events.json", "arts.json", "draw_draft.json", "chats.json", "ltm.json", "ai.json", "apps_order.txt", "wx_cache.json", "bt_paired.json", NULL};
 /* 04：恢复出厂 = 清 Wi-Fi 驱动凭据、BLE 绑定、全部 NVS 与 /data，核对后重启（hal_factory_reset） */
@@ -829,7 +831,7 @@ static void about_create(lv_obj_t *root, void *p)
     char v[64];
     lv_obj_t *l = kui_list(b);
     snprintf(v, sizeof v, "%s 桌宠", g_set.kobi_name); about_kv(l, "设备名称", v);
-    about_kv(l, "型号", "ESP32-C5-Touch-LCD-2.8");
+    about_kv(l, "型号", "KP-C5");   /* r3.2：与原型一致显示产品型号；开发板型号移到「硬件」 */
     about_kv(l, "系统版本", "Kobi OS 固件 " KOBI_FW_VERSION);
     /* 序列号：由 Wi-Fi MAC 生成（与原型 KBC5-xxxx-xxxx 格式一致） */
     unsigned m[6] = {0}; sscanf(d.mac, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
@@ -843,6 +845,7 @@ static void about_create(lv_obj_t *root, void *p)
     kui_list_done(l2);
     kui_sec(b, "硬件");
     lv_obj_t *l3 = kui_list(b);
+    about_kv(l3, "开发板", "ESP32-C5-Touch-LCD-2.8");
     about_kv(l3, "芯片", d.chip);
     about_kv(l3, "ESP-IDF", d.idf);
     about_kv(l3, "Wi-Fi MAC", d.mac);
