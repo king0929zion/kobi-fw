@@ -1,5 +1,6 @@
 /* Kobi OS 无头模拟器：与固件同一份 UI 代码，虚拟时钟驱动，按脚本截图（PPM）并统计刷新数据量。
  * 用法：kobi_sim <script.txt> <outdir> */
+#include "kobi_voice.h"
 #include "lvgl.h"
 #include "kui.h"
 #include <stdio.h>
@@ -74,6 +75,7 @@ int main(int argc, char **argv)
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_ptr);
     hal_kv_set_i32("demo", 1);   /* r3：样例数据只在打开「演示数据」时加载；模拟器截图对照原型需要样例 */
+    { extern void kv_sim_port_init(void); kv_sim_port_init(); }   /* r4 语音：无网络无音频的端口 */
     kui_start();
     FILE *sc = fopen(argv[1], "r");
     if (!sc) { printf("无脚本\n"); return 1; }
@@ -87,6 +89,17 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }
         else if (!strcmp(cmd, "theme")) { sscanf(line, "%*s %127s", a); kui_set_theme(!strcmp(a, "dark")); step(50); }
         else if (!strcmp(cmd, "home")) { nav_home(); step(50); }
+        else if (!strcmp(cmd, "voicecfg")) {   /* r4：加一个通义千问服务商（示例 Key，界面只显示「已配置」） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            kui_ai_apply_prov("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "sk-sim-demo-0000", NULL); step(20);
+        }
+        else if (!strcmp(cmd, "vmode")) { extern kv_settings_t g_kvset; extern void kvui_settings_save(void); sscanf(line, "%*s %d", &x); g_kvset.mode = x; kvui_settings_save(); step(20); }
+        else if (!strcmp(cmd, "vev")) {        /* r4：注入语音事件（界面截图用）：vev <type> <state> <text> */
+            extern void ai_voice_event(const kv_event_t *e);
+            char t2[200] = {0}; int ty = 0, st = 0; sscanf(line, "%*s %d %d %199[^\n]", &ty, &st, t2);
+            kv_event_t ev = {.type = (kv_ev_type_t)ty, .state = (kv_state_t)st, .text = t2[0] ? t2 : NULL, .err = (kv_err_t)st};
+            ai_voice_event(&ev); step(30);
+        }
         else if (!strcmp(cmd, "go")) {
             sscanf(line, "%*s %127s", a);
             if (!strcmp(a, "ai") || !strcmp(a, "apps") || !strcmp(a, "control")) {

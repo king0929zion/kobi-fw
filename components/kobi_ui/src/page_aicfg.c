@@ -2,6 +2,7 @@
  * 多个 OpenAI 兼容服务商：添加、编辑、删除、切换默认、获取模型列表、测试连接；配置存 /data/ai.json。
  * 聊天记录：多会话，存 /data/chats.json，可查看、删除、清空。 */
 #include "kui.h"
+#include "kobi_voice.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +89,10 @@ static void voicesvc_create(lv_obj_t *root, void *p)
     static const char *const I[] = {"mic", "vol"}, *const N[] = {"STT 配置", "TTS 配置"};
     const kui_page_def_t *const P[] = {&PAGE_STT, &PAGE_TTS};
     kui_bento(root, I, N, "st", P, 2, 2, 1, false, 96, true);
+    /* r4：第 3 张卡「语音对话」放在首屏之下（上滑可见），首屏与原型一致（与「个性化 › 角色装饰」同样处理） */
+    kui_bcard(root, "chat", kv_str(KS_TITLE, g_set.ui_lang), 'p', &PAGE_VOICECHAT, 12, 240 + 4, 296, 56, true);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_pad_bottom(root, 12, 0);
 }
 const kui_page_def_t PAGE_VOICESVC = {"voicesvc", voicesvc_create, NULL, false};
 

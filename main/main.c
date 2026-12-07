@@ -83,6 +83,7 @@ void app_main(void)
     if (bsp_wifi_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi 驱动不可用");
     hal_boot_stage(BS_HAL);
     hal_esp_init();
+    hal_voice_init();
 
     hal_boot_stage(BS_UI);
     if (bsp_display_lock(UINT32_MAX)) {

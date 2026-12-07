@@ -184,6 +184,7 @@ void kui_start(void)
     s_saved = g_set;
     hal_time_set_tz(g_set.tz);
     kui_ai_load();       /* 多服务商配置（/data/ai.json），同步默认服务商到 g_set */
+    { extern void kvui_init(void); kvui_init(); }   /* r4 语音对话 */
     kui_noshadow_install();
     kui_theme_apply(g_set.theme == 1);
     lv_obj_t *scr = lv_screen_active();

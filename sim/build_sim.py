@@ -8,15 +8,15 @@ LV=os.path.join(ROOT,'managed_components/lvgl__lvgl')
 OUT=os.path.join(ROOT,'build-sim'); os.makedirs(OUT,exist_ok=True)
 OPT=os.environ.get('SIM_OPT','-O0')
 inc=['-I'+os.path.join(ROOT,'sim'),'-I'+LV,'-I'+os.path.join(ROOT,'components/kobi_ui/include'),'-I'+os.path.join(ROOT,'components/kobi_ui/src'),
-     '-I'+os.path.join(ROOT,'components/kobi_core/include'),'-I'+IDF+'/components/json/cJSON']
+     '-I'+os.path.join(ROOT,'components/kobi_core/include'),'-I'+os.path.join(ROOT,'components/kobi_voice/include'),'-I'+IDF+'/components/json/cJSON']
 flags=[OPT,'-g0','-fno-sanitize=undefined','-DLV_CONF_INCLUDE_SIMPLE=1','-DLV_LVGL_H_INCLUDE_SIMPLE=1','-w']
 srcs=[f for f in glob.glob(LV+'/src/**/*.c',recursive=True)]
 srcs+=glob.glob(ROOT+'/components/kobi_ui/src/*.c')+glob.glob(ROOT+'/components/kobi_ui/fonts/*.c')+glob.glob(ROOT+'/components/kobi_ui/assets/*.c')
-srcs+=glob.glob(ROOT+'/components/kobi_core/src/*.c')+[IDF+'/components/json/cJSON/cJSON.c']+glob.glob(ROOT+'/sim/*.c')
+srcs+=glob.glob(ROOT+'/components/kobi_core/src/*.c')+glob.glob(ROOT+'/components/kobi_voice/src/*.c')+[IDF+'/components/json/cJSON/cJSON.c']+glob.glob(ROOT+'/sim/*.c')
 def obj(s): return os.path.join(OUT,s.replace(ROOT,'').replace('/workspace','').strip('/').replace('/','_')+'.o')
 def comp(s):
     o=obj(s)
-    if os.path.exists(o) and os.path.getmtime(o)>os.path.getmtime(s) and not any(x in s for x in ('/kobi_ui/src/','/sim/','/kobi_core/')): return o,None
+    if os.path.exists(o) and os.path.getmtime(o)>os.path.getmtime(s) and not any(x in s for x in ('/kobi_ui/src/','/sim/','/kobi_core/','/kobi_voice/')): return o,None
     if os.path.exists(o) and os.path.getmtime(o)>os.path.getmtime(s) and '/fonts/' in s: return o,None
     r=subprocess.run([CC,'-c']+flags+inc+[s,'-o',o],capture_output=True,text=True)
     return o,(r.stderr if r.returncode else None)

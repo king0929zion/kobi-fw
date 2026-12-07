@@ -12,6 +12,7 @@
 #define REC_MAX_S 15
 extern SemaphoreHandle_t g_audio_mx;
 bool hal_audio_open(void);
+void hal_voice_init(void);     /* r4：注册 kobi_voice 音频操作 */
 void hal_play_pcm(const int16_t *pcm, size_t samples);
 /* 最近一次录音（共享缓存；上传前必须 clip_take 复制） */
 extern int16_t *g_rec; extern size_t g_rec_n;

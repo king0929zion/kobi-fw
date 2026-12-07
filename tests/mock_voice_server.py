@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Kobi r4 语音协议 mock 服务器（主机测试用）。
+
+一个端口同时提供：
+  * WebSocket  /api-ws/v1/inference                  —— DashScope Paraformer 实时识别 / CosyVoice 流式合成（run-task / continue-task / finish-task）
+  * WebSocket  /api-ws/v1/realtime?model=...         —— Qwen-Omni-Realtime（session.update / input_audio_buffer.* / response.* / function call）
+  * HTTP POST  /v1/chat/completions                   —— OpenAI 兼容流式（SSE，content 与 tool_calls 增量）
+回放的事件 JSON 结构照抄阿里云百炼、DeepSeek 官方文档示例（见 docs/VOICE-r4.md 的链接），只替换文字与音频。
+同时校验客户端请求是否符合文档（缺字段 / 未掩码 / 鉴权头缺失），违规写入 VIOLATION 行，测试读取后断言为 0。
+
+按 Key 选择场景：sk-ok 正常；sk-bad 401；sk-asrfail 识别 task-failed；sk-ttsfail 合成 task-failed；
+sk-silent 不回 task-started（超时）；sk-tool 对话先返回 tool_calls；sk-cut 流中途断开；sk-rtfail 实时 error 事件。
+"""
+import socket, threading, json, base64, hashlib, struct, sys, math, time, os
+
+LOG = sys.argv[2] if len(sys.argv) > 2 else '/tmp/kvmock.log'
+lock = threading.Lock()
+def log(msg):
+    with lock:
+        open(LOG, 'a').write(msg + '\n')
+def violation(msg): log('VIOLATION ' + msg)
+
+def pcm_tone(ms, rate=24000, f=440.0, amp=3000):
+    n = rate * ms // 1000
+    return b''.join(struct.pack('<h', int(amp * math.sin(2 * math.pi * f * i / rate))) for i in range(n))
+
+# ---------------- WebSocket 帧 ----------------
+def ws_send(c, op, data):
+    if isinstance(data, str): data = data.encode()
+    h = bytes([0x80 | op])
+    n = len(data)
+    if n < 126: h += bytes([n])
+    elif n < 65536: h += bytes([126]) + struct.pack('>H', n)
+    else: h += bytes([127]) + struct.pack('>Q', n)
+    c.sendall(h + data)
+def recv_exact(c, n, buf):
+    while len(buf[0]) < n:
+        d = c.recv(65536)
+        if not d: raise ConnectionError
+        buf[0] += d
+    out, buf[0] = buf[0][:n], buf[0][n:]
+    return out
+def ws_recv(c, buf):
+    """返回 (op, payload)；校验客户端掩码（RFC 6455 要求客户端帧必须掩码）"""
+    msg, mop = b'', None
+    while True:
+        b0, b1 = recv_exact(c, 2, buf)
+        fin, op, masked, n = b0 & 0x80, b0 & 0x0F, b1 & 0x80, b1 & 0x7F
+        if n == 126: n = struct.unpack('>H', recv_exact(c, 2, buf))[0]
+        elif n == 127: n = struct.unpack('>Q', recv_exact(c, 8, buf))[0]
+        if not masked: violation('client frame not masked')
+        mk = recv_exact(c, 4, buf) if masked else b'\0\0\0\0'
+        p = bytearray(recv_exact(c, n, buf))
+        for i in range(n): p[i] ^= mk[i & 3]
+        if op == 9: ws_send(c, 10, bytes(p)); continue
+        if op in (1, 2): mop = op
+        msg += bytes(p)
+        if op == 8: return 8, msg
+        if fin: return mop, msg
+
+def handshake_reply(c, key):
+    acc = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    c.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n' % acc).encode())
+
+def need(obj, path, expect=None):
+    cur = obj
+    for k in path.split('.'):
+        if not isinstance(cur, dict) or k not in cur: violation('missing ' + path); return None
+        cur = cur[k]
+    if expect is not None and cur != expect: violation('%s=%r expected %r' % (path, cur, expect))
+    return cur
+
+# ---------------- DashScope inference（ASR / TTS） ----------------
+def dash_hdr(tid, ev, **kw):
+    h = {'task_id': tid, 'event': ev, 'attributes': {}}; h.update(kw); return h
+
+def handle_inference(c, buf, key):
+    op, m = ws_recv(c, buf)
+    if op != 1: violation('first message not text'); return
+    j = json.loads(m)
+    need(j, 'header.action', 'run-task'); need(j, 'header.streaming', 'duplex'); tid = need(j, 'header.task_id')
+    need(j, 'payload.task_group', 'audio'); task = need(j, 'payload.task'); need(j, 'payload.model'); need(j, 'payload.input')
+    log('run-task task=%s model=%s' % (task, j['payload'].get('model')))
+    if key == 'sk-silent': time.sleep(10); return
+    if task == 'asr':
+        need(j, 'payload.function', 'recognition'); need(j, 'payload.parameters.format', 'pcm'); need(j, 'payload.parameters.sample_rate')
+        if key == 'sk-asrfail':
+            ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'task-failed', error_code='CLIENT_ERROR', error_message='request timeout after 23 seconds.'), 'payload': {}})); return
+        ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'task-started'), 'payload': {}}))
+        audio = 0; sent_partial = False
+        while True:
+            op, m = ws_recv(c, buf)
+            if op == 2:
+                audio += len(m)
+                if audio > 48000 and not sent_partial:
+                    sent_partial = True
+                    ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'result-generated'), 'payload': {'output': {'sentence': {'begin_time': 170, 'end_time': None, 'text': '把音量', 'heartbeat': False, 'sentence_end': False, 'words': []}}, 'usage': None}}))
+            elif op == 1:
+                f = json.loads(m)
+                need(f, 'header.action', 'finish-task'); need(f, 'header.streaming', 'duplex'); need(f, 'payload.input')
+                if f['header'].get('task_id') != tid: violation('finish-task task_id mismatch')
+                log('asr audio bytes=%d' % audio)
+                text = '把音量调到三十。' if key == 'sk-tool' else '你好，我知道了'
+                ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'result-generated'), 'payload': {'output': {'sentence': {'begin_time': 170, 'end_time': 920, 'text': text, 'heartbeat': False, 'sentence_end': True, 'words': []}}, 'usage': {'duration': 3}}}))
+                ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'task-finished'), 'payload': {'output': {}, 'usage': None}}))
+            elif op == 8: return
+    elif task == 'tts':
+        need(j, 'payload.function', 'SpeechSynthesizer'); need(j, 'payload.parameters.text_type', 'PlainText'); need(j, 'payload.parameters.voice')
+        need(j, 'payload.parameters.format', 'pcm'); rate = need(j, 'payload.parameters.sample_rate') or 24000
+        ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'task-started', task_uuid='477a77e06a26427eb9745a4f1b1366dc'), 'payload': {}}))
+        idx = 0; chars = 0
+        while True:
+            op, m = ws_recv(c, buf)
+            if op == 8: return
+            f = json.loads(m)
+            act = need(f, 'header.action')
+            if f['header'].get('task_id') != tid: violation('tts task_id mismatch')
+            attrs = {'x-dashscope-inner-response-type': 'ws'}
+            if act == 'continue-task':
+                text = need(f, 'payload.input.text') or ''
+                chars += len(text); log('tts text=%s' % text)
+                if key == 'sk-ttsfail':
+                    ws_send(c, 1, json.dumps({'header': {'task_id': tid, 'event': 'task-failed', 'error_code': 'InvalidParameter', 'error_message': 'Request format is invalid!'}, 'payload': {}})); return
+                ws_send(c, 1, json.dumps({'header': {'task_id': tid, 'event': 'result-generated', 'attributes': attrs}, 'payload': {'output': {'sentence': {'index': idx, 'words': []}, 'type': 'sentence-begin', 'original_text': text, 'normalized_text': text}}}))
+                pcm = pcm_tone(150 + 20 * len(text), rate)
+                for k in range(0, len(pcm), 4800):
+                    ws_send(c, 1, json.dumps({'header': {'task_id': tid, 'event': 'result-generated', 'attributes': attrs}, 'payload': {'output': {'sentence': {'index': idx, 'words': []}, 'type': 'sentence-synthesis'}}}))
+                    ws_send(c, 2, pcm[k:k + 4800])
+                ws_send(c, 1, json.dumps({'header': {'task_id': tid, 'event': 'result-generated', 'attributes': attrs}, 'payload': {'output': {'sentence': {'index': idx, 'words': []}, 'type': 'sentence-end', 'original_text': text}, 'usage': {'characters': chars}}}))
+                idx += 1
+            elif act == 'finish-task':
+                d = f.get('payload', {}).get('input', {}).get('directive')
+                log('tts finish directive=%s' % d)
+                ws_send(c, 1, json.dumps({'header': {'task_id': tid, 'event': 'task-finished', 'attributes': attrs}, 'payload': {'output': {}, 'usage': {'characters': chars}}}))
+            else: violation('unknown tts action ' + str(act))
+
+# ---------------- Qwen-Omni-Realtime ----------------
+def handle_realtime(c, buf, key, model):
+    n = [0]
+    def ev(t, **kw):
+        n[0] += 1; d = {'event_id': 'event_mock_%d' % n[0], 'type': t}; d.update(kw); ws_send(c, 1, json.dumps(d))
+    ev('session.created', session={'object': 'realtime.session', 'model': model, 'modalities': ['text', 'audio'], 'voice': 'Tina', 'input_audio_format': 'pcm', 'output_audio_format': 'pcm'})
+    audio = 0; responses = 0; tool_done = False
+    while True:
+        op, m = ws_recv(c, buf)
+        if op == 8: return
+        j = json.loads(m); t = j.get('type')
+        if t == 'session.update':
+            s = need(j, 'session') or {}
+            if 'turn_detection' not in s or s['turn_detection'] is not None: violation('expected manual mode turn_detection=null')
+            need(j, 'session.audio.input.format.sample_rate'); need(j, 'session.input_audio_transcription.model', 'qwen3-asr-flash-realtime')
+            tl = s.get('tools') or []
+            if not tl or tl[0].get('type') != 'function' or 'function' not in tl[0]: violation('tools format')
+            if key == 'sk-rtfail':
+                ev('error', error={'type': 'invalid_request_error', 'code': 'invalid_value', 'message': "Invalid modalities: ['audio'].", 'param': 'session.modalities'}); continue
+            ev('session.updated', session=s)
+        elif t == 'input_audio_buffer.append':
+            audio += len(base64.b64decode(need(j, 'audio') or ''))
+        elif t == 'input_audio_buffer.commit':
+            log('rt audio bytes=%d' % audio)
+            ev('input_audio_buffer.committed', item_id='item_user1')
+        elif t == 'input_audio_buffer.clear':
+            audio = 0; ev('input_audio_buffer.cleared')
+        elif t == 'response.create':
+            responses += 1
+            ev('response.created', response={'id': 'resp_%d' % responses, 'object': 'realtime.response', 'status': 'in_progress'})
+            if key == 'sk-tool' and not tool_done:
+                ev('conversation.item.input_audio_transcription.completed', item_id='item_user1', content_index=0, transcript='把屏幕调暗一点。')
+                ev('response.output_item.added', response_id='resp_1', output_index=0, item={'id': 'item_fc', 'object': 'realtime.item', 'type': 'function_call', 'status': 'in_progress', 'name': 'set_brightness', 'call_id': 'call_2be200f4cafe419b9530dd'})
+                ev('response.function_call_arguments.delta', response_id='resp_1', item_id='item_fc', output_index=0, call_id='call_2be200f4cafe419b9530dd', delta='{"level":')
+                ev('response.function_call_arguments.done', response_id='resp_1', item_id='item_fc', output_index=0, name='set_brightness', call_id='call_2be200f4cafe419b9530dd', arguments=' {"level": 40}')
+                ev('response.done', response={'id': 'resp_1', 'object': 'realtime.response', 'status': 'completed', 'output': []})
+                continue
+            ev('conversation.item.input_audio_transcription.completed', item_id='item_user1', content_index=0, transcript='喂，你好。')
+            for part in ['[emo:', 'happy]你好呀！', '有什么我可以帮你的吗？']:
+                ev('response.audio_transcript.delta', response_id='resp_%d' % responses, item_id='item_a', output_index=0, content_index=0, delta=part)
+                ev('response.audio.delta', response_id='resp_%d' % responses, item_id='item_a', output_index=0, content_index=0, delta=base64.b64encode(pcm_tone(200)).decode())
+            ev('response.audio.done', response_id='resp_%d' % responses, item_id='item_a', output_index=0, content_index=0)
+            ev('response.audio_transcript.done', response_id='resp_%d' % responses, item_id='item_a', output_index=0, content_index=0, transcript='你好呀！有什么我可以帮你的吗？')
+            ev('response.done', response={'id': 'resp_%d' % responses, 'object': 'realtime.response', 'status': 'completed', 'output': [{'type': 'message', 'role': 'assistant', 'content': [{'type': 'audio', 'transcript': '你好呀！有什么我可以帮你的吗？'}]}]})
+        elif t == 'conversation.item.create':
+            it = need(j, 'item') or {}
+            need(j, 'item.type', 'function_call_output'); need(j, 'item.call_id', 'call_2be200f4cafe419b9530dd'); need(j, 'item.output')
+            log('rt tool output=%s' % it.get('output')); tool_done = True
+        elif t == 'response.cancel':
+            log('rt cancel'); ev('response.done', response={'id': 'resp_%d' % responses, 'status': 'cancelled', 'output': []})
+        else:
+            violation('unexpected client event ' + str(t))
+
+# ---------------- OpenAI 兼容 chat/completions（SSE） ----------------
+def sse(c, obj): c.sendall(('data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n').encode())
+def chunk(cid, delta, finish=None):
+    return {'id': cid, 'object': 'chat.completion.chunk', 'created': 1, 'model': 'mock', 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+def handle_chat(c, headers, body, key):
+    try: j = json.loads(body)
+    except Exception: violation('chat body not json'); return
+    if j.get('stream') is not True: violation('stream!=true')
+    if not j.get('model'): violation('model missing')
+    msgs = j.get('messages') or []
+    tools = j.get('tools') or []
+    if not tools or tools[0].get('type') != 'function': violation('tools missing')
+    log('chat model=%s n_msgs=%d last_role=%s thinking=%s enable_thinking=%s' % (j.get('model'), len(msgs), msgs[-1].get('role') if msgs else None, j.get('thinking'), j.get('enable_thinking')))
+    if key == 'sk-bad':
+        b = json.dumps({'error': {'message': 'Authentication Fails', 'type': 'authentication_error'}}).encode()
+        c.sendall(b'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(b) + b); return
+    c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n')
+    def send(obj):
+        d = ('data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n').encode()
+        c.sendall(b'%x\r\n' % len(d) + d + b'\r\n')
+    has_tool_result = any(m.get('role') == 'tool' for m in msgs)
+    if key == 'sk-tool' and not has_tool_result:
+        # 与百炼 Function Calling 文档流式示例一致：首块带 id + name + 部分参数，后续块只有参数片段
+        send(chunk('c1', {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'call_8f08d2b0fc0c4d8fab7123', 'type': 'function', 'function': {'name': 'set_volume', 'arguments': '{"level":'}}]}))
+        send(chunk('c1', {'tool_calls': [{'index': 0, 'id': '', 'type': 'function', 'function': {'arguments': ' 30}'}}]}))
+        send(chunk('c1', {}, 'tool_calls'))
+        d = b'data: [DONE]\n\n'; c.sendall(b'%x\r\n' % len(d) + d + b'\r\n0\r\n\r\n'); return
+    if has_tool_result:
+        tm = [m for m in msgs if m.get('role') == 'tool'][-1]
+        if not tm.get('tool_call_id'): violation('tool message without tool_call_id')
+        a = [m for m in msgs if m.get('role') == 'assistant' and m.get('tool_calls')]
+        if not a: violation('assistant tool_calls missing before tool message')
+        parts = ['[emo:happy]', '好的，', '音量调到 30 了。']
+    else:
+        parts = ['[emo:', 'happy]你好呀！', '我是 Kobi。', '今天想聊点什么？']
+    for i, p in enumerate(parts):
+        send(chunk('c2', {'content': p}))
+        if key == 'sk-cut' and i == 1:
+            time.sleep(0.05); c.close(); return
+        time.sleep(0.01)
+    send(chunk('c2', {}, 'stop'))
+    d = b'data: [DONE]\n\n'; c.sendall(b'%x\r\n' % len(d) + d + b'\r\n0\r\n\r\n')
+
+# ---------------- 连接分发 ----------------
+def client(c):
+    buf = [b'']
+    try:
+        while b'\r\n\r\n' not in buf[0]:
+            d = c.recv(65536)
+            if not d: return
+            buf[0] += d
+        head, buf[0] = buf[0].split(b'\r\n\r\n', 1)
+        lines = head.decode().split('\r\n')
+        method, path, _ = lines[0].split(' ', 2)
+        hdr = {}
+        for l in lines[1:]:
+            k, v = l.split(':', 1); hdr[k.strip().lower()] = v.strip()
+        auth = hdr.get('authorization', '')
+        key = auth[7:] if auth.startswith('Bearer ') else ''
+        if not key: violation('missing Authorization: Bearer on ' + path)
+        if method == 'GET' and hdr.get('upgrade', '').lower() == 'websocket':
+            if hdr.get('sec-websocket-version') != '13': violation('ws version')
+            if key == 'sk-bad':
+                c.sendall(b'HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n'); return
+            handshake_reply(c, hdr['sec-websocket-key'])
+            if path.startswith('/api-ws/v1/inference'): handle_inference(c, buf, key)
+            elif path.startswith('/api-ws/v1/realtime'):
+                model = path.split('model=', 1)[1] if 'model=' in path else ''
+                if not model: violation('realtime model query missing')
+                handle_realtime(c, buf, key, model)
+            else: violation('unknown ws path ' + path)
+        elif method == 'POST' and path.endswith('/chat/completions'):
+            n = int(hdr.get('content-length', '0'))
+            while len(buf[0]) < n:
+                d = c.recv(65536)
+                if not d: break
+                buf[0] += d
+            handle_chat(c, hdr, buf[0][:n].decode(), key)
+        else:
+            c.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
+    except (ConnectionError, BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        try: c.close()
+        except Exception: pass
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
+    open(LOG, 'w').close()
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(('127.0.0.1', port)); s.listen(16)
+    print('READY', port, flush=True)
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=client, args=(c,), daemon=True).start()
+
+if __name__ == '__main__':
+    main()
