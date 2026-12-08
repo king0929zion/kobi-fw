@@ -40,15 +40,24 @@ int sch_parse(const char *json, sch_ev_t *out, int max, char **bad, int *nbad)
     cJSON_ArrayForEach(o, a) {
         sch_ev_t e; memset(&e, 0, sizeof e); e.remind = -1;
         cJSON *id = cJSON_GetObjectItem(o, "id"), *ti = cJSON_GetObjectItem(o, "title"), *da = cJSON_GetObjectItem(o, "date"), *tm = cJSON_GetObjectItem(o, "time");
-        bool ok = cJSON_IsNumber(id) && cJSON_IsString(da) && cJSON_IsString(tm);
+        /* r4.0：兼容 r4.0-wip 的 kapi 写过的 {y,m,d,hh,mm} 数字格式（那一版 App 新建的日程会被隔离，这里读回来） */
+        static const char *const LK[] = {"y", "m", "d", "hh", "mm"}; int lv[5]; bool legacy = true;
+        for (int i = 0; i < 5; i++) { cJSON *x = cJSON_GetObjectItem(o, LK[i]); if (cJSON_IsNumber(x) && x->valuedouble == (int)x->valuedouble) lv[i] = x->valueint; else legacy = false; }
+        bool strs = cJSON_IsString(da) && cJSON_IsString(tm);
+        bool ok = cJSON_IsNumber(id) && (strs || legacy);
         if (ok) {
             e.id = id->valueint;
             snprintf(e.title, sizeof e.title, "%s", cJSON_IsString(ti) ? ti->valuestring : "");
-            ok = sscanf(da->valuestring, "%d-%d-%d", &e.y, &e.m, &e.d) == 3 && sscanf(tm->valuestring, "%d:%d", &e.hh, &e.mm) == 2;
+            if (strs) ok = sscanf(da->valuestring, "%d-%d-%d", &e.y, &e.m, &e.d) == 3 && sscanf(tm->valuestring, "%d:%d", &e.hh, &e.mm) == 2;
+            else { e.y = lv[0]; e.m = lv[1]; e.d = lv[2]; e.hh = lv[3]; e.mm = lv[4]; }
             cJSON *r = cJSON_GetObjectItem(o, "remind"), *rp = cJSON_GetObjectItem(o, "repeat"), *f = cJSON_GetObjectItem(o, "fired");
             e.remind = cJSON_IsNumber(r) ? r->valueint : -1;
             if (e.remind != -1 && e.remind != 0 && e.remind != 5 && e.remind != 10 && e.remind != 15 && e.remind != 30 && e.remind != 60) e.remind = -1;   /* r4.0：与协议一致，加 10 / 30 */
             e.repeat = cJSON_IsNumber(rp) ? rp->valueint : 0;
+            if (cJSON_IsString(rp)) {   /* 协议写法（如从 App / mock 备份恢复）：none / daily / weekly / monthly */
+                static const char *const RP[] = {"none", "daily", "weekly", "monthly"}; e.repeat = -1;
+                for (int i = 0; i < 4; i++) if (!strcmp(rp->valuestring, RP[i])) e.repeat = i;
+            }
             if (cJSON_IsNumber(f)) e.fired = (int64_t)f->valuedouble;
             else if (cJSON_IsString(f) && strlen(f->valuestring) == 8) {   /* r2 旧格式：按日 YYYYMMDD */
                 int y, m, d; if (sscanf(f->valuestring, "%4d%2d%2d", &y, &m, &d) == 3 && ok) e.fired = sch_min(y, m, d, e.hh, e.mm);

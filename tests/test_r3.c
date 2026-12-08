@@ -293,6 +293,27 @@ TEST(t2_17_sched_bad_entry_isolated)
     free(out); free(bad); free(bad2);
     CHECK(sch_parse("{", e, SCH_MAX, &bad, &nb) == -1);
 }
+TEST(t40_sched_legacy_kapi_format)
+{
+    /* r4.0 修正：r4.0-wip 的 kapi 把 App 新建的日程写成 {y,m,d,hh,mm}，设备读档整条隔离（加 _bad）、到点不提醒。
+     * 现在 kapi 写 date / time；设备也认旧数字格式和协议写法的 repeat 字符串，被隔离过的旧条目读回来 */
+    const char *js = "[{\"title\":\"旧\",\"remind\":5,\"repeat\":2,\"y\":2026,\"m\":12,\"d\":20,\"hh\":9,\"mm\":5,\"fired\":-1,\"id\":1,\"_bad\":true},"
+                     "{\"id\":2,\"title\":\"协议 repeat\",\"date\":\"2026-12-24\",\"time\":\"20:00\",\"repeat\":\"monthly\"},"
+                     "{\"id\":3,\"title\":\"未知 repeat\",\"date\":\"2026-12-24\",\"time\":\"20:00\",\"repeat\":\"yearly\"},"
+                     "{\"id\":4,\"title\":\"旧格式缺分钟\",\"y\":2026,\"m\":12,\"d\":20,\"hh\":9},"
+                     "{\"id\":5,\"title\":\"旧格式坏日期\",\"y\":2026,\"m\":2,\"d\":30,\"hh\":9,\"mm\":0}]";
+    sch_ev_t e[SCH_MAX]; char *bad; int nb;
+    int n = sch_parse(js, e, SCH_MAX, &bad, &nb);
+    CHECK(n == 2 && nb == 3 && e[0].id == 1 && e[1].id == 2);
+    CHECK(e[0].y == 2026 && e[0].m == 12 && e[0].d == 20 && e[0].hh == 9 && e[0].mm == 5 && e[0].remind == 5 && e[0].repeat == 2);
+    CHECK(e[1].repeat == 3);
+    char *out = sch_to_json(e, n, bad);                       /* 写回：统一成 date / time，旧数字键不再出现在有效条目里 */
+    CHECK(strstr(out, "\"date\":\"2026-12-20\",\"time\":\"09:05\""));
+    sch_ev_t e2[SCH_MAX]; char *bad2; int nb2; CHECK(sch_parse(out, e2, SCH_MAX, &bad2, &nb2) == 2 && nb2 == 3 && e2[0].repeat == 2);
+    /* 修好后当天到点照常提醒（提前 5 分钟） */
+    CHECK(sch_due(&e2[0], sch_min(2026, 12, 20, 9, 0)) == sch_min(2026, 12, 20, 9, 5));
+    free(out); free(bad); free(bad2);
+}
 TEST(t2_18_sched_full_time_reminders)
 {
     /* 次日 00:05 提前 15 分钟 → 今天 23:50 准时 */
@@ -538,7 +559,7 @@ int main(void)
     RUN(t1_chat_migrate_over_512k); RUN(t1_calc_negate_reciprocal);
     RUN(t2_01_atomic_write_interrupt); RUN(t2_05_no_demo_memory_in_request); RUN(t2_07_error_classes); RUN(t2_08_request_ids_five_switches);
     RUN(t2_09_record_start_fail_and_clip); RUN(t2_10_ble_single_terminal); RUN(t2_11_dnd_policy_and_queue); RUN(t2_12_tts_queue_12_sentences);
-    RUN(t2_13_beep_retry); RUN(t2_16_voice_json_roundtrip); RUN(t2_17_sched_bad_entry_isolated); RUN(t2_18_sched_full_time_reminders);
+    RUN(t2_13_beep_retry); RUN(t2_16_voice_json_roundtrip); RUN(t2_17_sched_bad_entry_isolated); RUN(t40_sched_legacy_kapi_format); RUN(t2_18_sched_full_time_reminders);
     RUN(t2_20_get_budget); RUN(t2_21_settings_diff_commit);
     RUN(t3_calendar_input_leap_minute_year); RUN(t3_fat_mount_no_autoformat); RUN(t3_timer_restore_rtc); RUN(t3_ai_cut_marked_not_success);
     RUN(t4_api_key_single_store_migration); RUN(t4_memory_rules); RUN(t4_persona_and_reply_language); RUN(t4_text_alternatives);

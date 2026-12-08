@@ -538,11 +538,13 @@ static const coll_def_t CD[] = {{"alarms", "alarms.json", false, 16}, {"notes", 
 typedef struct { int rev; cJSON *meta; } coll_st_t;   /* meta: {"rev":n,"v":{id:[ver,hash,rev]},"d":[[rev,id]…]} */
 static coll_st_t s_cs[NC];
 static int cidx(const char *n) { for (int i = 0; i < NC; i++) if (!strcmp(CD[i].name, n)) return i; return -1; }
+static void cal_norm(cJSON *it);
 static cJSON *file_arr(int ci)
 {
     char p[256]; char *s = kfs_read_valid(dpath(p, sizeof p, CD[ci].file), 2 * 1024 * 1024, kfs_json_valid, NULL, NULL, NULL);
     cJSON *a = s ? cJSON_Parse(s) : NULL; free(s);
     if (!cJSON_IsArray(a)) { cJSON_Delete(a); a = cJSON_CreateArray(); }
+    if (ci == 2) { cJSON *it; cJSON_ArrayForEach(it, a) cal_norm(it); }   /* r4.0：日程统一成设备格式（date / time 字符串） */
     return a;
 }
 static bool file_save(int ci, cJSON *a)
@@ -566,9 +568,27 @@ static void idstr(const cJSON *o, char *out, size_t cap)
     const cJSON *id = cJSON_GetObjectItem(o, "id");
     if (cJSON_IsNumber(id)) snprintf(out, cap, "%d", id->valueint); else if (cJSON_IsString(id)) cpy(out, cap, id->valuestring); else out[0] = 0;
 }
+/* 对象键按字典序重排（递归）：内容 hash 与键顺序无关 —— 设备（sch_to_json 等）与 kapi 写同一条目的键顺序不同，
+ * 不排序的话设备每次整档保存都会让所有条目 ver+1（r4.0） */
+static void sort_keys(cJSON *o)
+{
+    if (!o) return;
+    cJSON *x; cJSON_ArrayForEach(x, o) sort_keys(x);
+    if (!cJSON_IsObject(o) || !o->child) return;
+    cJSON *sorted = NULL;
+    while (o->child) {   /* 插入排序：逐个摘下来插进有序链 */
+        cJSON *it = o->child; o->child = it->next; it->next = it->prev = NULL;
+        if (!sorted || strcmp(it->string, sorted->string) < 0) { it->next = sorted; sorted = it; continue; }
+        cJSON *p = sorted; while (p->next && strcmp(p->next->string, it->string) <= 0) p = p->next;
+        it->next = p->next; p->next = it;
+    }
+    cJSON *prev = NULL; for (cJSON *p = sorted; p; p = p->next) { p->prev = prev; prev = p; }
+    if (sorted) sorted->prev = prev;   /* cJSON 约定：child->prev 指向末尾 */
+    o->child = sorted;
+}
 static double item_hash(const cJSON *o)
 {
-    cJSON *c = cJSON_Duplicate(o, true);
+    cJSON *c = cJSON_Duplicate(o, true); sort_keys(c);
     cJSON_DeleteItemFromObject(c, "ver"); cJSON_DeleteItemFromObject(c, "fired"); cJSON_DeleteItemFromObject(c, "ts");
     char *s = cJSON_PrintUnformatted(c); uint32_t h = crc32_buf(0, s, strlen(s)); free(s); cJSON_Delete(c); return (double)h;
 }
@@ -660,13 +680,10 @@ static cJSON *to_proto(int ci, const cJSON *it)
         cJSON_AddStringToObject(o, "text", txt); free(txt);
         cJSON_AddBoolToObject(o, "pinned", cJSON_IsTrue(cJSON_GetObjectItem(it, "pinned")));
         cJSON_AddNumberToObject(o, "ts", gnum(it, "ts"));
-    } else if (ci == 2) {   /* calendar：sch_ev_t JSON {id,title,y,m,d,hh,mm,remind,repeat,fired} */
+    } else if (ci == 2) {   /* calendar：设备文件格式与 sch_to_json 相同 {id,title,date,time,remind,repeat(0..3),fired}（file_arr 已把旧格式换成这个） */
         o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "id", cJSON_GetObjectItem(it, "id")->valueint);
-        const char *ti = gstr(it, "title"); cJSON_AddStringToObject(o, "title", ti ? ti : "");
-        char d[16], t[8];
-        snprintf(d, sizeof d, "%04d-%02d-%02d", (int)gnum(it, "y"), (int)gnum(it, "m"), (int)gnum(it, "d"));
-        snprintf(t, sizeof t, "%02d:%02d", (int)gnum(it, "hh") % 100, (int)gnum(it, "mm") % 100);
-        cJSON_AddStringToObject(o, "date", d); cJSON_AddStringToObject(o, "time", t);
+        const char *ti = gstr(it, "title"), *d = gstr(it, "date"), *t = gstr(it, "time"); cJSON_AddStringToObject(o, "title", ti ? ti : "");
+        cJSON_AddStringToObject(o, "date", d ? d : ""); cJSON_AddStringToObject(o, "time", t ? t : "");
         cJSON *r = cJSON_GetObjectItem(it, "remind"); cJSON_AddNumberToObject(o, "remind", cJSON_IsNumber(r) ? r->valueint : -1);
         int rp = (int)gnum(it, "repeat"); cJSON_AddStringToObject(o, "repeat", REP_C[rp >= 0 && rp < 4 ? rp : 0]);
     } else {
@@ -746,6 +763,32 @@ static cJSON *mk_note(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
     return o;
 bad: cJSON_Delete(o); return NULL;
 }
+/* 日程条目统一成设备格式（就地）：
+ *   · r4.0-wip 的 kapi 曾写 {y,m,d,hh,mm} 数字 → 换成 date "YYYY-MM-DD" / time "HH:MM"；
+ *   · repeat 若是协议字符串（none / daily / weekly / monthly，如从 mock 备份恢复）→ 0..3；
+ *   · 换完能通过 sch_valid 的，去掉设备读档时加的 _bad 隔离标记（被这个 bug 隔离的日程恢复）。
+ * 设备 sch_parse 也认这两种旧写法（见 r3_life.c），哪边先读都一样。 */
+static void cal_norm(cJSON *it)
+{
+    if (!cJSON_IsObject(it)) return;
+    bool legacy = !cJSON_IsString(cJSON_GetObjectItem(it, "date")) || !cJSON_IsString(cJSON_GetObjectItem(it, "time"));
+    static const char *const K[] = {"y", "m", "d", "hh", "mm"}; int v[5]; bool num = true;
+    for (int i = 0; i < 5; i++) { const cJSON *x = cJSON_GetObjectItem(it, K[i]); if (!cJSON_IsNumber(x)) num = false; else v[i] = x->valueint; }
+    bool fixed = false;
+    if (legacy && num) {
+        char ds[24], ts[16]; snprintf(ds, sizeof ds, "%04d-%02d-%02d", v[0], v[1], v[2]); snprintf(ts, sizeof ts, "%02d:%02d", v[3], v[4]);
+        setstr(it, "date", ds); setstr(it, "time", ts); fixed = true;
+    }
+    if (num || fixed) for (int i = 0; i < 5; i++) cJSON_DeleteItemFromObject(it, K[i]);
+    const cJSON *rp = cJSON_GetObjectItem(it, "repeat");
+    if (cJSON_IsString(rp)) { int r = sidx(REP_C, 4, rp->valuestring); setnum(it, "repeat", r < 0 ? 0 : r); fixed = true; }
+    if (fixed && cJSON_GetObjectItem(it, "_bad")) {
+        char *s = cJSON_PrintUnformatted(it); char wrap[640]; sch_ev_t e; int nb = 0;
+        if (s && strlen(s) < sizeof wrap - 3) { snprintf(wrap, sizeof wrap, "[%s]", s); if (sch_parse(wrap, &e, 1, NULL, &nb) == 1) cJSON_DeleteItemFromObject(it, "_bad"); }
+        free(s);
+    }
+}
+static bool cal_hidden(int ci, const cJSON *it) { return ci == 2 && cJSON_IsTrue(cJSON_GetObjectItem(it, "_bad")); }   /* 设备隔离的坏日程：不给 App 看，也不能改 */
 static bool date_ok(const char *s, int *y, int *m, int *d)
 {
     if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-') return false;
@@ -765,17 +808,22 @@ static cJSON *mk_cal(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
         if (!chk(cJSON_IsString(t) && strlen(t->valuestring) < 124 && u8valid(tmp) && u8len(tmp) >= 1 && u8len(tmp) <= 40, e, "title", "1..40 字")) goto bad;
         setstr(o, "title", tmp);
     }
-    if (!partial || has(b, "date")) { int y, m, d; if (!chk(date_ok(gstr(b, "date"), &y, &m, &d), e, "date", "YYYY-MM-DD，当前年 -1..+8")) goto bad; setnum(o, "y", y); setnum(o, "m", m); setnum(o, "d", d); }
-    if (!partial || has(b, "time")) { int mm; if (!chk(kapi_hhmm(gstr(b, "time"), &mm), e, "time", "HH:MM")) goto bad; setnum(o, "hh", mm / 60); setnum(o, "mm", mm % 60); }
+    /* r4.0 修正：文件里存 date / time 字符串（设备 sch_parse 的格式）。之前存 {y,m,d,hh,mm}，设备读档时整条被隔离、到点不提醒 */
+    if (!partial || has(b, "date")) { int y, m, d; if (!chk(date_ok(gstr(b, "date"), &y, &m, &d), e, "date", "YYYY-MM-DD，当前年 -1..+8")) goto bad;
+        char ds[16]; snprintf(ds, sizeof ds, "%04d-%02d-%02d", y, m, d); setstr(o, "date", ds); }
+    if (!partial || has(b, "time")) { int mm; if (!chk(kapi_hhmm(gstr(b, "time"), &mm), e, "time", "HH:MM")) goto bad;
+        char ts[8]; snprintf(ts, sizeof ts, "%02d:%02d", mm / 60, mm % 60); setstr(o, "time", ts); }
     if (has(b, "remind")) { const cJSON *r = cJSON_GetObjectItem(b, "remind"); int v = cJSON_IsNumber(r) ? r->valueint : -99;
         if (!chk(cJSON_IsNumber(r) && r->valuedouble == v && (v == -1 || v == 0 || v == 5 || v == 10 || v == 15 || v == 30 || v == 60), e, "remind", "-1|0|5|10|15|30|60")) goto bad; setnum(o, "remind", v); }
     if (has(b, "repeat")) { int r = sidx(REP_C, 4, gstr(b, "repeat")); if (!chk(r >= 0, e, "repeat", "none|daily|weekly|monthly")) goto bad; setnum(o, "repeat", r); }
     if (cur) {   /* 与 sch_edit_apply 一致：时间相关改了就清掉已提醒标记 */
-        const char *K[] = {"y", "m", "d", "hh", "mm", "remind", "repeat"}; bool ch = false;
-        for (int i = 0; i < 7; i++) if (cJSON_GetNumberValue(cJSON_GetObjectItem(o, K[i])) != cJSON_GetNumberValue(cJSON_GetObjectItem(cur, K[i]))) ch = true;
+        const char *KS[] = {"date", "time"}, *KN[] = {"remind", "repeat"}; bool ch = false;
+        for (int i = 0; i < 2; i++) { const char *x = gstr(o, KS[i]), *y = gstr(cur, KS[i]); if (!x || !y || strcmp(x, y)) ch = true; }
+        for (int i = 0; i < 2; i++) if (cJSON_GetNumberValue(cJSON_GetObjectItem(o, KN[i])) != cJSON_GetNumberValue(cJSON_GetObjectItem(cur, KN[i]))) ch = true;
         if (ch) setnum(o, "fired", -1);
     } else setnum(o, "fired", -1);
-    cJSON_DeleteItemFromObject(o, "ver"); cJSON_DeleteItemFromObject(o, "date"); cJSON_DeleteItemFromObject(o, "time");
+    static const char *const OLD[] = {"y", "m", "d", "hh", "mm", "ver", "_bad"};
+    for (int i = 0; i < 7; i++) cJSON_DeleteItemFromObject(o, OLD[i]);
     return o;
 bad: cJSON_Delete(o); return NULL;
 }
@@ -830,6 +878,7 @@ static void coll_list(int ci, const char *q, kapi_resp_t *rs)
         char id[24]; idstr(it, id, sizeof id); if (!id[0]) continue;
         if (since >= 0 && !full && item_rev(ci, id) <= since) continue;
         if (fst && (!gstr(it, "status") || strcmp(gstr(it, "status"), st))) continue;
+        if (cal_hidden(ci, it)) continue;
         v[k++] = to_proto(ci, it);
     }
     for (int i = 1; i < k; i++) for (int j = i; j > 0 && cmp_items(ci, v[j - 1], v[j]) > 0; j--) { cJSON *t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
@@ -876,7 +925,7 @@ static void coll_route(int ci, const char *method, const char *id, const kapi_re
     }
     cJSON *a = file_arr(ci); coll_scan(ci, a, NULL, NULL); int idx = -1;
     cJSON *cur = arr_find(a, id, &idx);
-    if (!cur) { cJSON_Delete(a); err(rs, 404, "not_found", "没有这一项", NULL); return; }
+    if (!cur || cal_hidden(ci, cur)) { cJSON_Delete(a); err(rs, 404, "not_found", "没有这一项", NULL); return; }
     if (!strcmp(method, "GET")) { rs_json(rs, 200, to_proto(ci, cur)); cJSON_Delete(a); return; }
     if (!strcmp(method, "DELETE")) {
         if (!ver_check(ci, id, NULL, rq->query, cur, rs)) { cJSON_Delete(a); return; }

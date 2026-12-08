@@ -216,5 +216,15 @@ int main(int argc, char **argv)
         printf("READY\n"); fflush(stdout);
         for (;;) { sleep(1); lk(); kapi_tick(); ulk(); }
     }
-    printf("用法：%s unit | serve <端口> <数据目录>\n", argv[0]); return 2;
+    if (argc >= 3 && !strcmp(argv[1], "schcheck")) {   /* 用设备的 sch_parse 读日程文件：打印 {"valid":n,"bad":m,"ids":[…]}（tests/host_calendar_format.py 用） */
+        FILE *f = fopen(argv[2], "rb"); if (!f) { printf("{\"valid\":-1}\n"); return 1; }
+        static char buf[262144]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+        static sch_ev_t e[SCH_MAX]; char *bad = NULL; int nb = 0; int v = sch_parse(buf, e, SCH_MAX, &bad, &nb);
+        printf("{\"valid\":%d,\"bad\":%d,\"ids\":[", v, nb);
+        for (int i = 0; i < v; i++) printf("%s%d", i ? "," : "", e[i].id);
+        printf("],\"ev\":[");
+        for (int i = 0; i < v; i++) printf("%s[%d,%d,%d,%d,%d,%d,%d]", i ? "," : "", e[i].y, e[i].m, e[i].d, e[i].hh, e[i].mm, e[i].remind, e[i].repeat);
+        printf("]}\n"); free(bad); return 0;
+    }
+    printf("用法：%s unit | serve <端口> <数据目录> | schcheck <events.json>\n", argv[0]); return 2;
 }

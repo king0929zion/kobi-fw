@@ -169,6 +169,34 @@ patch('clock', {'ntp': True}); ok('重复打开不重复启动', st()['ntpStarts
 for sp, rate in ((100, 2.0), (0, 0.5), (75, 1.41), (25, 0.71), (50, 1.0)):
     patch('voice', {'ttsSpeed': sp}); r = st()['ttsRate']
     ok(f'语速 {sp} → 语音管线 rate {rate}', abs(r - rate) < 1e-6, r)
+# ================= r4.0 日程：App 新建的日程设备读得进、到点提醒（修：kapi 曾往 events.json 写 {y,m,d,hh,mm}，设备整条隔离） =================
+rq('GET', '/__sim/time?v=14:36', auth=False); page('desktop')
+EVF = os.path.join(os.environ.get('KOBI_SIM_DATA', 'build-sim/data'), 'events.json')
+s, ce = rq('POST', '/api/v1/calendar', {'title': '牙医复诊', 'date': '2026-12-06', 'time': '15:00', 'remind': 30, 'repeat': 'none'})
+evs = json.load(open(EVF)); me = [x for x in evs if x.get('id') == ce['id']]
+ok('App 新建日程 → 设备档里是 date / time 格式，没有条目被隔离', s == 201 and me and me[0].get('date') == '2026-12-06' and me[0].get('time') == '15:00' and 'y' not in me[0] and not any(x.get('_bad') for x in evs), evs)
+page('calendar'); shot('25-calendar-from-app')
+ok('设备日历页（今天）列出 App 新建的日程', any('牙医复诊' in t for t in labels()), labels())
+page(f"eventEdit:{ce['id']}"); shot('26-event-edit-from-app')
+ok('设备日程编辑页打开 App 新建的日程', st()['top'] == 'eventEdit' and any('牙医复诊' in t for t in labels()), labels())
+page('desktop'); v0 = rq('GET', f"/api/v1/calendar/{ce['id']}")[1]['ver']
+b0 = st()['beeps']; seq = events_since(0)['seq']
+rq('GET', '/__sim/remind', auth=False); time.sleep(0.2); ev = events_since(seq)['events']; im = shot('27-calendar-remind-from-app')
+ok('到提醒时间（15:00 提前 30 分钟）→ 表情 + 提示音 + 横幅', any(x['type'] == 'status' and x['data'].get('expression') == 'surprised' for x in ev) and st()['beeps'] == b0 + 1 and any('牙医复诊' in t for t in labels()), (ev, st()['beeps'] - b0))
+evs = json.load(open(EVF)); me = [x for x in evs if x.get('id') == ce['id']][0]
+ok('设备记下已提醒（fired），档仍是 date / time 格式', isinstance(me.get('fired'), (int, float)) and me['fired'] > 0 and me.get('date') == '2026-12-06', me)
+ok('设备写已提醒不改 App 看到的版本（ver 不变、不推 calendar.changed）', rq('GET', f"/api/v1/calendar/{ce['id']}")[1]['ver'] == v0 and not any(x['type'] == 'calendar.changed' for x in ev), [x['type'] for x in ev])
+time.sleep(3.5); b0 = st()['beeps']; rq('GET', '/__sim/remind', auth=False); time.sleep(0.2)
+ok('同一次发生不重复提醒', st()['beeps'] == b0)
+s, ce2 = rq('PATCH', f"/api/v1/calendar/{ce['id']}", {'time': '15:05'}); b0 = st()['beeps']
+rq('GET', '/__sim/remind', auth=False); time.sleep(0.2)
+ok('App 改时间 → 设备清掉已提醒、按新时间再提醒一次', s == 200 and ce2['time'] == '15:05' and ce2['ver'] == v0 + 1 and st()['beeps'] == b0 + 1, (s, ce2, st()['beeps'] - b0))
+time.sleep(3.5)
+rq('DELETE', f"/api/v1/calendar/{ce['id']}"); page('calendar')
+ok('App 删除日程 → 设备日历页不再显示', not any('牙医复诊' in t for t in labels()))
+evs = json.load(open(EVF)); ok('删除后设备档里也没有了', not any(x.get('id') == ce['id'] for x in evs), evs)
+page('desktop')
+
 # 提醒方式：日程到点（模拟时钟 14:36，日程 14:40 提前 5 分钟 → 已到提醒时间）
 rq('GET', '/__sim/time?v=14:36', auth=False); page('desktop')
 def remind_case(way, title):
@@ -187,8 +215,13 @@ f, b, sh = remind_case('sound', '站会C'); ok('提醒方式 sound：只响、�
 patch('notify', {'dnd': True, 'dndAllowAlarm': False})
 f, b, sh = remind_case('both', '站会D'); ok('勿扰且不放行提醒：表情、提示音都不出', (not f) and b == 0, (f, b, sh))
 patch('notify', {'dnd': False, 'dndAllowAlarm': True}); patch('sched', {'remindWay': 'both'})
-# 温度单位：°F 先换算再四舍五入
-w = rq('GET', '/api/v1/weather')[1]
+# 温度单位：°F 先换算再四舍五入。先打开天气页让设备拉取，等 API 里有数据再取基准值
+page('weather'); w = {}
+for _ in range(100):
+    w = rq('GET', '/api/v1/weather')[1] or {}
+    if 'todayMax' in w: break
+    time.sleep(0.2)
+ok('打开天气页 → 设备拉到天气，API 有数据', all(k in w for k in ('temp', 'todayMax', 'todayMin')), w)
 page('weather'); wc = shot('22-weather-c'); lc = labels()
 ok('°C：天气页最高 / 最低按摄氏四舍五入', f"最高 {cround(w['todayMax'])}°" in lc and f"最低 {cround(w['todayMin'])}°" in lc and str(cround(w['temp'])) in lc, (w.get('temp'), w.get('todayMax'), lc[:12]))
 patch('weather', {'unit': 'f'}); wf = shot('23-weather-f'); lf = labels(); F = lambda c: cround(c * 9 / 5 + 32)
