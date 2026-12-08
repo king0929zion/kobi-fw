@@ -46,13 +46,15 @@ const char *TAG_HAL = "hal";
 /* ================= UI 线程投递 ================= */
 typedef struct { void (*fn)(void *); void *arg; } post_t;
 static void post_tramp(void *p) { post_t *x = (post_t *)p; x->fn(x->arg); free(x); }
-void hal_ui_post(void (*fn)(void *), void *arg)
+bool hal_ui_post(void (*fn)(void *), void *arg)
 {
     post_t *x = (post_t *)malloc(sizeof(post_t));
-    if (!x) return;
+    if (!x) return false;
     x->fn = fn; x->arg = arg;
-    if (bsp_display_lock(UINT32_MAX)) { lv_async_call(post_tramp, x); bsp_display_unlock(); }
-    else free(x);
+    bool ok = false;
+    if (bsp_display_lock(UINT32_MAX)) { ok = lv_async_call(post_tramp, x) == LV_RESULT_OK; bsp_display_unlock(); }
+    if (!ok) free(x);
+    return ok;
 }
 uint32_t hal_rand(void) { return esp_random(); }
 

@@ -175,6 +175,11 @@ bool sim_http_on;
 bool hal_api_running(void) { return sim_http_on; }
 bool sim_mdns_paired;   /* r4.0：模拟 mDNS TXT paired（/__sim/state 暴露 mdnsPaired） */
 void hal_mdns_set_paired(bool paired) { sim_mdns_paired = paired; }
+bool sim_mdns_pw; bool sim_rng_bad;   /* r4.1：模拟 TXT pw 与「随机源不可用」 */
+void hal_mdns_set_pair_window(bool open) { sim_mdns_pw = open; }
+bool hal_rng_ok(void) { return !sim_rng_bad; }
+void hal_health_get(hal_health_t *h) { memset(h, 0, sizeof *h); snprintf(h->ota, sizeof h->ota, "%s", "confirmed"); }
+void hal_ui_heartbeat(void) {}
 const char *hal_softap_pass(void) { return s_web ? "12345678" : ""; }
 void hal_ip_str(char *out, size_t cap) { snprintf(out, cap, "127.0.0.1"); }
 int hal_wifi_rssi(void) { return -45; }

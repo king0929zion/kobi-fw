@@ -2,6 +2,8 @@
  * 白日梦/星星生成等设备侧能力。真机与模拟器共用；所有回调都在 UI 线程。 */
 #include "kui.h"
 #include "kapi.h"
+#include "kobi_r41.h"
+#include "kobi_voice.h"
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
@@ -83,8 +85,29 @@ static void pair_code(const char *code)
     lv_obj_t *t = kui_label(s_pair, "配对码", &kobi_font_b14, T.on_surface_var); lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 62);
     char sp[16]; snprintf(sp, sizeof sp, "%.3s %.3s", code, code + 3);
     lv_obj_t *c = kui_label(s_pair, sp, &kobi_font_d46, T.on_surface); lv_obj_align(c, LV_ALIGN_CENTER, 0, 4);
+    /* r4.1：显示请求方手机名，机身确认是哪台手机在配对（评审 5） */
+    const char *cn = kapi_pair_client_name(); char nb[64]; snprintf(nb, sizeof nb, "来自 %s", cn && *cn ? cn : "手机");
+    lv_obj_t *who = kui_label(s_pair, nb, &kobi_font_r12, T.on_surface_var); lv_obj_align(who, LV_ALIGN_BOTTOM_MID, 0, -52);
+    lv_label_set_long_mode(who, LV_LABEL_LONG_DOT); lv_obj_set_width(who, 260); lv_obj_set_style_text_align(who, LV_TEXT_ALIGN_CENTER, 0);
     kui_user_activity();
 }
+/* r4.1：机身确认框（恢复出厂 / 清空记忆 / 升级）—— 结果交回 kapi_confirm；超时或撤回时收起 */
+static char s_cf_id[12]; static lv_obj_t *s_cf_dlg;
+static void cf_pick(int idx, void *ud) { (void)ud; char id[12]; snprintf(id, sizeof id, "%s", s_cf_id); s_cf_id[0] = 0; s_cf_dlg = NULL; kapi_confirm(id, idx == 1); }
+static void confirm_request(const char *task_id, const char *kind, const char *text)
+{
+    if (!task_id) { if (s_cf_dlg) { lv_obj_delete(s_cf_dlg); s_cf_dlg = NULL; } if (s_cf_id[0]) { s_cf_id[0] = 0; kui_toast("确认已超时，未执行"); } return; }
+    if (s_cf_dlg) { lv_obj_delete(s_cf_dlg); s_cf_dlg = NULL; if (s_cf_id[0]) kapi_confirm(s_cf_id, false); }
+    snprintf(s_cf_id, sizeof s_cf_id, "%s", task_id);
+    if (kui_screen_is_off()) kui_screen_off(false);
+    bool danger = strcmp(kind, "ota") != 0;
+    static const char *const L[] = {"取消", "确认"};
+    btn_style_t S[2] = {BTN_TEXT, danger ? BTN_DANGER : BTN_FILLED};
+    s_cf_dlg = kui_dialog(!strcmp(kind, "ota") ? "确认升级？" : !strcmp(kind, "factory_reset") ? "确认恢复出厂？" : "确认清空记忆？", text, L, S, 2, cf_pick, NULL);
+    kui_dialog_show(s_cf_dlg);
+    kui_user_activity();
+}
+static void pair_window_changed(bool open) { hal_mdns_set_pair_window(open); extern void about_pairwin_changed(void); about_pairwin_changed(); }
 static void clients_changed(int n) { hal_mdns_set_paired(n > 0); }
 static void paired(const char *name) { char b[64]; snprintf(b, sizeof b, "已配对 %s", name && *name ? name : "手机"); kui_toast(b); }
 
@@ -101,6 +124,10 @@ static void info(cJSON *o)
     cJSON_AddStringToObject(o, "sn", sn); cJSON_AddStringToObject(o, "name", g_set.kobi_name); cJSON_AddStringToObject(o, "idf", d.idf);
     cJSON_AddNumberToObject(o, "uptime", (double)(lv_tick_get() / 1000)); cJSON_AddStringToObject(o, "bootReason", hal_reset_reason_text(b.reset_reason)); cJSON_AddBoolToObject(o, "safeMode", b.safe_mode);
     cJSON *h = cJSON_AddObjectToObject(o, "heap"); cJSON_AddNumberToObject(h, "internalFree", d.sram_free); cJSON_AddNumberToObject(h, "psramFree", d.psram_free);
+    { uint32_t a, b, c, e; hal_heap_info(&a, &b, &c, &e); cJSON_AddNumberToObject(h, "internalMin", b); cJSON_AddNumberToObject(h, "psramMin", e); }   /* r4.1：开机以来最低水位 */
+    { hal_health_t hh; hal_health_get(&hh); cJSON *he = cJSON_AddObjectToObject(o, "health"); cJSON_AddStringToObject(he, "ota", hh.ota);
+      if (hh.reason[0]) cJSON_AddStringToObject(he, "reason", hh.reason); else cJSON_AddNullToObject(he, "reason");
+      cJSON *dg = cJSON_AddArrayToObject(he, "degraded"); static const char *const DN[] = {"imu", "env", "rtc", "audio"}; for (int i = 0; i < 4; i++) if (hh.degraded & (1u << i)) cJSON_AddItemToArray(dg, cJSON_CreateString(DN[i])); }
     cJSON *st = cJSON_AddObjectToObject(o, "storage"); cJSON_AddNumberToObject(st, "total", s.data_total); cJSON_AddNumberToObject(st, "used", s.data_used); cJSON_AddNumberToObject(st, "free", s.data_total - s.data_used);
     extern void kapi_dev_wifi_current(cJSON *o); kapi_dev_wifi_current(cJSON_AddObjectToObject(o, "wifi"));
     cJSON *bt = cJSON_AddObjectToObject(o, "bt"); cJSON_AddBoolToObject(bt, "on", hal_ble_enabled());
@@ -171,7 +198,7 @@ void kapi_dev_scan_get(cJSON *o)
     if (s_scan_ts) cJSON_AddNumberToObject(o, "ts", (double)s_scan_ts); else cJSON_AddNullToObject(o, "ts");
     cJSON_AddItemToObject(o, "items", s_scan ? cJSON_Duplicate(s_scan, true) : cJSON_CreateArray());
 }
-static void conn_cb(bool ok, const char *msg, void *ud) { (void)ok; (void)msg; (void)ud; cJSON *c = cJSON_CreateObject(); kapi_dev_wifi_current(c); kapi_emit("wifi.changed", c); }
+static void conn_cb(bool ok, const char *msg, void *ud) { (void)ud; cJSON *c = cJSON_CreateObject(); kapi_dev_wifi_current(c); kapi_emit("wifi.changed", cJSON_Duplicate(c, true)); kapi_task_done("wifi_connect", ok, ok ? NULL : "wifi_failed", msg, c); }
 static void wifi_conn(const char *ssid, const char *pass) { hal_wifi_connect_async(ssid, pass, conn_cb, NULL); }
 static bool wifi_forget(const char *ssid) { char ss[5][33]; int n = hal_wifi_saved(ss, 5); for (int i = 0; i < n; i++) if (!strcmp(ss[i], ssid)) { hal_wifi_forget(ssid); return true; } return false; }
 static void bt_get(cJSON *o)
@@ -224,7 +251,7 @@ static void ring_tick(lv_timer_t *t)
 }
 static void alarm_ring(const char *id, const char *label, const char *hhmm)
 {
-    if (kapi_dnd_now() && !g_set.dnd_alarm) return;
+    /* r4.1：勿扰静音由 kapi_tick 统一判定（不响时发 alarm.muted、不会调到这里），设备与手机看到同一个结果 */
     ring_stop();
     snprintf(s_ring_buf, sizeof s_ring_buf, "%s", id); s_ring_id = s_ring_buf;
     if (kui_screen_is_off()) kui_screen_off(false);
@@ -278,56 +305,80 @@ extern void selftest_api_get(cJSON *o);
 static void coredump(cJSON *o) { hal_bootinfo_t b; hal_boot_info(&b); cJSON_AddBoolToObject(o, "present", b.coredump); if (b.coredump) cJSON_AddStringToObject(o, "reason", hal_reset_reason_text(b.reset_reason)); }
 static void reboot_cb(lv_timer_t *t) { (void)t; hal_restart(); }
 static void reboot(int ms) { lv_timer_t *t = lv_timer_create(reboot_cb, (uint32_t)ms, NULL); lv_timer_set_repeat_count(t, 1); }
-static void factory_cb(lv_timer_t *t) { (void)t; hal_factory_reset(); }
+static void factory_cb(lv_timer_t *t) { (void)t; if (!hal_factory_reset()) { kapi_task_done("factory_reset", false, "io_error", "清除后核对未通过，设备未重启", NULL); kui_toast("恢复出厂核对未通过，请重试"); } }
 static void factory(void) { lv_timer_t *t = lv_timer_create(factory_cb, 600, NULL); lv_timer_set_repeat_count(t, 1); }
 
 /* ---------------- AI：连通测试、星星提炼、白日梦（用户自己的 Key 直连；没配置不生成，不编造） ---------------- */
-static cJSON *s_test; static bool s_test_run;
-static void test_steps(const char *tg, const char *const *st, const char *d)
+/* r4.1（评审 2·AI 连接自检）：状态机在 kobi_core（aitest_t），每个出口都落终态；语音测试只真正测「合成」，
+ * 「识别」需要真人说话、App 远程测不了 → 标 skip 并写明原因；录音设备拿不到 → 识别 fail「录音不可用」 */
+static aitest_t s_at; static bool s_at_used;
+static void at_publish(void)
 {
-    cJSON_Delete(s_test); s_test = cJSON_CreateObject();
-    cJSON_AddBoolToObject(s_test, "running", s_test_run); cJSON_AddStringToObject(s_test, "target", tg);
-    bool fail = false; for (int i = 0; i < 3; i++) if (!strcmp(st[i], "fail")) fail = true;
-    if (s_test_run) cJSON_AddNullToObject(s_test, "ok"); else cJSON_AddBoolToObject(s_test, "ok", !fail);
-    static const char *const CN[] = {"联网", "服务鉴权", "模型存在"}, *const VN[] = {"联网", "语音识别", "语音合成"};
-    cJSON *a = cJSON_AddArrayToObject(s_test, "steps");
-    for (int i = 0; i < 3; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "n", !strcmp(tg, "voice") ? VN[i] : CN[i]); cJSON_AddStringToObject(x, "s", st[i]); cJSON_AddStringToObject(x, "d", !strcmp(st[i], "fail") && d ? d : ""); cJSON_AddItemToArray(a, x); }
+    cJSON *o = aitest_json(&s_at); kapi_emit("ai.test", cJSON_Duplicate(o, true));
+    bool ok = s_at.ok; char why[96] = "";
+    for (int i = 0; i < 3; i++) if (s_at.st[i] == AT_FAIL) { snprintf(why, sizeof why, "%s", s_at.d[i]); break; }
+    kapi_task_done("ai_test", ok, ok ? NULL : "test_failed", why, o);
 }
-static void test_done(const char *tg, const char *const *st, const char *d) { s_test_run = false; test_steps(tg, st, d); kapi_emit("ai.test", cJSON_Duplicate(s_test, true)); }
-static char *s_tbuf; static size_t s_tlen;
 static void chat_test_cb(const char *delta, bool done, int err, void *ud)
 {
     (void)ud; (void)delta;
     if (!done) return;
-    const char *P[] = {"pass", "pass", "pass"};
-    if (err && err != AE_CUT) {
-        if (err == AE_NET || err == AE_TIMEOUT) { P[0] = "fail"; P[1] = "skip"; P[2] = "skip"; }
-        else if (err == AE_AUTH) { P[1] = "fail"; P[2] = "skip"; }
-        else P[2] = "fail";
-    }
-    test_done("chat", P, err ? ai_err_text((ai_err_t)err) : NULL);
+    int k = 0;
+    if (err && err != AE_CUT) k = (err == AE_NET || err == AE_TIMEOUT) ? 1 : err == AE_AUTH ? 2 : 3;
+    aitest_finish_chat(&s_at, k, err ? ai_err_text((ai_err_t)err) : NULL);
+    at_publish();
 }
-extern bool kvui_test_start(void (*done)(bool ok, const char *why));
-static void voice_test_done(bool ok, const char *why) { const char *P[] = {"pass", ok ? "pass" : "fail", ok ? "pass" : "skip"}; test_done("voice", P, why); }
+extern bool kvui_test_start2(void (*done)(int err, const char *why), int *sync_err);
+static void voice_test_done(int err, const char *why)
+{
+    /* kv_test 只合成一句（实时模式只建会话），不测识别 */
+    if (!err) aitest_finish_voice(&s_at, AT_PASS, AT_SKIP, AT_PASS, NULL, NULL);
+    else if (err == KV_E_AUDIO) aitest_finish_voice(&s_at, AT_SKIP, AT_FAIL, AT_SKIP, "录音不可用（麦克风 / 音频设备被占用或未就绪）", NULL);
+    else if (err == KV_E_NET || err == KV_E_TIMEOUT) aitest_finish_voice(&s_at, AT_FAIL, AT_SKIP, AT_SKIP, NULL, NULL);
+    else aitest_finish_voice(&s_at, AT_PASS, AT_SKIP, AT_FAIL, NULL, why && *why ? why : "合成失败");
+    if (err == KV_E_NET || err == KV_E_TIMEOUT) snprintf(s_at.d[0], sizeof s_at.d[0], "%s", why ? why : "连不上服务");
+    if (!err) snprintf(s_at.d[1], sizeof s_at.d[1], "%s", "未测：识别需要真人对着 Kobi 说话");
+    at_publish();
+}
+static void ai_test_fail(const char *tg, const char *why)   /* 未配置等：不开始，但结果对象落成终态（重新打开页面看到同一结果） */
+{
+    s_at_used = true; aitest_start(&s_at, !strcmp(tg, "voice") ? AT_VOICE : AT_CHAT);
+    aitest_abort(&s_at, !strcmp(tg, "voice") ? 2 : 1, why);
+    kapi_emit("ai.test", aitest_json(&s_at));
+}
 static int ai_test_start(const char *tg)
 {
-    if (s_test_run) return 409;
-    s_test_run = true; const char *R[] = {"run", "wait", "wait"}; test_steps(tg, R, NULL);
-    if (!strcmp(tg, "voice")) { if (!kvui_test_start(voice_test_done)) { s_test_run = false; return 409; } return 0; }
-    hal_ai_cfg_t c; if (!kui_ai_cfg(&c)) { s_test_run = false; return 409; }
+    if (s_at.running) return 409;
+    bool voice = !strcmp(tg, "voice");
+    s_at_used = true; aitest_start(&s_at, voice ? AT_VOICE : AT_CHAT);
+    if (voice) {
+        int se = 0;
+        if (!kvui_test_start2(voice_test_done, &se)) {
+            if (se == KV_E_AUDIO) aitest_abort(&s_at, 1, "录音不可用（音频设备未就绪）");
+            else if (se == KV_E_NOCFG) aitest_abort(&s_at, 2, "缺少 DashScope Key");
+            else aitest_abort(&s_at, 0, "语音模块忙或内存不足");
+            kapi_emit("ai.test", aitest_json(&s_at));
+        }
+        return 0;   /* 已有终态时 kapi 立即把任务结掉 */
+    }
+    hal_ai_cfg_t c; if (!kui_ai_cfg(&c)) { aitest_abort(&s_at, 1, "缺少 Key 或模型"); kapi_emit("ai.test", aitest_json(&s_at)); return 0; }
     char *m = ai_build_messages(g_set.kobi_name, (const char *const[]){"回复一个字：好"}, (const int[]){0}, 1);
     hal_ai_chat_async(&c, m, 8, chat_test_cb, NULL); free(m); memset(&c, 0, sizeof c);
     return 0;
 }
 static void ai_test_get(cJSON *o)
 {
-    if (!s_test) { cJSON_AddFalseToObject(o, "running"); cJSON_AddNullToObject(o, "target"); cJSON_AddNullToObject(o, "ok"); cJSON_AddArrayToObject(o, "steps"); return; }
-    cJSON *it; cJSON_ArrayForEach(it, s_test) cJSON_AddItemToObject(o, it->string, cJSON_Duplicate(it, true));
+    if (!s_at_used) { cJSON_AddFalseToObject(o, "running"); cJSON_AddNullToObject(o, "target"); cJSON_AddNullToObject(o, "ok"); cJSON_AddArrayToObject(o, "steps"); return; }
+    cJSON *t = aitest_json(&s_at), *it; cJSON_ArrayForEach(it, t) cJSON_AddItemToObject(o, it->string, cJSON_Duplicate(it, true)); cJSON_Delete(t);
 }
 
 /* 生成任务：一次只跑一个 */
 typedef enum { GEN_NONE, GEN_STAR, GEN_DREAM } gen_t;
 static gen_t s_gen; static char *s_gbuf; static size_t s_glen, s_gcap; static char s_gsrc[24], s_gtitle[64];
+/* r4.1（评审 2·自动提炼记忆）：记账「成功处理到哪条消息」（NVS x_mxsess / x_mxupto），请求发出时不再标记 */
+static mx_mark_t s_mx; static uint32_t s_mx_sess; static int s_mx_upto; static int64_t s_mx_ok_at; static const char *s_mx_err;
+static void mx_load(void) { s_mx.sess = (uint32_t)hal_kv_get_i32("x_mxsess", 0); s_mx.upto = hal_kv_get_i32("x_mxupto", 0); s_mx_ok_at = hal_kv_get_i32("x_mxokat", 0); }
+static void mx_save(void) { hal_kv_set_i32("x_mxsess", (int32_t)s_mx.sess); hal_kv_set_i32("x_mxupto", s_mx.upto); hal_kv_set_i32("x_mxokat", (int32_t)s_mx_ok_at); }
 static const char *lang_name(void) { return g_set.ui_lang == 1 ? "English" : "简体中文"; }
 static char *strip_fence(char *s)
 {
@@ -341,17 +392,29 @@ static void gen_cb(const char *delta, bool done, int err, void *ud)
     if (!done) return;
     gen_t g = s_gen; s_gen = GEN_NONE;
     char *j = (!err && s_gbuf) ? strip_fence(s_gbuf) : NULL; cJSON *o = j ? cJSON_Parse(j) : NULL;   /* 解析失败直接丢弃，不重试编造 */
-    if (g == GEN_STAR && cJSON_IsArray(o)) {
-        cJSON *x; int k = 0;
-        cJSON_ArrayForEach(x, o) {
-            if (k++ >= 2) break;
-            const cJSON *w = cJSON_GetObjectItem(x, "what"), *s = cJSON_GetObjectItem(x, "summary"), *f = cJSON_GetObjectItem(x, "fun_bit"), *im = cJSON_GetObjectItem(x, "importance");
-            if (cJSON_IsString(w) && cJSON_IsString(s)) kapi_star_add(w->valuestring, s->valuestring, cJSON_IsString(f) ? f->valuestring : NULL, cJSON_IsNumber(im) ? im->valueint : 1, s_gtitle, s_gsrc, "pending");
+    if (g == GEN_STAR) {
+        int res = err ? MX_ERR_NET : !cJSON_IsArray(o) ? MX_ERR_PARSE : cJSON_GetArraySize(o) ? MX_OK_ITEMS : MX_OK_EMPTY;
+        int added = 0, tried = 0;
+        if (res == MX_OK_ITEMS) {
+            cJSON *x; int k = 0;
+            cJSON_ArrayForEach(x, o) {
+                if (k++ >= 2) break;
+                const cJSON *w = cJSON_GetObjectItem(x, "what"), *s = cJSON_GetObjectItem(x, "summary"), *f = cJSON_GetObjectItem(x, "fun_bit"), *im = cJSON_GetObjectItem(x, "importance");
+                if (cJSON_IsString(w) && cJSON_IsString(s)) { tried++; if (kapi_star_add(w->valuestring, s->valuestring, cJSON_IsString(f) ? f->valuestring : NULL, cJSON_IsNumber(im) ? im->valueint : 1, s_gtitle, s_gsrc, "pending")) added++; }
+            }
+            if (tried && !added) res = MX_ERR_PARSE;   /* 写盘全失败：不推进，下次重试 */
         }
-    } else if (g == GEN_DREAM && cJSON_IsObject(o)) {
+        mx_on_result(&s_mx, s_mx_sess, s_mx_upto, res);
+        s_mx_err = res == MX_ERR_NET ? "network" : res == MX_ERR_PARSE ? "parse" : NULL;
+        if (res == MX_OK_ITEMS || res == MX_OK_EMPTY) s_mx_ok_at = (int64_t)time(NULL);
+        mx_save();
+        cJSON *r = cJSON_CreateObject(); cJSON_AddNumberToObject(r, "added", added); cJSON_AddNumberToObject(r, "upto", s_mx_upto);
+        kapi_task_done("memory_extract", res == MX_OK_ITEMS || res == MX_OK_EMPTY, s_mx_err, res == MX_ERR_NET ? "网络错误，稍后会重试" : res == MX_ERR_PARSE ? "模型返回无法解析" : NULL, r);
+    } else if (g == GEN_DREAM) {
         const cJSON *t = cJSON_GetObjectItem(o, "title"), *b = cJSON_GetObjectItem(o, "body"), *i = cJSON_GetObjectItem(o, "inspired_by"), *m = cJSON_GetObjectItem(o, "mood");
-        if (cJSON_IsString(t) && cJSON_IsString(b) && kapi_dream_add(t->valuestring, b->valuestring, cJSON_IsString(i) ? i->valuestring : "", cJSON_IsString(m) ? m->valuestring : "happy", s_gsrc[0] ? s_gsrc : NULL))
-            kui_notify(NK_INFO, "moon", "Kobi 做了个白日梦", t->valuestring, NULL, 0);
+        bool ok = cJSON_IsObject(o) && cJSON_IsString(t) && cJSON_IsString(b) && kapi_dream_add(t->valuestring, b->valuestring, cJSON_IsString(i) ? i->valuestring : "", cJSON_IsString(m) ? m->valuestring : "happy", s_gsrc[0] ? s_gsrc : NULL);
+        if (ok) kui_notify(NK_INFO, "moon", "Kobi 做了个白日梦", t->valuestring, NULL, 0);
+        kapi_task_done("dream_generate", ok, ok ? NULL : err ? "network" : "parse", ok ? NULL : err ? "网络错误" : "模型返回无法解析或已满", NULL);
     }
     cJSON_Delete(o); free(s_gbuf); s_gbuf = NULL; s_glen = s_gcap = 0;
 }
@@ -367,13 +430,15 @@ static bool gen_send(gen_t g, const char *sys, const char *user, int max_tokens)
     return true;
 }
 static cl_session_t *last_sess(void) { if (!g_chats.n) return NULL; cl_session_t *s = g_chats.s[0]; if (!s->loaded) kui_chat_sess_load(s); return s; }
-static int memory_extract(void)
+static int memory_extract_from(int from_req)
 {
-    hal_ai_cfg_t c; if (!kui_ai_cfg(&c)) return 409; memset(&c, 0, sizeof c);
+    hal_ai_cfg_t c; if (!kui_ai_cfg(&c)) { s_mx_err = "not_configured"; return 409; } memset(&c, 0, sizeof c);
     if (s_gen) return 1;
     cl_session_t *s = last_sess(); if (!s || s->n < 2) return 1;
-    size_t cap = 6000; char *tr = malloc(cap); size_t n = 0; tr[0] = 0;
-    for (int i = s->n > 24 ? s->n - 24 : 0; i < s->n && n < cap - 200; i++) n += snprintf(tr + n, cap - n, "%s：%.300s\n", s->m[i].ai ? "Kobi" : "主人", s->m[i].text ? s->m[i].text : "");
+    int from = from_req; if (from < 0) { mx_should_auto(s->id, s->n, &s_mx, 0, &from); }   /* 手动：从上次成功处理处接着提炼 */
+    if (s->n - from < 2) from = 0;    /* 没有新内容时手动提炼整段最近对话 */
+    size_t cap = 6000; char *tr = malloc(cap); size_t n = 0; if (!tr) return 1; tr[0] = 0;
+    for (int i = mx_window_start(from, s->n, 24); i < s->n && n < cap - 200; i++) n += snprintf(tr + n, cap - n, "%s：%.300s\n", s->m[i].ai ? "Kobi" : "主人", s->m[i].text ? s->m[i].text : "");
     cJSON *k = kapi_stars_kept(), *x; size_t en = 0; char *ex = malloc(2000); ex[0] = 0;
     cJSON_ArrayForEach(x, k) { const cJSON *w = cJSON_GetObjectItem(x, "what"); if (cJSON_IsString(w) && en < 1800) en += snprintf(ex + en, 2000 - en, "- %s\n", w->valuestring); }
     cJSON_Delete(k);
@@ -385,10 +450,20 @@ static int memory_extract(void)
         "[{\"what\":\"≤40字，第二人称描述发生了什么\",\"summary\":\"≤30字，Kobi 的第一人称一句话，温暖、俏皮\",\"importance\":1-3,\"fun_bit\":\"可选，≤60字，当时的趣味片段\"}]\n"
         "importance：3=里程碑（第一次、名字、约定），2=重要计划或情绪，1=有趣的小事。\n已有记忆：\n%s", lang_name(), ex);
     snprintf(s_gsrc, sizeof s_gsrc, "c%u", (unsigned)s->id); snprintf(s_gtitle, sizeof s_gtitle, "%s", s->title);
+    s_mx_sess = s->id; s_mx_upto = s->n;   /* 成功返回后才记到这里 */
     bool ok = gen_send(GEN_STAR, sys, tr, 600);
     free(sys); free(tr); free(ex);
-    if (ok) { g_set.ltm_on = g_set.ltm_on; hal_kv_set_i32("x_lastext", (int32_t)time(NULL)); hal_kv_set_i32("x_extsess", (int32_t)(s->id * 1000 + s->n)); }
+    if (ok) hal_kv_set_i32("x_lastext", (int32_t)time(NULL));   /* 只用于 daily/weekly 节奏；「处理到哪」由成功回调记账 */
     return ok ? 0 : 409;
+}
+static int memory_extract(void) { return memory_extract_from(-1); }
+static void memory_status(cJSON *o)
+{
+    cJSON_AddBoolToObject(o, "running", s_gen == GEN_STAR);
+    if (s_mx_ok_at) cJSON_AddNumberToObject(o, "lastOkAt", (double)s_mx_ok_at); else cJSON_AddNullToObject(o, "lastOkAt");
+    if (s_mx_err) cJSON_AddStringToObject(o, "lastError", s_mx_err); else cJSON_AddNullToObject(o, "lastError");
+    cJSON *a = cJSON_AddArrayToObject(o, "sessions");
+    if (s_mx.sess) { cJSON *x = cJSON_CreateObject(); char id[16]; snprintf(id, sizeof id, "c%u", (unsigned)s_mx.sess); cJSON_AddStringToObject(x, "chatId", id); cJSON_AddNumberToObject(x, "doneUpTo", s_mx.upto); cJSON_AddItemToArray(a, x); }
 }
 static int dream_generate(void)
 {
@@ -411,16 +486,17 @@ static int dream_generate(void)
 void kapi_dev_after_chat(void)
 {
     if (!g_ext.mem_auto || g_ext.mem_freq != 0 || !g_chats.n) return;
-    cl_session_t *s = g_chats.s[0]; if (s->n < 12) return;
-    if (hal_kv_get_i32("x_extsess", 0) / 1000 == (int32_t)s->id) return;
-    memory_extract();
+    cl_session_t *s = g_chats.s[0]; int from = 0;
+    /* 离上次成功处理新增 ≥ 12 条（6 轮）才提炼，只送新内容；上次失败（断网）没推进记账，这次会重试同一段 */
+    if (!mx_should_auto(s->id, s->n, &s_mx, 12, &from)) return;
+    memory_extract_from(from);
 }
 /* 每小时：定时提炼（daily/weekly）与白日梦频率 */
 static void hourly(void)
 {
     int64_t now = (int64_t)time(NULL);
     if (g_ext.mem_auto && g_ext.mem_freq) { int64_t last = hal_kv_get_i32("x_lastext", 0); if (now - last > (g_ext.mem_freq == 1 ? 86400 : 7 * 86400)) memory_extract(); }
-    if (g_ext.dd_freq) {
+    if (g_ext.dd_freq && !kapi_dreams_full_favorites(NULL, 0)) {   /* r4.1：60 个全是收藏 → 自动生成暂停（不删收藏） */
         int64_t last = kapi_last_dream_ts(), l2 = hal_kv_get_i32("x_lastdd", 0); if (l2 > last) last = l2;
         if (now - last > (g_ext.dd_freq == 2 ? 86400 : 60 * 3600)) dream_generate();
     }
@@ -466,7 +542,7 @@ static void sel_start_wrap(void) {}
 static kapi_host_t HOST;
 static lv_timer_t *s_tick;
 static int s_hour_ctr;
-static void tick(lv_timer_t *t) { (void)t; kapi_tick(); if (++s_hour_ctr >= 3600) { s_hour_ctr = 0; hourly(); } }
+static void tick(lv_timer_t *t) { (void)t; hal_ui_heartbeat(); kapi_tick(); if (++s_hour_ctr >= 3600) { s_hour_ctr = 0; hourly(); } }
 void kapi_dev_init(void)
 {
     (void)sel_start_wrap;
@@ -489,7 +565,9 @@ void kapi_dev_init(void)
         .ota_begin = hal_ota_push_begin, .ota_write = hal_ota_push_write, .ota_commit = hal_ota_push_commit, .ota_abort = hal_ota_push_abort,
 #endif
         .memory_extract = memory_extract, .dream_generate = dream_generate, .changed = changed, .clients_changed = clients_changed,
+        .rng_ok = hal_rng_ok, .confirm_request = confirm_request, .pair_window_changed = pair_window_changed, .memory_status = memory_status, .ai_test_fail = ai_test_fail,
     };
+    mx_load();
     (void)rnd;
     kapi_init(&HOST);
     kapi_apply_tz();

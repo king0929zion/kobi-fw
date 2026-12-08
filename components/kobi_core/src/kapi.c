@@ -1852,7 +1852,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         cJSON_ArrayForEach(pp, cJSON_GetObjectItem(v, "providers")) if (!strcmp(gstr(pp, "preset"), defp) && cJSON_IsTrue(cJSON_GetObjectItem(pp, "ready"))) ready = true;
         if (!strcmp(tg, "voice")) ready = cJSON_IsTrue(cJSON_GetObjectItem(v, "voiceReady"));
         cJSON_Delete(v);
-        if (!ready) { cJSON_Delete(b); err(rs, 409, "not_configured", "未配置", NULL); return; }
+        if (!ready) { if (H->ai_test_fail) H->ai_test_fail(tg, !strcmp(tg, "voice") ? "缺少 DashScope Key" : "缺少 Key 或模型"); cJSON_Delete(b); err(rs, 409, "not_configured", "未配置", NULL); return; }
         int st = H->ai_test_start ? H->ai_test_start(tg) : 409; cJSON_Delete(b);
         if (st) { err(rs, 409, "busy", "正在测试", NULL); return; }
         task_t *t = tk_new("ai_test"); tk_set(t, TK_RUNNING, NULL, NULL);

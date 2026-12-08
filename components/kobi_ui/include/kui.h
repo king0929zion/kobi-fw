@@ -224,6 +224,7 @@ void nav_set_icon_rect_fn(bool (*fn)(const char *app, lv_area_t *out, lv_color_t
 void nav_desk_begin(const char *target);  /* 桌面手势 */
 void nav_desk_drag(float p);
 void nav_desk_release(float p, float vel);
+void nav_desk_cancel(void);                  /* r4.1：手势取消（PRESS_LOST）→ 弹回，不提交 */
 bool nav_desk_active(void);
 void nav_desk_back_drag(int phase, float dy, float vy);  /* 控制中心下拉返回 */
 

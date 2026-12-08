@@ -148,7 +148,7 @@ static void st_run(int i)
     }
     st_next();
 }
-static void st_next(void) { if (s_step + 1 < ST_N) st_run(s_step + 1); else { s_step = -1; st_draw(); if (s_st_api) { s_st_api = false; cJSON *o = cJSON_CreateObject(); selftest_api_get(o); kapi_emit("selftest", o); } } }
+static void st_next(void) { if (s_step + 1 < ST_N) st_run(s_step + 1); else { s_step = -1; st_draw(); if (s_st_api) { s_st_api = false; cJSON *o = cJSON_CreateObject(); selftest_api_get(o); kapi_emit("selftest", cJSON_Duplicate(o, true)); kapi_task_done("selftest", true, NULL, NULL, o); } } }
 static void st_start(lv_event_t *e) { (void)e; for (int i = 0; i < ST_N; i++) st_set(i, ST_PENDING, ""); s_step = -1; st_next(); }
 /* r4.0 App 远程自检：同一套步骤；需要人看的项（屏幕四色、触摸四角）在没打开自检页时记为跳过 */
 static int64_t s_st_ts;

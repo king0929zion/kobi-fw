@@ -387,6 +387,13 @@ void nav_desk_release(float p, float vel)
     if (D.anim) kanim_stop(D.anim);
     D.anim = kanim_start(D.p, commit ? 1 : 0, vel * 1000 / dist, 520, .9f, desk_apply_p, desk_finish, NULL);
 }
+/* r4.1：手势被取消（输入被其他控件 / 通知接管，LV_EVENT_PRESS_LOST）：不提交导航，弹回原处 */
+void nav_desk_cancel(void)
+{
+    if (!D.tgt) return;
+    if (D.anim) kanim_stop(D.anim);
+    D.anim = kanim_start(D.p, D.back_mode ? 1 : 0, 0, 360, .9f, desk_apply_p, desk_finish, NULL);
+}
 /* 从目标页返回桌面（返回键或控制中心把手下拉）。phase: 0 开始 1 移动 2 结束 */
 void nav_desk_back_drag(int phase, float dy, float vy)
 {

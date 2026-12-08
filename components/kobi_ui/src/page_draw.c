@@ -1,6 +1,7 @@
 /* 画板（原型 draw / drawGallery）：平滑笔迹、橡皮、8 色、3 档粗细、逐笔撤销 / 重做、清空可撤销、草稿自动保存、
  * 作品管理（打开、删除）、保存后 Kobi 从侧边出现约 1.8 秒。数据：<数据目录>/draw_draft.json、arts.json */
 #include "kui.h"
+#include "kobi_r41.h"
 #include "cJSON.h"
 #include <string.h>
 #include <stdlib.h>
@@ -52,10 +53,10 @@ static void strokes_from(strokes_t *a, cJSON *arr)
 static bool s_arts_corrupt;
 static const char *base_of(const char *p) { const char *b = strrchr(p, '/'); return b ? b + 1 : p; }
 static char *slurp(const char *p) { bool bad = false; char *s = kui_load_file(base_of(p), 4 * 1024 * 1024, &bad); if (bad && strstr(p, "arts.json")) s_arts_corrupt = true; return s; }
-static void spit(const char *p, const char *s)
+static bool spit(const char *p, const char *s)
 {
-    if (s_arts_corrupt && strstr(p, "arts.json")) { kui_toast("画作文件损坏，已停止保存以保护原档"); return; }
-    kui_save_file(base_of(p), s);
+    if (s_arts_corrupt && strstr(p, "arts.json")) { kui_toast("画作文件损坏，已停止保存以保护原档"); return false; }
+    return kui_save_file(base_of(p), s);
 }
 static void draft_save(void)
 {
@@ -78,7 +79,7 @@ static cJSON *arts_load(void)
     char *t = slurp(p); cJSON *a = t ? cJSON_Parse(t) : NULL; free(t);
     return a ? a : cJSON_CreateArray();
 }
-static void arts_save(cJSON *a) { char p[96]; snprintf(p, sizeof p, "%s/arts.json", hal_data_dir()); char *t = cJSON_PrintUnformatted(a); spit(p, t); free(t); }
+static bool arts_save(cJSON *a) { char p[96]; snprintf(p, sizeof p, "%s/arts.json", hal_data_dir()); char *t = cJSON_PrintUnformatted(a); bool ok = t && spit(p, t); free(t); return ok; }
 
 /* ---------- 渲染笔迹 ---------- */
 static void render_stroke(lv_layer_t *layer, const stroke_t *s, float k)
@@ -173,6 +174,7 @@ static void save_cb(lv_event_t *e)
     cJSON *arts = arts_load();
     cJSON *found = NULL, *o;
     cJSON_ArrayForEach(o, arts) if (cJSON_GetObjectItem(o, "id")->valueint == s_art) found = o;
+    bool was_found = found != NULL;
     if (!found) {
         int mx = 0; cJSON_ArrayForEach(o, arts) if (cJSON_GetObjectItem(o, "id")->valueint > mx) mx = cJSON_GetObjectItem(o, "id")->valueint;
         s_art = mx + 1;
@@ -181,8 +183,10 @@ static void save_cb(lv_event_t *e)
     struct tm tm; hal_time_now(&tm);
     cJSON_DeleteItemFromObject(found, "ts"); cJSON_AddNumberToObject(found, "ts", (double)mktime(&tm));
     cJSON_DeleteItemFromObject(found, "strokes"); cJSON_AddItemToObject(found, "strokes", strokes_json(&S));
-    arts_save(arts); cJSON_Delete(arts);
+    bool ok = arts_save(arts); cJSON_Delete(arts);
     draft_save();
+    /* r4.1（评审 2·画板）：写盘成功才说「已保存」并播放 Kobi 探头；失败保留草稿（画布与 draw_draft 都不动），作品编号不占用 */
+    if (!ok) { if (!was_found) s_art = -1; kui_toast("保存失败，草稿已保留"); return; }
     kui_toast("已保存到作品");
     if (!s_k) { s_k = kobi_create(lv_obj_get_parent(s_cv), 96); s_kp = 0; s_kphase = 0; kobi_set_pos(s_k, 340, 120, 1); s_kt = lv_timer_create(kobi_peek, 33, NULL); }
 }
@@ -274,8 +278,12 @@ static void draw_destroy(void)
 }
 const kui_page_def_t PAGE_DRAW = {"draw", draw_create, draw_destroy, false};
 
-/* ---------- 作品管理 ---------- */
-static lv_obj_t *s_gl; static void *s_thumbs[24]; static int s_nthumb; static int s_sel_art;
+/* ---------- 作品管理 ----------
+ * r4.1（评审 2·画板与作品集）：最新的排最前；不再只显示前 24 幅 —— 卡片一次建好，缩略图每 40 ms 画 6 幅（分批，不卡界面）；
+ * 缩略图缓冲用完即可随页面释放。 */
+#define GAL_MAX 200
+static lv_obj_t *s_gl; static void **s_thumbs; static int s_nthumb; static int s_sel_art;
+static lv_obj_t **s_gcv; static int *s_gid; static int s_gn, s_gnext; static lv_timer_t *s_gt;
 static void gal_draw(void);
 static void open_art(lv_event_t *e) { s_art = (int)(intptr_t)lv_event_get_user_data(e); cJSON *arts = arts_load(), *o; cJSON_ArrayForEach(o, arts) if (cJSON_GetObjectItem(o, "id")->valueint == s_art) { strokes_from(&S, cJSON_GetObjectItem(o, "strokes")); st_clear(&REDO); } cJSON_Delete(arts); draft_save(); nav_back(); }
 static void del_yes(bool y, void *ud)
@@ -284,44 +292,70 @@ static void del_yes(bool y, void *ud)
     cJSON *arts = arts_load(); int i = 0, idx = -1; cJSON *o;
     cJSON_ArrayForEach(o, arts) { if (cJSON_GetObjectItem(o, "id")->valueint == s_sel_art) idx = i; i++; }
     if (idx >= 0) cJSON_DeleteItemFromArray(arts, idx);
-    arts_save(arts); cJSON_Delete(arts);
+    if (!arts_save(arts)) { cJSON_Delete(arts); kui_toast("删除失败，作品仍在"); return; }
+    cJSON_Delete(arts);
     if (s_art == s_sel_art) s_art = -1;
     gal_draw();
 }
 static void long_art(lv_event_t *e) { s_sel_art = (int)(intptr_t)lv_event_get_user_data(e); kui_confirm("删除这幅作品？", "", "删除", true, del_yes, NULL); }
 static void new_cb(lv_event_t *e) { (void)e; st_clear(&S); st_clear(&REDO); s_art = -1; draft_save(); nav_back(); }
+static void gal_free(void)
+{
+    if (s_gt) { lv_timer_delete(s_gt); s_gt = NULL; }
+    for (int i = 0; i < s_nthumb; i++) lv_free(s_thumbs[i]);
+    free(s_thumbs); s_thumbs = NULL; s_nthumb = 0; free(s_gcv); s_gcv = NULL; free(s_gid); s_gid = NULL; s_gn = s_gnext = 0;
+}
+static void gal_batch(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_gl || s_gnext >= s_gn) { if (s_gt) { lv_timer_delete(s_gt); s_gt = NULL; } return; }
+    cJSON *arts = arts_load(); strokes_t tmp = {0};
+    for (int k = 0; k < 6 && s_gnext < s_gn; k++, s_gnext++) {
+        cJSON *o, *hit = NULL; cJSON_ArrayForEach(o, arts) if (cJSON_GetObjectItem(o, "id")->valueint == s_gid[s_gnext]) hit = o;
+        void *buf = lv_malloc(LV_CANVAS_BUF_SIZE(80, 60, 16, LV_DRAW_BUF_STRIDE_ALIGN)); if (!buf) break;
+        s_thumbs[s_nthumb++] = buf;
+        lv_canvas_set_buffer(s_gcv[s_gnext], buf, 80, 60, LV_COLOR_FORMAT_RGB565);
+        strokes_from(&tmp, hit ? cJSON_GetObjectItem(hit, "strokes") : NULL);
+        render_all(s_gcv[s_gnext], &tmp, .25f);
+    }
+    st_clear(&tmp); free(tmp.s); cJSON_Delete(arts);
+}
 static void gal_draw(void)
 {
-    for (int i = 0; i < s_nthumb; i++) lv_free(s_thumbs[i]);
-    s_nthumb = 0;
-    lv_obj_clean(s_gl);
+    if (s_gt) { lv_timer_delete(s_gt); s_gt = NULL; }
+    lv_obj_clean(s_gl);   /* 先删画布对象，再释放它们的缓冲 */
+    gal_free();
     cJSON *arts = arts_load(), *o;
-    strokes_t tmp = {0};
-    int n = 0;
-    cJSON_ArrayForEach(o, arts) {
-        if (s_nthumb >= 24) break;
+    int n = cJSON_GetArraySize(arts); if (n > GAL_MAX) n = GAL_MAX;
+    int *order = malloc(sizeof(int) * (n ? n : 1)); n = order ? arts_order(arts, order, n) : 0;
+    s_thumbs = calloc(n ? n : 1, sizeof *s_thumbs); s_gcv = calloc(n ? n : 1, sizeof *s_gcv); s_gid = calloc(n ? n : 1, sizeof *s_gid);
+    if (!s_thumbs || !s_gcv || !s_gid) n = 0;
+    for (int k = 0; k < n; k++) {
+        o = cJSON_GetArrayItem(arts, order[k]);
         int id = cJSON_GetObjectItem(o, "id")->valueint;
         lv_obj_t *c = kui_obj(s_gl); lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(c, 92, 84);
         lv_obj_set_style_radius(c, 14, 0); lv_obj_set_style_bg_color(c, T.sc_low, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         lv_obj_set_style_pad_all(c, 6, 0);
-        void *buf = lv_malloc(LV_CANVAS_BUF_SIZE(80, 60, 16, LV_DRAW_BUF_STRIDE_ALIGN));
-        s_thumbs[s_nthumb++] = buf;
-        lv_obj_t *cv = lv_canvas_create(c);
-        lv_canvas_set_buffer(cv, buf, 80, 60, LV_COLOR_FORMAT_RGB565);
-        strokes_from(&tmp, cJSON_GetObjectItem(o, "strokes"));
-        render_all(cv, &tmp, .25f);
+        lv_obj_t *cv = lv_canvas_create(c); lv_obj_set_size(cv, 80, 60);
         lv_obj_set_style_radius(cv, 8, 0); lv_obj_set_style_clip_corner(cv, true, 0);
+        s_gcv[k] = cv; s_gid[k] = id;
         char b[32]; cJSON *ts = cJSON_GetObjectItem(o, "ts"); kui_rel_time(ts ? (time_t)ts->valuedouble : 0, b, sizeof b);
         lv_obj_t *l = kui_label(c, b, &kobi_font_r11, T.on_surface_var); lv_obj_align(l, LV_ALIGN_BOTTOM_LEFT, 0, 2);
         lv_obj_add_event_cb(c, open_art, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)id);
         lv_obj_add_event_cb(c, long_art, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)id);
-        n++;
     }
-    st_clear(&tmp); free(tmp.s);
+    s_gn = n; s_gnext = 0; free(order);
     cJSON_Delete(arts);
-    if (!n) { lv_obj_t *e = kui_obj(s_gl); lv_obj_set_size(e, 296, 150); lv_obj_t *i = kui_icon(e, "palette", 24, T.on_surface_var); lv_obj_center(i); lv_obj_set_style_image_opa(i, 140, 0); }
+    if (n) { gal_batch(NULL); if (s_gnext < s_gn) s_gt = lv_timer_create(gal_batch, 40, NULL); }
+    else { lv_obj_t *e = kui_obj(s_gl); lv_obj_set_size(e, 296, 150); lv_obj_t *i = kui_icon(e, "palette", 24, T.on_surface_var); lv_obj_center(i); lv_obj_set_style_image_opa(i, 140, 0); }
 }
+#if defined(KOBI_SIM)
+int draw_debug_gallery(int *first_id, int *last_id) { if (first_id) *first_id = s_gn ? s_gid[0] : -1; if (last_id) *last_id = s_gn ? s_gid[s_gn - 1] : -1; return s_gn; }
+int draw_debug_thumbs(void) { return s_nthumb; }
+void draw_debug_open(int k) { if (k >= 0 && k < s_gn) { lv_obj_t *c = lv_obj_get_parent(s_gcv[k]); lv_obj_send_event(c, LV_EVENT_SHORT_CLICKED, NULL); } }
+int draw_debug_art(void) { return s_art; }
+#endif
 static void gal_create(lv_obj_t *root, void *p)
 {
     (void)p;
@@ -333,7 +367,7 @@ static void gal_create(lv_obj_t *root, void *p)
     lv_obj_set_style_pad_column(s_gl, 8, 0); lv_obj_set_style_pad_row(s_gl, 8, 0); lv_obj_set_style_pad_hor(s_gl, 12, 0);
     gal_draw();
 }
-static void gal_destroy(void) { lv_obj_clean(s_gl); for (int i = 0; i < s_nthumb; i++) lv_free(s_thumbs[i]); s_nthumb = 0; s_gl = NULL; }
+static void gal_destroy(void) { if (s_gt) { lv_timer_delete(s_gt); s_gt = NULL; } lv_obj_clean(s_gl); gal_free(); s_gl = NULL; }
 const kui_page_def_t PAGE_DRAW_GALLERY = {"drawGallery", gal_create, gal_destroy, false};
 
 /* r3：网页管理导出画作（笔画 JSON，浏览器端渲染成 SVG/PNG） */

@@ -106,6 +106,7 @@ typedef struct {
     void (*confirm_request)(const char *task_id, const char *kind, const char *text);  /* 弹机身确认框；结果用 kapi_confirm() 回报。task_id 为 NULL = 收起 */
     void (*pair_window_changed)(bool open);                /* 配对窗口开 / 关（mDNS TXT pw=0|1、设置页刷新） */
     void (*memory_status)(cJSON *o);                       /* GET /memory/extract：提炼进度（running、lastOkAt、lastError、sessions） */
+    void (*ai_test_fail)(const char *target, const char *why);   /* 未配置等没能开始：把自检结果落成终态（GET /ai/test 看到同一结果） */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);

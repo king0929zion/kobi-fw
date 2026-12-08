@@ -150,6 +150,13 @@ const char *hal_data_dir(void);
 /* r4.0 设备管理协议 v1 */
 bool hal_api_running(void);                 /* /api/v1 服务在跑 */
 void hal_mdns_set_paired(bool paired);      /* r4.0：mDNS TXT paired=0|1（API.md §1）；mDNS 还没起时记下，起来时带上 */
+/* r4.1 */
+bool hal_rng_ok(void);                      /* 随机源可靠（真机：Wi-Fi 射频已开启时 esp_fill_random 为真随机）；否则拒绝配对 */
+void hal_mdns_set_pair_window(bool open);   /* mDNS TXT pw=0|1（配对窗口） */
+/* OTA 健康：本次开机的确认结果与原因（/info.health；原因在下一次开机仍可读） */
+typedef struct { char ota[16]; char reason[96]; uint32_t degraded; } hal_health_t;
+void hal_health_get(hal_health_t *h);
+void hal_ui_heartbeat(void);                /* UI 线程每秒调用：健康确认据此判断界面仍响应 */
 const char *hal_softap_pass(void);          /* 配网热点 WPA2 密码（屏幕显示），未开热点为空 */
 void hal_ip_str(char *out, size_t cap);
 int  hal_wifi_rssi(void);
@@ -160,7 +167,7 @@ void hal_ota_push_abort(void);
 char *hal_http_get_sync(const char *url, int *status);   /* 只在 HTTP 任务里用；模拟器返回 NULL */   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */
-void hal_ui_post(void (*fn)(void *), void *arg);
+bool hal_ui_post(void (*fn)(void *), void *arg);   /* r4.1：投递失败（内存不足）返回 false，调用方负责回收 */
 uint32_t hal_rand(void);
 
 #ifdef __cplusplus

@@ -252,19 +252,31 @@ static void test_cb(lv_event_t *e)
     if (s_msg) lv_label_set_text(s_msg, s_msgtxt);
 }
 static void (*s_api_test)(bool ok, const char *why);
+static void (*s_api_test2)(int err, const char *why);
 bool kvui_test_start(void (*done)(bool ok, const char *why))
 {
     kv_config_t c; kvui_build_cfg(&c);
     kv_err_t r = s_kv_ok ? kv_test(&c) : KV_E_AUDIO;
     cfg_wipe(&c);
     if (r) return false;
-    s_api_test = done; return true;
+    s_api_test = done; s_api_test2 = NULL; return true;
+}
+/* r4.1：App 远程自检用 —— 回调带错误码（区分录音不可用 / 网络 / 合成失败），同步失败时 sync_err 给出原因 */
+bool kvui_test_start2(void (*done)(int err, const char *why), int *sync_err)
+{
+    kv_config_t c; kvui_build_cfg(&c);
+    kv_err_t r = s_kv_ok ? kv_test(&c) : KV_E_AUDIO;
+    cfg_wipe(&c);
+    if (sync_err) *sync_err = r;
+    if (r) return false;
+    s_api_test = NULL; s_api_test2 = done; return true;
 }
 bool kvui_busy_state(int *st) { *st = s_kv_ok ? (int)kv_state() : 0; return true; }
 void kvui_apply(void) { kvui_settings_load(); if (s_kv_ok && kv_wake_available()) kv_wake_enable(g_kvset.wake); }
 static void test_result(const kv_event_t *e)
 {
     if (s_api_test) { s_api_test(e->err == KV_OK, e->err ? kv_err_reason(e->err) : NULL); s_api_test = NULL; }
+    if (s_api_test2) { void (*f)(int, const char *) = s_api_test2; s_api_test2 = NULL; f((int)e->err, e->err ? kv_err_reason(e->err) : NULL); }
     if (e->err == KV_E_NOCFG) snprintf(s_msgtxt, sizeof s_msgtxt, "%s", S(KS_NOCFG));
     else if (e->err) snprintf(s_msgtxt, sizeof s_msgtxt, "%s · %s", S(KS_ERROR), kv_err_reason(e->err));
     else snprintf(s_msgtxt, sizeof s_msgtxt, "%s", S(KS_TEST_OK));

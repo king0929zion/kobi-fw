@@ -1,5 +1,6 @@
 /* 设置（原型 pages-settings.js）：Bento 主页 + 个性化 / AI 服务 / 网络 / 显示与声音 / 存储 / 关于 / 系统更新 */
 #include "kui.h"
+#include "kapi.h"
 #include "cJSON.h"
 #include "kobi_voice.h"
 #include <stdio.h>
@@ -787,6 +788,15 @@ static void storage_create(lv_obj_t *root, void *p)
 static void storage_destroy(void) { s_stb = NULL; }
 const kui_page_def_t PAGE_STORAGE = {"storage", storage_create, storage_destroy, false};
 
+/* r4.1（评审 5）：机身主动开启限时配对窗口 —— 已有手机配对时，第二部手机只能在这 3 分钟内配对（打开窗口即机身确认） */
+static void pairwin_cb(lv_event_t *e)
+{
+    (void)e;
+    if (kapi_client_count() == 0) { kui_toast("还没有配对的手机，App 可以直接搜索配对"); return; }
+    if (kapi_pair_window_left() > 0) { kapi_pair_window_close(); kui_toast("已关闭配对窗口"); }
+    else { kapi_pair_window_open(180); kui_toast("配对窗口已打开 3 分钟，请在新手机的 App 里搜索 Kobi"); }
+}
+void about_pairwin_changed(void) { if (!strcmp(nav_top_id(), "about")) nav_rebuild(); }
 /* ---------- 关于设备（原型四行 + 系统更新 / 恢复出厂设置；下方附硬件读数） ---------- */
 static void upd_cb(lv_event_t *e) { (void)e; nav_go(&PAGE_UPDATE, NULL, VIA_SUB); }
 static void about_kv(lv_obj_t *l, const char *k, const char *v)
@@ -865,6 +875,8 @@ static void about_create(lv_obj_t *root, void *p)
     kui_row(l4, "save", "备份与恢复", NULL, true, about_go, (void *)&PAGE_BACKUP);
     kui_row(l4, "phone", "手机配网", NULL, true, about_go, (void *)&PAGE_PROVISION);
     kui_row(l4, "globe", "网页管理", NULL, true, about_go, (void *)&PAGE_WEBMGR);
+    { char v[24]; int left = kapi_pair_window_left(); if (left < 0) snprintf(v, sizeof v, "尚未配对"); else if (left > 0) snprintf(v, sizeof v, "已打开 %d:%02d", left / 60, left % 60); else snprintf(v, sizeof v, "%d 台", kapi_client_count());
+      kui_row(l4, "phone", "配对新手机", v, false, pairwin_cb, NULL); }
     kui_row(l4, "info", "启动与诊断", NULL, true, about_go, (void *)&PAGE_DIAG);
     kui_row(l4, "tune", "高级设置", NULL, true, about_go, (void *)&PAGE_ADVANCED);
     kui_list_done(l4);

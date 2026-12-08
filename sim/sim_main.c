@@ -257,6 +257,17 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "press")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; ptr_down = true; step(20); }
         else if (!strcmp(cmd, "move")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; step(16); }
         else if (!strcmp(cmd, "release")) { ptr_down = false; step(20); }
+        /* r4.1 测试命令 */
+        else if (!strcmp(cmd, "touchlost")) { lv_indev_reset(NULL, NULL); step(20); }   /* 输入被接管（PRESS_LOST / 重置） */
+        else if (!strcmp(cmd, "deskstate")) { extern int desk_debug_state(char *, size_t); char b[256]; desk_debug_state(b, sizeof b); printf("DESK %s top=%s\n", b, nav_top_id()); }
+        else if (!strcmp(cmd, "artsgen")) {   /* artsgen <n>：写 n 幅不同的作品（ts 递增，第 k 幅一条横线在 y=k） */
+            sscanf(line, "%*s %d", &x); char pth[256]; snprintf(pth, sizeof pth, "%s/arts.json", hal_data_dir());
+            FILE *f = fopen(pth, "w"); fprintf(f, "[");
+            for (int k = 1; k <= x; k++) fprintf(f, "%s{\"id\":%d,\"ts\":%d,\"strokes\":[{\"t\":0,\"c\":%d,\"s\":1,\"p\":[10,%d,300,%d]}]}", k > 1 ? "," : "", k, 1765000000 + k * 60, k % 8, 10 + k * 8, 10 + k * 8);
+            fprintf(f, "]"); fclose(f); extern void draw_reload(void); draw_reload(); step(10);
+        }
+        else if (!strcmp(cmd, "galstate")) { extern int draw_debug_gallery(int *, int *), draw_debug_thumbs(void), draw_debug_art(void); int a1, a2; int n = draw_debug_gallery(&a1, &a2); printf("GAL n=%d first=%d last=%d thumbs=%d art=%d top=%s\n", n, a1, a2, draw_debug_thumbs(), draw_debug_art(), nav_top_id()); }
+        else if (!strcmp(cmd, "galopen")) { extern void draw_debug_open(int); sscanf(line, "%*s %d", &x); draw_debug_open(x); step(400); }
         else if (!strcmp(cmd, "audit")) {
             /* 无阴影自检：遍历当前全部对象，各部件 × 各状态读取计算后的 shadow/outline */
             sscanf(line, "%*s %127s", a);

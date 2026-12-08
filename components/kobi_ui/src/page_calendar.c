@@ -1,6 +1,8 @@
 /* 日历（原型 pages-apps.js calendar/eventEdit）：月历（周一开头）、公历节日、日程圆点、切月 / 回到今天、
  * 日程编辑（日期和时间滚轮、提醒、重复），到时间发系统通知。数据：<数据目录>/events.json */
 #include "kui.h"
+#include "kapi.h"
+#include "kobi_r41.h"
 #include "cJSON.h"
 #include <string.h>
 #include <stdlib.h>
@@ -316,7 +318,11 @@ static void ed_create(lv_obj_t *root, void *p)
     if (s_new) {
         int mx = 0; for (int i = 0; i < NE; i++) if (E[i].id > mx) mx = E[i].id;
         struct tm t; hal_time_now(&t);
-        s_ev = (ev_t){mx + 1, "", sy ? sy : t.tm_year + 1900, sm ? sm : t.tm_mon + 1, sd ? sd : t.tm_mday, (t.tm_hour + 1) % 24, 0, 15, 0, 0};
+        /* r4.1（评审 2·日程）：当天新建按完整时间 +1 小时（23:40 → 次日 00:00）；明确选了别的日期就保留该日期；
+         * 提醒默认值用设置 sched.remindLead（之前固定 15 分钟） */
+        extern kapi_ext_t g_ext;
+        sch_new_default(&t, sy, sm, sd, g_ext.remind_lead, &s_ev);
+        s_ev.id = mx + 1;
         if (s_pending_title[0]) { snprintf(s_ev.title, sizeof s_ev.title, "%s", s_pending_title); s_pending_title[0] = 0; }
     }
     lv_obj_t *right;

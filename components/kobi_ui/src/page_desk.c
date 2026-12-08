@@ -258,12 +258,21 @@ static void imu_tick(lv_timer_t *t)
 /* ---------- 触摸处理 ---------- */
 typedef struct { bool down, on_kobi, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
 static touch_t TS;
+static int s_cancels;   /* r4.1：取消次数（模拟器测试读取） */
+#if defined(KOBI_SIM)
+int desk_debug_state(char *out, size_t cap)   /* {"down","pv","navActive","cancels","ox","oy","sx","sy"} */
+{
+    kobi_phys_t p = kobi_phys(KOBI);
+    return snprintf(out, cap, "{\"down\":%s,\"pv\":%s,\"navActive\":%s,\"cancels\":%d,\"oxT\":%.2f,\"oyT\":%.2f,\"sx\":%.2f,\"sy\":%.2f,\"rot\":%.2f}",
+                    TS.down ? "true" : "false", s_pv ? "true" : "false", nav_desk_active() ? "true" : "false", s_cancels, p.ox->t, p.oy->t, *p.stretch_x, *p.stretch_y, *p.extra_rot);
+}
+#endif
 static void touch_ev(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
     lv_indev_t *in = lv_indev_active();
-    if (!in) return;
-    lv_point_t pt; lv_indev_get_point(in, &pt);
+    if (!in && c != LV_EVENT_INDEV_RESET) return;
+    lv_point_t pt = TS.last; if (in) lv_indev_get_point(in, &pt);
     uint32_t now = lv_tick_get();
     kui_user_activity();
     if (c == LV_EVENT_PRESSED) {
@@ -311,7 +320,17 @@ static void touch_ev(lv_event_t *e)
             *p.extra_rot = !strcmp(TS.tgt, "ai") ? -st * 4 : !strcmp(TS.tgt, "apps") ? st * 4 : 0;
             nav_desk_drag(pp);
         }
-    } else if ((c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) && TS.down) {
+    } else if ((c == LV_EVENT_PRESS_LOST || c == LV_EVENT_INDEV_RESET) && TS.down) {
+        /* r4.1（评审 2·桌面手势）：「丢失按压」单独处理 —— 输入被其他控件 / 顶部通知接管时不按松手提交导航：
+         * 恢复 Kobi 形状与位置、关闭预显、已开始的跟手转场弹回桌面 */
+        TS.down = false;
+        if (TS.lp) { press_end(); TS.lp = false; }
+        kobi_phys_t p = kobi_phys(KOBI);
+        p.ox->t = 0; p.oy->t = 0; *p.stretch_x = 1; *p.stretch_y = 1; *p.extra_rot = 0;
+        pv_hide();
+        if (nav_desk_active()) nav_desk_cancel();
+        s_cancels++;
+    } else if (c == LV_EVENT_RELEASED && TS.down) {
         TS.down = false;
         kobi_phys_t p = kobi_phys(KOBI);
         if (TS.lp) { press_end(); TS.lp = false; return; }
@@ -379,6 +398,7 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(root, touch_ev, LV_EVENT_INDEV_RESET, NULL);   /* r4.1：输入被重置也按取消处理 */
     if (!s_sched) s_sched = lv_timer_create(sched_cb, 50, NULL);
     if (!s_imu_t) { imu_det_init(&s_imu); s_imu_t = lv_timer_create(imu_tick, 100, NULL); } else lv_timer_resume(s_imu_t);
 }
