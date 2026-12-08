@@ -149,6 +149,7 @@ void hal_heap_info(uint32_t *int_free, uint32_t *int_min, uint32_t *psram_free, 
 const char *hal_data_dir(void);
 /* r4.0 设备管理协议 v1 */
 bool hal_api_running(void);                 /* /api/v1 服务在跑 */
+void hal_mdns_set_paired(bool paired);      /* r4.0：mDNS TXT paired=0|1（API.md §1）；mDNS 还没起时记下，起来时带上 */
 const char *hal_softap_pass(void);          /* 配网热点 WPA2 密码（屏幕显示），未开热点为空 */
 void hal_ip_str(char *out, size_t cap);
 int  hal_wifi_rssi(void);

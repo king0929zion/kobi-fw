@@ -173,6 +173,8 @@ void sim_ui_drain(void)
 /* r4.0 设备管理协议：模拟器版本 */
 bool sim_http_on;
 bool hal_api_running(void) { return sim_http_on; }
+bool sim_mdns_paired;   /* r4.0：模拟 mDNS TXT paired（/__sim/state 暴露 mdnsPaired） */
+void hal_mdns_set_paired(bool paired) { sim_mdns_paired = paired; }
 const char *hal_softap_pass(void) { return s_web ? "12345678" : ""; }
 void hal_ip_str(char *out, size_t cap) { snprintf(out, cap, "127.0.0.1"); }
 int hal_wifi_rssi(void) { return -45; }

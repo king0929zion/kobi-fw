@@ -99,9 +99,11 @@ typedef struct {
     int  (*memory_extract)(void);                          /* 0 已开始；409 未配置/忙 */
     int  (*dream_generate)(void);                          /* 0 已开始；409 未配置；410 最近没聊天 */
     void (*changed)(const char *what);                     /* 数据被 App 改了：notes / calendar / alarms / stars / dreams / ai / * —— 页面重新加载 */
+    void (*clients_changed)(int n);                        /* r4.0：已配对手机数变了（配对 / 解除 / 恢复出厂）—— mDNS TXT paired=0|1（API.md §1） */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);
+int  kapi_client_count(void);                            /* 已配对手机数（0..4） */
 
 typedef struct {
     const char *method, *path, *query;   /* path 不含 ?；query 不含 ?（可为 NULL） */

@@ -672,18 +672,25 @@ static bool srv_ensure(void)
     static bool task; if (!task) { task = true; xTaskCreate(ws_task, "kapi_ws", 4096, NULL, 4, NULL); }
     return true;
 }
+static bool s_mdns_on, s_mdns_paired;
+void hal_mdns_set_paired(bool paired)
+{
+    if (paired == s_mdns_paired) return;
+    s_mdns_paired = paired;
+    if (s_mdns_on) mdns_service_txt_item_set("_kobi", "_tcp", "paired", paired ? "1" : "0");
+}
 static void mdns_up(void)
 {
-    static bool on; if (on) return;
+    if (s_mdns_on) return;
     if (mdns_init() != ESP_OK) return;
-    on = true;
+    s_mdns_on = true;
     uint8_t mac[6]; esp_wifi_get_mac(WIFI_IF_STA, mac);
     char host[24], inst[40]; snprintf(host, sizeof host, "kobi-%02x%02x", mac[4], mac[5]);
     extern kobi_settings_t g_set; snprintf(inst, sizeof inst, "%s-%02X%02X", g_set.kobi_name, mac[4], mac[5]);
     mdns_hostname_set(host); mdns_instance_name_set(inst);
     char sn[8]; snprintf(sn, sizeof sn, "%02X%02X%02X", mac[3], mac[4], mac[5]);
-    mdns_txt_item_t txt[] = {{"proto", "1"}, {"fw", KOBI_FW_VERSION}, {"sn", sn}};
-    mdns_service_add(inst, "_kobi", "_tcp", 80, txt, 3);
+    mdns_txt_item_t txt[] = {{"proto", "1"}, {"fw", KOBI_FW_VERSION}, {"sn", sn}, {"paired", s_mdns_paired ? "1" : "0"}};   /* r4.0：补 paired（协议 §1 有，之前漏了） */
+    mdns_service_add(inst, "_kobi", "_tcp", 80, txt, 4);
 }
 /* 连上 Wi-Fi 后：管理接口常开 */
 static void api_up(void *a) { (void)a; srv_ensure(); mdns_up(); }

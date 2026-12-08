@@ -85,6 +85,7 @@ static void pair_code(const char *code)
     lv_obj_t *c = kui_label(s_pair, sp, &kobi_font_d46, T.on_surface); lv_obj_align(c, LV_ALIGN_CENTER, 0, 4);
     kui_user_activity();
 }
+static void clients_changed(int n) { hal_mdns_set_paired(n > 0); }
 static void paired(const char *name) { char b[64]; snprintf(b, sizeof b, "已配对 %s", name && *name ? name : "手机"); kui_toast(b); }
 
 /* ---------------- 状态与信息 ---------------- */
@@ -487,7 +488,7 @@ void kapi_dev_init(void)
 #ifndef KOBI_SIM
         .ota_begin = hal_ota_push_begin, .ota_write = hal_ota_push_write, .ota_commit = hal_ota_push_commit, .ota_abort = hal_ota_push_abort,
 #endif
-        .memory_extract = memory_extract, .dream_generate = dream_generate, .changed = changed,
+        .memory_extract = memory_extract, .dream_generate = dream_generate, .changed = changed, .clients_changed = clients_changed,
     };
     (void)rnd;
     kapi_init(&HOST);

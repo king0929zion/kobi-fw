@@ -463,8 +463,12 @@ static client_t s_cli[NCLI];
 static struct { bool on; char cid[68], name[36], code[8]; uint8_t nonce[16]; int64_t exp; int fails; } s_pair;
 static int64_t s_last_start = -100;
 static int s_cur = -1;   /* 当前请求的客户端 */
+int kapi_client_count(void) { int n = 0; for (int i = 0; i < NCLI; i++) n += s_cli[i].used; return n; }
+static int s_last_ncli = -1;
+static void cli_notify(void) { int n = kapi_client_count(); if (n != s_last_ncli) { s_last_ncli = n; if (H && H->clients_changed) H->clients_changed(n); } }
 static void cli_save(void)
 {
+    cli_notify();
     if (!H->kv) return;
     for (int i = 0; i < NCLI; i++) {
         char k[8]; snprintf(k, sizeof k, "x_cl%d", i);
@@ -1666,7 +1670,7 @@ void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs)
 void kapi_init(const kapi_host_t *h)
 {
     H = h;
-    cli_load();
+    cli_load(); s_last_ncli = -1; cli_notify();
     s_rev = h->kv ? h->kv->get_i32("x_rev", 1) : 1; if (s_rev < 1) s_rev = 1;
     for (int i = 0; i < NC; i++) { cJSON_Delete(s_cs[i].meta); meta_load(i); }
     h->set->tz = KAPI_TZ_MIN[h->ext->tz_idx];

@@ -81,15 +81,15 @@ bool sim_http_debug(const char *path, const char *query, char *out, size_t cap)
     if (!strcmp(path, "/__sim/shot")) { mkdir(s_shot_dir, 0755); step(400); shot(s_shot_dir, v[0] ? v : "shot"); snprintf(out, cap, "{\"ok\":true,\"file\":\"%s/%s.ppm\"}", s_shot_dir, v); return true; }
     if (!strcmp(path, "/__sim/state")) {
         extern int sim_brightness; extern bool kapi_dev_aod_on(void); extern kapi_ext_t g_ext;
-        extern bool sim_ntp_on; extern int sim_ntp_starts, sim_beeps; extern kv_settings_t g_kvset; extern float sim_tts_last_speed;
+        extern bool sim_ntp_on, sim_mdns_paired; extern int sim_ntp_starts, sim_beeps; extern kv_settings_t g_kvset; extern float sim_tts_last_speed;
         const char *tz = getenv("TZ");
         /* r4.0 五项设置的设备侧生效状态：fontBody/fontBubble = 当前正文/气泡字体行高对应的像素档；ntp = SNTP 是否在跑；
          * ttsRate = 语音管线下一次合成会发的 rate；beeps = 提示音累计次数；expr = Kobi 最近的表情 */
         int fb = kapi_font_px(g_ext.font_size, KAPI_FONT_BODY), fu = kapi_font_px(g_ext.font_size, KAPI_FONT_BUBBLE);
         snprintf(out, cap, "{\"backlight\":%d,\"dark\":%s,\"top\":\"%s\",\"screenOff\":%s,\"aod\":%s,\"deco\":%d,\"shape\":%d,\"tz\":\"%s\",\"tzMin\":%d,\"volume\":%d,\"name\":\"%s\",\"animSpeed\":%d,\"idleOff\":%d,\"dnd\":%s,"
-                 "\"fontBody\":%d,\"fontBubble\":%d,\"fontBodyLine\":%d,\"ntp\":%s,\"ntpStarts\":%d,\"ttsRate\":%.2f,\"ttsLastSpeed\":%.2f,\"unit\":\"%s\",\"remindWay\":%d,\"beeps\":%d,\"expr\":\"%s\"}",
+                 "\"fontBody\":%d,\"fontBubble\":%d,\"fontBodyLine\":%d,\"ntp\":%s,\"ntpStarts\":%d,\"ttsRate\":%.2f,\"ttsLastSpeed\":%.2f,\"unit\":\"%s\",\"remindWay\":%d,\"beeps\":%d,\"expr\":\"%s\",\"mdnsPaired\":%s}",
                  sim_brightness, T.dark ? "true" : "false", nav_top_id(), kui_screen_is_off() ? "true" : "false", kapi_dev_aod_on() ? "true" : "false", g_set.deco, g_set.shape, tz ? tz : "", g_set.tz, g_set.volume, g_set.kobi_name, g_ext.anim_speed, g_set.idle_off_s, kapi_dnd_now() ? "true" : "false",
-                 fb, fu, (int)lv_font_get_line_height(kui_font_body()), sim_ntp_on ? "true" : "false", sim_ntp_starts, kv_tts_rate(g_kvset.tts_speed), sim_tts_last_speed, g_ext.unit ? "f" : "c", g_ext.remind_way, sim_beeps, kapi_dev_cur_expr());
+                 fb, fu, (int)lv_font_get_line_height(kui_font_body()), sim_ntp_on ? "true" : "false", sim_ntp_starts, kv_tts_rate(g_kvset.tts_speed), sim_tts_last_speed, g_ext.unit ? "f" : "c", g_ext.remind_way, sim_beeps, kapi_dev_cur_expr(), sim_mdns_paired ? "true" : "false");
         return true;
     }
     if (!strcmp(path, "/__sim/time")) { extern int sim_hour, sim_min; sscanf(v, "%d:%d", &sim_hour, &sim_min); step(1200); snprintf(out, cap, "{\"ok\":true}"); return true; }

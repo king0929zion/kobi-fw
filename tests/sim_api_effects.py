@@ -43,6 +43,7 @@ K = ks1.pair_key(code, base64.b64decode(j['nonce']))
 s, j = rq('POST', '/api/v1/pair/finish', {'clientId': cid, 'proof': ks1.pair_proof(K, cid)}, auth=False)
 inner = json.loads(ks1.unseal(K, j['sealed'])); TOK = inner['token']; SK = base64.b64decode(inner['sealKey'])
 ok('配对成功、浮层收起', s == 200 and st()['top'] == 'desktop')
+ok('已配对 → mDNS TXT paired=1（API.md §1）', st()['mdnsPaired'] is True)
 rq('POST', '/api/v1/settings/reset', {'groups': ['display', 'kobi', 'clock', 'notify', 'device']})
 rq('GET', '/__sim/shootmode?v=1', auth=False)   # 冻结装饰性循环动画（冒号呼吸），截图可逐像素比较
 page('desktop'); base = shot('02-desk-default')
@@ -234,6 +235,11 @@ ok('改回 °C：天气页与原样逐像素一致', list(wc2.get_flattened_data
 
 rq('POST', '/api/v1/settings/reset', {'groups': ['display', 'kobi', 'clock', 'notify', 'device', 'voice', 'sched', 'weather']})
 page('desktop')
+# 解除全部配对 → mDNS TXT paired=0（先删别的手机，最后删自己）
+for c in rq('GET', '/api/v1/clients')[1]['items']:
+    if not c['current']: rq('DELETE', f"/api/v1/clients/{c['clientId']}")
+ok('还剩当前这台时 paired 仍为 1', st()['mdnsPaired'] is True and len(rq('GET', '/api/v1/clients')[1]['items']) == 1)
 rq('DELETE', '/api/v1/pair')
+ok('全部解除 → mDNS TXT paired=0', st()['mdnsPaired'] is False)
 print(f'{N} 项，失败 {len(FAIL)}')
 sys.exit(1 if FAIL else 0)
