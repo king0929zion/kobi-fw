@@ -27,7 +27,7 @@ rm -f "$VLOG"
 PY=${PYTHON:-python3}
 $PY tests/mock_voice_server.py $VPORT $VLOG > build-host/mock_voice.out 2>&1 &
 MOCK=$!
-trap 'kill $MOCK 2>/dev/null' EXIT
+trap 'kill $MOCK 2>/dev/null || true' EXIT   # r4.0：set -e 下 trap 里 kill 失败会让整个脚本退出 1（全部通过也报失败）
 i=0; while [ $i -lt 50 ] && ! grep -q READY build-host/mock_voice.out 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 ./build-host/test_voice_dbg $VPORT
 kill $MOCK 2>/dev/null || true
