@@ -19,6 +19,7 @@ r4.0 = r3.2（对照原型逐页修界面）+ r4 语音（voice 分支）+ **设
 3. **mDNS TXT 补 `paired=0|1`**（协议 §1 写了，设备漏了）：配对 / 解除时更新。
 4. **测试脚本退出码**：`tests/run_api.sh` 改用 `run1`，失败打印全量输出并以非 0 退出（之前 `| tail -1` 吞掉退出码）。改完暴露出 mock_server 在请求体超限时不读完请求体就关连接（客户端偶发 Broken pipe），已修，与设备、模拟器一致。
 5. **°F 端到端**：先打开天气页触发拉取，等 API 有数据再取基准值。
+6. **应用描述版本**：`CMakeLists.txt` 固定 `PROJECT_VER "r4.0"`（之前取构建时的 git describe，会写进「<提交>-dirty」）；`run_tests.sh` 的 EXIT trap 在 `set -e` 下让全部通过也返回 1，已修。
 
 ## r4.0 验证结果（2026-12-08，HEAD 见 `tests/last_run.txt`）
 
