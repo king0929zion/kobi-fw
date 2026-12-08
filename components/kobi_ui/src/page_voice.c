@@ -25,6 +25,7 @@ void kvui_settings_load(void)
     hal_kv_get_str("v_host", g_kvset.ds_host, sizeof g_kvset.ds_host);
     g_kvset.wake = hal_kv_get_i32("v_wake", 0) != 0;
     g_kvset.continuous = hal_kv_get_i32("v_cont", 1) != 0;
+    g_kvset.tts_speed = hal_kv_get_i32("x_tspeed", 50);   /* r4.0 语速：协议 voice.ttsSpeed（kapi_ext 存同一个键），越界由 sanitize 回 50 */
     kv_settings_sanitize(&g_kvset);
 }
 void kvui_settings_save(void)

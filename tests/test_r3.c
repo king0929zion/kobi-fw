@@ -266,7 +266,7 @@ TEST(t2_11_dnd_policy_and_queue)
 TEST(t2_16_voice_json_roundtrip)
 {
     const char *t = "中文\"引号\" 反斜杠\\ 换行\n制表\t回车\r";
-    char *b = ai_build_tts_body("tts-1", "nova", t);
+    char *b = ai_build_tts_body("tts-1", "nova", t, 1.f);
     CHECK(b && strstr(b, "\\t") && strstr(b, "\\r") && strstr(b, "\\n"));
     CHECK(kfs_json_valid(b, strlen(b)));
     char *wrap = malloc(strlen(b) + 32); sprintf(wrap, "{\"text\":%s}", strstr(b, "\"input\":") + 8);

@@ -107,6 +107,10 @@ def handle_inference(c, buf, key):
     elif task == 'tts':
         need(j, 'payload.function', 'SpeechSynthesizer'); need(j, 'payload.parameters.text_type', 'PlainText'); need(j, 'payload.parameters.voice')
         need(j, 'payload.parameters.format', 'pcm'); rate = need(j, 'payload.parameters.sample_rate') or 24000
+        # r4.0 语速：parameters.rate（CosyVoice 0.5–2，默认 1）；越界或类型不对记违规
+        sp = j.get('payload', {}).get('parameters', {}).get('rate', 1.0)
+        if not isinstance(sp, (int, float)) or isinstance(sp, bool) or not (0.5 <= sp <= 2.0): violation('tts rate out of range: %r' % (sp,))
+        log('tts rate=%.2f' % float(sp))
         ws_send(c, 1, json.dumps({'header': dash_hdr(tid, 'task-started', task_uuid='477a77e06a26427eb9745a4f1b1366dc'), 'payload': {}}))
         idx = 0; chars = 0
         while True:

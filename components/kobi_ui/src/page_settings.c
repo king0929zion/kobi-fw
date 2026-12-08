@@ -1,6 +1,7 @@
 /* 设置（原型 pages-settings.js）：Bento 主页 + 个性化 / AI 服务 / 网络 / 显示与声音 / 存储 / 关于 / 系统更新 */
 #include "kui.h"
 #include "cJSON.h"
+#include "kobi_voice.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -346,7 +347,7 @@ static void voice_try(lv_event_t *e)
     hal_ai_cfg_t c; kui_ai_load();
     if (!ai_voice_resolve(&g_ai, &g_ai.tts, c.base, sizeof c.base, c.key, sizeof c.key, c.model, sizeof c.model)) { kui_toast("请先在 AI 服务里配置 TTS"); return; }
     char nm[48]; snprintf(nm, sizeof nm, "你好，我是%s。", g_set.kobi_name);
-    hal_tts_async(&c, VOICE_IDS[i], nm, voice_done, NULL);
+    hal_tts_async(&c, VOICE_IDS[i], nm, kv_tts_rate(g_ext.tts_speed), voice_done, NULL);
 }
 static void voice_draw(void)
 {

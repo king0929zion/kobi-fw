@@ -26,7 +26,8 @@ uint32_t hal_rand(void) { return (uint32_t)rand(); }
 int sim_brightness = 80;
 void hal_backlight_set(int p) { sim_brightness = p; }
 void hal_volume_set(int p) { (void)p; }
-void hal_beep(void) {}
+int sim_beeps;   /* r4.0：提示音次数（/__sim/state 暴露 beeps，验证 sched.remindWay） */
+void hal_beep(void) { sim_beeps++; }
 
 /* 固定时间：2026-12-06 14:36（与原型截图一致） */
 int sim_hour = 14, sim_min = 36;
@@ -36,8 +37,11 @@ void hal_time_now(struct tm *o)
     o->tm_year = 126; o->tm_mon = 11; o->tm_mday = 6; o->tm_hour = sim_hour; o->tm_min = sim_min; o->tm_wday = 0; o->tm_isdst = 0;
     struct tm c = *o; mktime(&c); o->tm_yday = c.tm_yday; o->tm_wday = c.tm_wday;   /* r3.2：补全 yday/wday（相对时间「昨天」依赖） */
 }
-bool hal_time_synced(void) { return true; }
-int hal_time_source(void) { return 2; }
+bool sim_ntp_on = true; int sim_ntp_starts;   /* r4.0 clock.ntp：模拟 SNTP 开关（/__sim/state 暴露 ntp、ntpStarts） */
+void hal_time_ntp_enable(bool on) { if (on == sim_ntp_on) return; sim_ntp_on = on; if (on) sim_ntp_starts++; }
+bool hal_time_ntp_enabled(void) { return sim_ntp_on; }
+bool hal_time_synced(void) { return sim_ntp_on; }
+int hal_time_source(void) { return sim_ntp_on ? 2 : 1; }
 void hal_time_set_tz(int m) { (void)m; }
 bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }
 bool hal_env_read(float *t, float *h) { *t = 22.4f; *h = 46; return true; }
@@ -114,7 +118,8 @@ float hal_rec_peak(void) { return .3f; }
 bool hal_rec_save_wav(const char *path, int *ms) { FILE *f = fopen(path, "wb"); if (!f) return false; char h[44] = {0}; fwrite(h, 1, 44, f); fclose(f); if (ms) *ms = 2300; return true; }
 void hal_play_wav_async(const char *p, hal_result_cb_t cb, void *ud) { (void)p; if (cb) cb(true, "", ud); }
 void hal_stt_file_async(const hal_ai_cfg_t *c, const char *p, const char *l, hal_text_cb_t cb, void *ud) { (void)c; (void)p; (void)l; cb("明早九点交周报", NULL, ud); }
-void hal_tts_async(const hal_ai_cfg_t *c, const char *v, const char *t, hal_result_cb_t cb, void *ud) { (void)c; (void)v; (void)t; if (cb) cb(true, "", ud); }
+float sim_tts_last_speed = 0;   /* r4.0：最近一次 OpenAI 兼容 TTS 请求的语速（/__sim/state 暴露） */
+void hal_tts_async(const hal_ai_cfg_t *c, const char *v, const char *t, float speed, hal_result_cb_t cb, void *ud) { (void)c; (void)v; (void)t; sim_tts_last_speed = speed; if (cb) cb(true, "", ud); }
 void hal_tts_stop(void) {}
 bool hal_tts_playing(void) { return false; }
 

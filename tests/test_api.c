@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -140,6 +141,28 @@ static void migrate_one(const char *name, int expect_keys, int expect_tz_idx, in
           "%s 新键越界回默认（unit %d hour12 %d ntp %d font %d speed %d way %d）", name, x3.unit, x3.hour12, x3.ntp, x3.font_size, x3.tts_speed, x3.remind_way);
     kv_reset();
 }
+/* ---- r4.0 五项设置的纯逻辑 ---- */
+static void settings_logic(void)
+{
+    /* 字号：s/m/l/xl = 正文 12/13/15/16，用户气泡 11/12/13/15；m 与 r3 相同（正文 r13、气泡 r12）；越界按 m */
+    static const int B[4] = {12, 13, 15, 16}, U[4] = {11, 12, 13, 15};
+    int okf = 1; for (int i = 0; i < 4; i++) okf &= kapi_font_px(i, KAPI_FONT_BODY) == B[i] && kapi_font_px(i, KAPI_FONT_BUBBLE) == U[i];
+    CHECK(okf && kapi_font_px(1, KAPI_FONT_BODY) == 13 && kapi_font_px(1, KAPI_FONT_BUBBLE) == 12, "字号映射");
+    CHECK(kapi_font_px(9, KAPI_FONT_BODY) == 13 && kapi_font_px(-1, KAPI_FONT_BUBBLE) == 12, "字号越界按 m");
+    /* 提醒方式：both → 表情 + 提示音；face → 只表情；sound → 只提示音；越界按 both */
+    CHECK(kapi_remind_face(0) && kapi_remind_sound(0), "both");
+    CHECK(kapi_remind_face(1) && !kapi_remind_sound(1), "face");
+    CHECK(!kapi_remind_face(2) && kapi_remind_sound(2), "sound");
+    CHECK(kapi_remind_face(7) && kapi_remind_sound(-1), "越界按 both");
+    /* 温度单位：摄氏四舍五入；华氏先换算再四舍五入 */
+    CHECK(kapi_temp_round(21.4f, 0) == 21 && kapi_temp_round(21.5f, 0) == 22 && kapi_temp_round(-2.5f, 0) == -3 && kapi_temp_round(-0.4f, 0) == 0, "摄氏取整");
+    CHECK(kapi_temp_round(0, 1) == 32 && kapi_temp_round(100, 1) == 212 && kapi_temp_round(-40, 1) == -40 && kapi_temp_round(37, 1) == 99, "华氏端点（37°C=98.6→99）");
+    CHECK(kapi_temp_round(21.5f, 1) == 71 && kapi_temp_round(-17.8f, 1) == 0 && kapi_temp_round(23.6f, 1) == 74, "华氏：先换算再取整（21.5→70.7→71；−17.8→−0.04→0）");
+    CHECK(fabsf(kapi_temp_conv(22.4f, 1) - 72.32f) < 1e-3f && kapi_temp_conv(22.4f, 0) == 22.4f, "室内一位小数换算");
+    /* 设置表：协议取值 ↔ 内部值 */
+    kapi_ext_t d; kapi_ext_defaults(&d);
+    CHECK(d.font_size == 1 && d.ntp && d.tts_speed == 50 && d.remind_way == 0 && d.unit == 0, "五项默认值：m / 开 / 50 / both / c");
+}
 static void migrate_fixtures(void)
 {
     migrate_one("r2", 26, 0, 60, 0);        /* r2 没有 tz：默认北京 */
@@ -176,6 +199,7 @@ static void unit(void)
     CHECK(x.anim_speed == 100 && x.tz_idx == 0 && !strcmp(x.night_from, "23:00") && x.wall_lift == 30, "ext 迁移与越界回默认");
     kv_reset();
     migrate_fixtures();
+    settings_logic();
 }
 
 int main(int argc, char **argv)

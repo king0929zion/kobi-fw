@@ -62,11 +62,12 @@ static void remind_tick(lv_timer_t *t)
         if (o < 0) continue;
         e->fired = o; dirty = true;
         char txt[64]; snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, o > now ? "即将开始" : "现在开始");
-        kui_notify(NK_CAL, "cal", e->title, txt, "eventEdit", e->id);
+        kui_remind("cal", e->title, txt, "eventEdit", e->id);   /* r4.0：sched.remindWay（表情 / 提示音） */
     }
     if (dirty) ev_save();
 }
 void calendar_service_start(void) { static lv_timer_t *t; if (!t) t = lv_timer_create(remind_tick, 20000, NULL); }
+void calendar_remind_check(void) { remind_tick(NULL); }   /* 模拟器 /__sim/remind：立即检查一次（不等 20 秒） */
 
 /* ---------------- 月历 ---------------- */
 static int vy, vm, sy, sm, sd;

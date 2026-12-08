@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 static char *dump(cJSON *o) { char *s = cJSON_PrintUnformatted(o); cJSON_Delete(o); return s; }
 static cJSON *dash_header(const char *action, const char *task_id)
@@ -45,7 +46,14 @@ char *kv_dash_finish_task(const char *task_id, bool cancel)
     return dump(o);
 }
 /* CosyVoice run-task：task=tts function=SpeechSynthesizer，parameters.text_type=PlainText voice format sample_rate */
-char *kv_tts_run_task(const char *task_id, const char *model, const char *voice, int sample_rate, int volume)
+float kv_tts_rate(int speed)
+{
+    if (speed < 0 || speed > 100) speed = 50;
+    float r = powf(2.f, (speed - 50) / 50.f);
+    r = floorf(r * 100.f + .5f) / 100.f;
+    return r < .5f ? .5f : r > 2.f ? 2.f : r;
+}
+char *kv_tts_run_task(const char *task_id, const char *model, const char *voice, int sample_rate, int volume, float rate)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddItemToObject(o, "header", dash_header("run-task", task_id));
@@ -61,6 +69,8 @@ char *kv_tts_run_task(const char *task_id, const char *model, const char *voice,
     cJSON_AddStringToObject(pa, "format", "pcm");
     cJSON_AddNumberToObject(pa, "sample_rate", sample_rate);
     cJSON_AddNumberToObject(pa, "volume", volume < 0 ? 50 : volume > 100 ? 100 : volume);
+    if (!(rate >= .5f && rate <= 2.f)) rate = 1.f;
+    cJSON_AddNumberToObject(pa, "rate", floor(rate * 100. + .5) / 100.);   /* CosyVoice 语速 0.5–2（官方参数 rate） */
     return dump(o);
 }
 char *kv_tts_continue(const char *task_id, const char *text)

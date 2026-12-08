@@ -278,14 +278,14 @@ static void ed_draw(void)
             lv_obj_t *cb = kui_ibtn(r, b->c ? "boxc" : "box", 20, IB_PLAIN, ed_check, (void *)(intptr_t)k);
             lv_obj_set_size(cb, 32, 32); lv_obj_set_style_margin_left(cb, -6, 0);
             if (b->c) { lv_obj_set_style_image_recolor(lv_obj_get_child(cb, 0), T.primary, 0); lv_obj_t *ck = kui_icon(cb, "check", 14, T.on_primary); lv_obj_center(ck); }
-            lv_obj_t *l = kui_label(r, b->v[0] ? b->v : "待办事项", F_BODY_L, T.on_surface);
+            lv_obj_t *l = kui_label(r, b->v[0] ? b->v : "待办事项", kui_font_body(), T.on_surface);   /* r4.0 字号设置 */
             lv_obj_set_flex_grow(l, 1); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
             if (b->c) { lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_STRIKETHROUGH, 0); lv_obj_set_style_text_opa(l, 140, 0); }
             if (!b->v[0]) lv_obj_set_style_text_opa(l, 128, 0);
             lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(l, ed_click, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         } else {
-            lv_obj_t *l = kui_label(s_body, b->v[0] ? b->v : (k == 0 ? "输入内容" : "文字"), F_BODY_L, T.on_surface);
+            lv_obj_t *l = kui_label(s_body, b->v[0] ? b->v : (k == 0 ? "输入内容" : "文字"), kui_font_body(), T.on_surface);
             lv_obj_set_width(l, lv_pct(100)); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
             lv_obj_set_style_text_line_space(l, 5, 0); lv_obj_set_style_pad_ver(l, 5, 0);
             if (!b->v[0]) lv_obj_set_style_text_opa(l, 128, 0);
@@ -311,6 +311,8 @@ static void ed_create(lv_obj_t *root, void *p)
     lv_obj_set_style_pad_hor(s_body, 14, 0); lv_obj_set_style_pad_row(s_body, 0, 0);
     ed_draw();
 }
+/* r4.0：字号设置改了，正在编辑的便签原地重排（不经 destroy，未保存的内容不丢） */
+void notes_font_changed(void) { if (s_body) ed_draw(); }
 static void ed_destroy(void) { ed_save(); for (int k = 0; k < s_ed.nb; k++) { free(s_ed.b[k].v); s_ed.b[k].v = NULL; } s_body = NULL; }
 const kui_page_def_t PAGE_NOTE_EDIT = {"noteEdit", ed_create, ed_destroy, false};
 

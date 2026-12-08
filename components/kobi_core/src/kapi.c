@@ -147,6 +147,23 @@ static int now_min(void) { struct tm t; if (H && H->localtime) H->localtime(&t);
 bool kapi_dnd_now(void) { return H && H->set && (H->set->dnd || (H->ext->dnd_sched && kapi_in_window(H->ext->dnd_from, H->ext->dnd_to, now_min()))); }
 bool kapi_night_now(void) { return H && H->ext && H->ext->night_sleep && kapi_in_window(H->ext->night_from, H->ext->night_to, now_min()); }
 
+/* ---------------- r4.0 设置生效：纯逻辑 ---------------- */
+int kapi_font_px(int font_size, int role)
+{
+    static const int BODY[4] = {12, 13, 15, 16}, BUBBLE[4] = {11, 12, 13, 15};
+    if (font_size < 0 || font_size > 3) font_size = 1;
+    return role == KAPI_FONT_BUBBLE ? BUBBLE[font_size] : BODY[font_size];
+}
+bool kapi_remind_face(int way) { return way != 2; }                               /* 越界按默认 both */
+bool kapi_remind_sound(int way) { return way != 1; }
+float kapi_temp_conv(float c, int unit) { return unit == 1 ? c * 9.f / 5.f + 32.f : c; }
+int kapi_temp_round(float c, int unit)
+{
+    float v = kapi_temp_conv(c, unit);
+    int r = (int)(v >= 0 ? v + .5f : v - .5f);      /* 四舍五入（远离 0）；-0.4 → 0，不出现「-0」 */
+    return r;
+}
+
 /* ====================================================================== 字段表 */
 typedef enum { FT_BOOL, FT_INT, FT_ENUM, FT_ENUMS, FT_STR, FT_TIME, FT_CITY, FT_FWD, FT_PROVIDER } ft_t;
 enum { W_SET, W_EXT };

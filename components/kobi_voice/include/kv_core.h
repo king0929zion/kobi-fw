@@ -112,7 +112,7 @@ int kv_http_post_stream(const char *url, const char *headers, const char *body, 
 char *kv_asr_run_task(const char *task_id, const char *model, int sample_rate, const char *lang_hint);
 char *kv_dash_finish_task(const char *task_id, bool cancel);   /* cancel 只对 CosyVoice 有意义 */
 /* CosyVoice 流式合成 */
-char *kv_tts_run_task(const char *task_id, const char *model, const char *voice, int sample_rate, int volume);
+char *kv_tts_run_task(const char *task_id, const char *model, const char *voice, int sample_rate, int volume, float rate);
 char *kv_tts_continue(const char *task_id, const char *text);
 /* DashScope 服务端事件（Paraformer / CosyVoice 共用 header.event） */
 typedef enum { KD_UNKNOWN = 0, KD_STARTED, KD_RESULT, KD_FINISHED, KD_FAILED } kd_ev_t;

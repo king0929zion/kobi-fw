@@ -18896,6 +18896,9 @@ static lv_font_fmt_txt_dsc_t font_dsc = {
  *  PUBLIC FONT
  *----------------*/
 
+/* r4.0：大字号（设置 → 字号 l / xl）需要完整字表；本字体只含常用字，其余字形回退到 kobi_font_r16x（tools 生成，见 NOTES） */
+extern const lv_font_t kobi_font_r16x;
+
 /*Initialize a public general font descriptor*/
 #if LV_VERSION_CHECK(8, 0, 0)
 const lv_font_t kobi_font_r16 = {
@@ -18913,7 +18916,8 @@ lv_font_t kobi_font_r16 = {
     .underline_position = 0,
     .underline_thickness = 1,
 #endif
-    .dsc = &font_dsc           /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
+    .fallback = &kobi_font_r16x,
 };
 
 

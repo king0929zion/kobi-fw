@@ -34,6 +34,9 @@ bool hal_time_synced(void);                /* 是否已通过 SNTP 校时 */
 /* r3：校时来源 0 未校时 1 RTC 2 SNTP；时区（分钟偏移） */
 int  hal_time_source(void);
 void hal_time_set_tz(int minutes);
+/* r4.0 clock.ntp：开/关 SNTP 自动校时（关掉后只用 RTC，已校好的时间保留）；可重复调用，状态不变时不做事 */
+void hal_time_ntp_enable(bool on);
+bool hal_time_ntp_enabled(void);
 bool hal_rtc_read(struct tm *out);
 
 /* ---------- 传感器 ---------- */
@@ -103,7 +106,8 @@ void hal_play_wav_async(const char *path, hal_result_cb_t cb, void *ud);
 void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *lang, hal_text_cb_t cb, void *ud);
 float hal_rec_peak(void);             /* 最近一次录音的峰值 0..1（自检判定麦克风） */
 /* TTS：请求语音并播放；done 回调在播放结束 / 失败 / 停止时调用 */
-void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, hal_result_cb_t cb, void *ud);
+/* speed：语速倍率（r4.0 voice.ttsSpeed 换算，0.5–2；1 = 不带 speed 字段，兼容不认这个字段的服务商） */
+void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, float speed, hal_result_cb_t cb, void *ud);
 void hal_tts_stop(void);
 bool hal_tts_playing(void);
 

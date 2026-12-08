@@ -6,6 +6,8 @@ void lv_image_cache_drop(const void *src);
 #include "kobi_core.h"
 #include "kobi_hal.h"
 #include "kobi_r3.h"
+#include "kapi.h"
+extern kapi_ext_t g_ext;      /* r4.0 新增设置（kapi_dev.c） */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -47,6 +49,10 @@ extern bool kui_shoot_mode;
 #define F_BODY_S  (&kobi_font_r11)
 #define F_BODY_M  (&kobi_font_r12)
 #define F_BODY_L  (&kobi_font_r13)
+/* r4.0 display.fontSize：正文字号随设置（便签编辑正文、AI 回复 → kui_font_body；用户气泡 → kui_font_bubble）。m 档与 r3 相同 */
+const lv_font_t *kui_font_px(int px);
+#define kui_font_body()   kui_font_px(kapi_font_px(g_ext.font_size, KAPI_FONT_BODY))
+#define kui_font_bubble() kui_font_px(kapi_font_px(g_ext.font_size, KAPI_FONT_BUBBLE))
 #define F_LABEL   (&kobi_font_b12)
 #define F_TITLE_M (&kobi_font_b14)
 #define F_TITLE_L (&kobi_font_b16)
@@ -248,6 +254,8 @@ void kui_user_activity(void);
 void kui_banner(const char *icon, const char *title, const char *text);
 /* r3：带类型（nk_kind_t，决定勿扰下是否响铃 / 亮屏）和点击目标（页面 id + 参数）的通知 */
 void kui_notify(int kind, const char *icon, const char *title, const char *text, const char *page, int param);
+/* r4.0：日程到点提醒（按 sched.remindWay 决定 Kobi 表情 / 提示音） */
+void kui_remind(const char *icon, const char *title, const char *text, const char *page, int param);
 bool kui_screen_is_off(void);
 void kui_boot_hold(float progress);
 const kv_backend_t *kui_kv(void);

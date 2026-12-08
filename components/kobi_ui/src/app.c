@@ -171,9 +171,12 @@ static void banner_next(void)
     lv_anim_set_completed_cb(&a, banner_gone);
     lv_anim_start(&a);
 }
-void kui_notify(int kind, const char *icon, const char *title, const char *text, const char *page, int param)
+/* remind_way < 0：普通通知；>= 0：日程到点提醒，按 sched.remindWay 拆成表情、提示音两路（都在勿扰策略之后叠加，勿扰压掉的不会被打开） */
+static void notify_core(int kind, const char *icon, const char *title, const char *text, const char *page, int param, int remind_way)
 {
     np_t p = notif_policy(kapi_dnd_now(), g_set.dnd_alarm, (nk_kind_t)kind, s_screen_off);   /* r4.0：含定时勿扰 */
+    bool face = false;
+    if (remind_way >= 0) { face = kapi_remind_face(remind_way) && (p.wake || p.banner); p.sound = p.sound && kapi_remind_sound(remind_way); }
     if (p.list) notif_add2(icon, title, text, page, param);
     if (p.wake && s_screen_off) kui_screen_off(false);
     if (p.banner) {
@@ -184,7 +187,10 @@ void kui_notify(int kind, const char *icon, const char *title, const char *text,
         banner_next();
     }
     if (p.sound) hal_beep();
+    if (face) { extern void kapi_dev_remind_face(void); kapi_dev_remind_face(); }
 }
+void kui_notify(int kind, const char *icon, const char *title, const char *text, const char *page, int param) { notify_core(kind, icon, title, text, page, param, -1); }
+void kui_remind(const char *icon, const char *title, const char *text, const char *page, int param) { notify_core(NK_CAL, icon, title, text, page, param, g_ext.remind_way); }
 void kui_banner(const char *icon, const char *title, const char *text) { kui_notify(NK_INFO, icon, title, text, NULL, 0); }
 
 /* ---------------- BOOT 长按进度（19）：满 2 秒翻转，松手取消 ---------------- */

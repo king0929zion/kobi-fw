@@ -168,7 +168,7 @@ static void build(void)
     char b[48];
     const int Y0 = 40;
     lv_obj_t *t = kui_label(s_body, "", &kobi_font_l76, T.on_surface);
-    snprintf(b, sizeof b, "%d", (int)lroundf(w->temp)); lv_label_set_text(t, b);
+    snprintf(b, sizeof b, "%d", kapi_temp_round(w->temp, g_ext.unit));   /* r4.0 weather.unit：°F 时先换算再四舍五入 */ lv_label_set_text(t, b);
     lv_obj_set_style_text_letter_space(t, -3, 0);
     kui_place_baseline(t, 20, 109 - Y0);
     lv_obj_update_layout(t);
@@ -186,12 +186,12 @@ static void build(void)
     lv_obj_set_style_bg_color(sep, T.outline_var, 0); lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
     lv_obj_set_pos(sep, x, 134 - Y0);
     x += 3 + 7;
-    snprintf(b, sizeof b, "最高 %d°", (int)lroundf(w->today_max));
+    snprintf(b, sizeof b, "最高 %d°", kapi_temp_round(w->today_max, g_ext.unit));
     lv_obj_t *hi_l = kui_label(s_body, b, F_BODY_M, T.on_surface_var);
     kui_place_baseline(hi_l, x, 140 - Y0);
     lv_obj_update_layout(hi_l);
     x += lv_obj_get_width(hi_l) + 8;
-    snprintf(b, sizeof b, "最低 %d°", (int)lroundf(w->today_min));
+    snprintf(b, sizeof b, "最低 %d°", kapi_temp_round(w->today_min, g_ext.unit));
     lv_obj_t *lo_l = kui_label(s_body, b, F_BODY_M, T.on_surface_var);
     kui_place_baseline(lo_l, x, 140 - Y0);
     /* 逐小时：52px 一列，三行（时间 10.5px / 20px 图标 / 温度 14px），当前小时主题色加粗 */
@@ -215,7 +215,7 @@ static void build(void)
         kui_place_baseline(l1, (52 - lv_obj_get_width(l1)) / 2, 172 - 160);
         lv_obj_t *wi = kui_wx_icon(c, wx_icon_name(wx_kind(h->code, h->is_day)), 20);
         lv_obj_set_pos(wi, 16, 180 - 160);
-        snprintf(b, sizeof b, "%d°", (int)lroundf(h->temp));
+        snprintf(b, sizeof b, "%d°", kapi_temp_round(h->temp, g_ext.unit));
         lv_obj_t *l3 = kui_label(c, b, now ? &kobi_font_b14 : &kobi_font_d14, now ? T.primary : T.on_surface);
         lv_obj_update_layout(l3);
         kui_place_baseline(l3, (52 - lv_obj_get_width(l3)) / 2, 218 - 160);
@@ -249,7 +249,7 @@ static void build(void)
         lv_obj_set_pos(dn, 22, y + 12);
         lv_obj_t *di = kui_wx_icon(s_sheet, wx_icon_name(wx_kind(d->code, true)), 20);
         lv_obj_set_pos(di, 22 + 46, y + 10);
-        snprintf(b, sizeof b, "%d°", (int)lroundf(d->tmin));
+        snprintf(b, sizeof b, "%d°", kapi_temp_round(d->tmin, g_ext.unit));
         lv_obj_t *l = kui_label(s_sheet, b, &kobi_font_r13, T.on_surface_var);
         lv_obj_set_width(l, 30); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_pos(l, 22 + 80, y + 11);
@@ -273,7 +273,7 @@ static void build(void)
             lv_obj_set_style_radius(dot, 5, 0); lv_obj_set_style_bg_color(dot, T.on_surface, 0); lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(dot, 2, 0); lv_obj_set_style_border_color(dot, T.dark ? T.sc : T.sc_low, 0);
         }
-        snprintf(b, sizeof b, "%d°", (int)lroundf(d->tmax));
+        snprintf(b, sizeof b, "%d°", kapi_temp_round(d->tmax, g_ext.unit));
         lv_obj_t *h2 = kui_label(s_sheet, b, &kobi_font_b12, T.on_surface);
         lv_obj_set_pos(h2, 320 - 22 - 30, y + 12);
     }
@@ -298,7 +298,7 @@ static void build(void)
         lv_obj_t *in = kui_obj(s_sheet); lv_obj_set_pos(in, 22, 22 + 3 * 40 + 46); lv_obj_set_size(in, 276, 20);
         lv_obj_set_flex_flow(in, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(in, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(in, 6, 0);
         kui_icon(in, "storage", 16, T.tertiary);
-        snprintf(b, sizeof b, "室内 %.1f° · 湿度 %.0f%%（板载传感器）", it, ih); kui_label(in, b, F_BODY_S, T.on_surface);
+        snprintf(b, sizeof b, "室内 %.1f° · 湿度 %.0f%%（板载传感器）", kapi_temp_conv(it, g_ext.unit), ih); kui_label(in, b, F_BODY_S, T.on_surface);
     }
 }
 

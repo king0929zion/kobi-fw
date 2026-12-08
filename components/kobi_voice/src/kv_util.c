@@ -39,6 +39,7 @@ void kv_settings_defaults(kv_settings_t *s)
     cpy(s->rt_voice, sizeof s->rt_voice, KV_RT_VOICES[0].id);
     cpy(s->ds_host, sizeof s->ds_host, "dashscope.aliyuncs.com");
     s->wake = false;
+    s->tts_speed = 50;
     s->continuous = true;
 }
 static bool host_ok(const char *h)
@@ -59,6 +60,7 @@ void kv_settings_sanitize(kv_settings_t *s)
     if (!s->rt_model[0]) cpy(s->rt_model, sizeof s->rt_model, d.rt_model);
     if (!s->rt_voice[0]) cpy(s->rt_voice, sizeof s->rt_voice, d.rt_voice);
     if (!host_ok(s->ds_host)) cpy(s->ds_host, sizeof s->ds_host, d.ds_host);
+    if (s->tts_speed < 0 || s->tts_speed > 100) s->tts_speed = d.tts_speed;
 }
 kv_err_t kv_config_check(const kv_config_t *c, const char **what)
 {

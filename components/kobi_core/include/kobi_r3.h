@@ -163,7 +163,8 @@ void rb_free(rbuf_t *r);
 size_t rb_budget_for(const char *url);
 
 /* ===================== 语音 JSON（16） ===================== */
-char *ai_build_tts_body(const char *model, const char *voice, const char *text);
+/* speed：语速倍率（OpenAI /audio/speech 的 speed）；1 或越界时不写这个字段 */
+char *ai_build_tts_body(const char *model, const char *voice, const char *text, float speed);
 char *ai_parse_stt_text(const char *json);                 /* {"text":...} → malloc；失败 NULL */
 /* AI 错误分类（07）：HTTP 状态 / 传输错误 → 用户提示 */
 typedef enum { AE_NONE, AE_AUTH, AE_RATE, AE_TIMEOUT, AE_NET, AE_SERVER, AE_MODEL, AE_CUT, AE_TOOLONG, AE_OTHER } ai_err_t;

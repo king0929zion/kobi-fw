@@ -74,6 +74,17 @@ lv_obj_t *kui_obj(lv_obj_t *parent)
     return o;
 }
 
+/* r4.0 字号：正文字体按像素取（r15 / r16 只含常用字，其余字形经 .fallback 回退到 r15x / r16x，生僻字也不缺） */
+const lv_font_t *kui_font_px(int px)
+{
+    switch (px) {
+    case 11: return &kobi_font_r11;
+    case 12: return &kobi_font_r12;
+    case 15: return &kobi_font_r15;
+    case 16: return &kobi_font_r16;
+    default: return &kobi_font_r13;
+    }
+}
 lv_obj_t *kui_label(lv_obj_t *parent, const char *txt, const lv_font_t *f, lv_color_t c)
 {
     lv_obj_t *l = lv_label_create(parent);

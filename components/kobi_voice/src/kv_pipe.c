@@ -246,7 +246,7 @@ static void tts_task(void *arg)
     wipe(hdr, sizeof hdr);
     if (rc) { T.err = ws_err(&ws, rc); goto out; }
     kv_uuid(tid, OS->rand32);
-    char *rt = kv_tts_run_task(tid, K.cfg.set.tts_model, K.cfg.set.tts_voice, RATE, 50);
+    char *rt = kv_tts_run_task(tid, K.cfg.set.tts_model, K.cfg.set.tts_voice, RATE, 50, kv_tts_rate(K.cfg.set.tts_speed));
     kv_ws_send_text(&ws, rt); free(rt);
     kd_event_t ev;
     int w = dash_wait(&ws, KD_STARTED, 6000, &ev);

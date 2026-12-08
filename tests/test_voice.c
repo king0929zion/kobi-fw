@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -181,8 +182,17 @@ static void unit(void)
     CHECK(!strcmp(cJSON_GetObjectItem(pl, "function")->valuestring, "recognition") && cJSON_GetObjectItem(cJSON_GetObjectItem(pl, "parameters"), "sample_rate")->valueint == 24000, "asr payload");
     cJSON_Delete(o); free(j);
     j = kv_dash_finish_task("t1", true); CHECK(strstr(j, "\"directive\":\"cancel\"") != NULL, "tts cancel directive"); free(j);
-    j = kv_tts_run_task("t2", "cosyvoice-v3-flash", "longxiaochun_v3", 24000, 50);
-    CHECK(strstr(j, "\"function\":\"SpeechSynthesizer\"") && strstr(j, "\"text_type\":\"PlainText\"") && strstr(j, "\"format\":\"pcm\""), "tts run-task"); free(j);
+    j = kv_tts_run_task("t2", "cosyvoice-v3-flash", "longxiaochun_v3", 24000, 50, 1.f);
+    CHECK(strstr(j, "\"function\":\"SpeechSynthesizer\"") && strstr(j, "\"text_type\":\"PlainText\"") && strstr(j, "\"format\":\"pcm\"") && strstr(j, "\"rate\":1"), "tts run-task"); free(j);
+    /* r4.0 语速：voice.ttsSpeed 0..100 → rate = 2^((speed−50)/50)，0.5–2 倍，两位小数；越界按 1 倍 */
+    CHECK(kv_tts_rate(0) == 0.5f && kv_tts_rate(50) == 1.f && kv_tts_rate(100) == 2.f, "rate 端点 %.3f %.3f %.3f", kv_tts_rate(0), kv_tts_rate(50), kv_tts_rate(100));
+    CHECK(fabsf(kv_tts_rate(75) - 1.41f) < 1e-4f && fabsf(kv_tts_rate(25) - 0.71f) < 1e-4f, "rate 75→1.41 25→0.71（%.3f %.3f）", kv_tts_rate(75), kv_tts_rate(25));
+    CHECK(kv_tts_rate(-1) == 1.f && kv_tts_rate(101) == 1.f, "rate 越界按 50");
+    { float prev = 0; bool mono = true; for (int s = 0; s <= 100; s++) { float r = kv_tts_rate(s); if (r < prev) mono = false; prev = r; } CHECK(mono, "rate 单调不减"); }
+    j = kv_tts_run_task("t3", "cosyvoice-v3-flash", "longxiaochun_v3", 24000, 50, kv_tts_rate(100)); CHECK(strstr(j, "\"rate\":2") != NULL, "run-task rate 2：%s", j); free(j);
+    j = kv_tts_run_task("t4", "cosyvoice-v3-flash", "longxiaochun_v3", 24000, 50, kv_tts_rate(75)); CHECK(strstr(j, "\"rate\":1.41") != NULL, "run-task rate 1.41：%s", j); free(j);
+    j = kv_tts_run_task("t5", "cosyvoice-v3-flash", "longxiaochun_v3", 24000, 50, 9.f); CHECK(strstr(j, "\"rate\":1") != NULL, "run-task 越界 rate → 1"); free(j);
+    { kv_settings_t vs; kv_settings_defaults(&vs); CHECK(vs.tts_speed == 50, "默认语速 50"); vs.tts_speed = 300; kv_settings_sanitize(&vs); CHECK(vs.tts_speed == 50, "语速越界回默认"); vs.tts_speed = 0; kv_settings_sanitize(&vs); CHECK(vs.tts_speed == 0, "语速 0 合法"); }
     /* 文档示例事件解析 */
     kd_event_t ev;
     CHECK(kv_dash_parse("{\"header\":{\"task_id\":\"x\",\"event\":\"result-generated\",\"attributes\":{}},\"payload\":{\"output\":{\"sentence\":{\"begin_time\":170,\"end_time\":null,\"text\":\"好，我知道了\",\"heartbeat\":false,\"sentence_end\":true,\"words\":[]}},\"usage\":{\"duration\":3}}}", &ev)
@@ -240,6 +250,20 @@ static void e2e(void)
     CHECK(mock_count("tts text=", NULL) >= 2, "tts got sentences streamed (%d)", mock_count("tts text=", NULL));
     CHECK(mock_count("enable_thinking=None", NULL) >= 1 && mock_count("thinking=None", NULL) >= 1, "no vendor flag for unknown host");
     CHECK(n_level >= 1 && n_err == 0, "levels %d errs %d", n_level, n_err);
+    CHECK(mock_count("tts rate=1.00", NULL) == 1, "默认语速：rate=1.00 上线（%d）", mock_count("tts rate=1.00", NULL));
+
+    scen("pipe tts speed 100 (r4.0 voice.ttsSpeed)");
+    c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.set.tts_speed = 100;
+    CHECK(kv_start(&c, false) == KV_OK, "start");
+    CHECK(wait_idle(20000), "finished");
+    CHECK(mock_count("tts rate=2.00", NULL) == 1 && mock_count("tts rate=1.00", NULL) == 0, "语速 100 → rate=2.00 发到服务端");
+    CHECK(n_err == 0 && g_spk_samples > 0, "errs %d", n_err);
+
+    scen("pipe tts speed 0");
+    c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.set.tts_speed = 0;
+    CHECK(kv_start(&c, false) == KV_OK, "start");
+    CHECK(wait_idle(20000), "finished");
+    CHECK(mock_count("tts rate=0.50", NULL) == 1, "语速 0 → rate=0.50");
 
     scen("pipe tool call (set_volume)");
     c = cfg("sk-tool", "sk-tool", KV_MODE_PIPE);

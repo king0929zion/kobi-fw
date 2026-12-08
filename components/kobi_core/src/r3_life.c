@@ -251,11 +251,12 @@ int ltm_rules(const char *q, char (*out)[64], int max)
 }
 
 /* ================= AI 请求 / 语音 JSON / 错误 ================= */
-char *ai_build_tts_body(const char *model, const char *voice, const char *text)
+char *ai_build_tts_body(const char *model, const char *voice, const char *text, float speed)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "model", model ? model : ""); cJSON_AddStringToObject(o, "voice", voice ? voice : "nova");
     cJSON_AddStringToObject(o, "input", text ? text : ""); cJSON_AddStringToObject(o, "response_format", "pcm");
+    if (speed >= .5f && speed <= 2.f && (speed < .995f || speed > 1.005f)) cJSON_AddNumberToObject(o, "speed", floor(speed * 100. + .5) / 100.);
     char *s = cJSON_PrintUnformatted(o); cJSON_Delete(o); return s;
 }
 char *ai_parse_stt_text(const char *json)

@@ -124,7 +124,7 @@ static void render(void)
             lv_obj_set_style_bg_color(b, T.primary_c, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
             lv_obj_set_style_radius(b, 14, 0);
             lv_obj_set_style_pad_hor(b, 10, 0); lv_obj_set_style_pad_ver(b, 6, 0);
-            lv_obj_t *l = kui_label(b, "", &kobi_font_r12, T.on_primary_c);
+            lv_obj_t *l = kui_label(b, "", kui_font_bubble(), T.on_primary_c);   /* r4.0 字号设置（m 档 = r12，与 r3 相同） */
             kui_label_safe_text(l, m->text);
             lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
             lv_obj_set_style_max_width(l, 156, 0);
@@ -136,7 +136,7 @@ static void render(void)
             lv_obj_set_style_pad_top(box, 2, 0); lv_obj_set_style_pad_bottom(box, 10, 0);
             lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
             if (m->text[0] || m->streaming) {
-                lv_obj_t *l = kui_label(box, "", F_BODY_L, T.on_surface);
+                lv_obj_t *l = kui_label(box, "", kui_font_body(), T.on_surface);   /* r4.0 字号设置 */
                 kui_label_safe_text(l, m->text[0] ? m->text : (m->thinking ? "思考中…" : ""));   /* 生僻字显示为 □，常见 emoji 给出文字替代 */
                 lv_obj_set_width(l, lv_pct(100));
                 lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -243,7 +243,7 @@ static void next_speak(void)
     render();
     hal_ai_cfg_t c;
     if (!voice_cfg(true, &c)) { free(t); s_speaking = false; tts_stop_all(); kui_toast("TTS 未配置"); render(); return; }
-    hal_tts_async(&c, g_set.tts_voice, t, tts_done, (void *)(uintptr_t)s_tq.gen);
+    hal_tts_async(&c, g_set.tts_voice, t, kv_tts_rate(g_ext.tts_speed), tts_done, (void *)(uintptr_t)s_tq.gen);
     free(t);
 }
 static void tts_stop_all(void)
@@ -761,6 +761,8 @@ static void create(lv_obj_t *root, void *param)
     restore_session();
     render();
 }
+/* r4.0：字号设置改了，对话原地重排（不打断生成与语音） */
+void ai_font_changed(void) { if (s_visible) render(); }
 static void destroy(void)
 {
     s_visible = false;

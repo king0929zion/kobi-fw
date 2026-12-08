@@ -48,9 +48,12 @@ typedef struct {
     char ds_host[96];          /* DashScope WebSocket 主机：dashscope.aliyuncs.com（默认）或 {WorkspaceId}.cn-beijing.maas.aliyuncs.com */
     bool wake;                 /* 唤醒词开关，默认关 */
     bool continuous;           /* 回答完自动再听一轮（没说话 6 秒后回到空闲），默认开 */
+    int  tts_speed;            /* r4.0 voice.ttsSpeed：0..100，50 = 1 倍（倍率 2^((speed−50)/50)，0.5–2 倍） */
 } kv_settings_t;
 
 void kv_settings_defaults(kv_settings_t *s);
+/* 语速设置 0..100 → 合成倍率（CosyVoice parameters.rate / OpenAI speed，0.5..2，保留两位小数）：2^((speed−50)/50)；越界按 50 */
+float kv_tts_rate(int speed);
 void kv_settings_sanitize(kv_settings_t *s);
 
 /* 一次会话需要的全部参数（由 UI 从现有 AI 服务配置与凭据存储组装；Key 只在内存里） */

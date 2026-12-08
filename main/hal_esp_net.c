@@ -382,13 +382,13 @@ void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *l
 
 /* ================= TTS ================= */
 static volatile bool s_tts_stop, s_tts_playing;
-typedef struct { hal_ai_cfg_t cfg; char voice[32]; char *text; hal_result_cb_t cb; void *ud; bool ok; char msg[48]; } tts_job_t;
+typedef struct { hal_ai_cfg_t cfg; char voice[32]; char *text; float speed; hal_result_cb_t cb; void *ud; bool ok; char msg[48]; } tts_job_t;
 static void tts_ui(void *p) { tts_job_t *j = (tts_job_t *)p; if (j->cb) j->cb(j->ok, j->msg, j->ud); free(j->text); free(j); }
 static void tts_task(void *p)
 {
     tts_job_t *j = (tts_job_t *)p;
     s_tts_playing = true; s_tts_stop = false;
-    char *body = ai_build_tts_body(j->cfg.model, j->voice, j->text);   /* 16：cJSON 转义（制表符、回车、引号、反斜杠） */
+    char *body = ai_build_tts_body(j->cfg.model, j->voice, j->text, j->speed);   /* 16：cJSON 转义（制表符、回车、引号、反斜杠） */
     esp_err_t oe;
     esp_http_client_handle_t h = body ? hal_open_post(&j->cfg, "/audio/speech", "application/json", strlen(body), 30000, &oe) : NULL;
     if (!h) snprintf(j->msg, sizeof j->msg, "无法连接语音合成服务");
@@ -424,9 +424,10 @@ static void tts_task(void *p)
     hal_ui_post(tts_ui, j);
     vTaskDelete(NULL);
 }
-void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, hal_result_cb_t cb, void *ud)
+void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, float speed, hal_result_cb_t cb, void *ud)
 {
     tts_job_t *j = (tts_job_t *)calloc(1, sizeof(tts_job_t));
+    j->speed = speed;
     j->cfg = *cfg; snprintf(j->voice, sizeof j->voice, "%s", voice && *voice ? voice : "nova");
     j->text = strdup(text); j->cb = cb; j->ud = ud;
     xTaskCreate(tts_task, "tts", 8192, j, 5, NULL);
@@ -737,7 +738,7 @@ void hal_ip_str(char *out, size_t cap)
 }
 int hal_wifi_rssi(void) { wifi_ap_record_t ap; return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0; }
 
-/* ---- 局域网 OTA 推送（/api/v1/ota/*）：元数据验签 → 分块写入 → 核对哈希 → 切换启动分区 ---- */
+/* ---- 局域网 OTA 推送（/api/v1/ota/ 下的接口）：元数据验签 → 分块写入 → 核对哈希 → 切换启动分区 ---- */
 static esp_ota_handle_t s_push_h; static const esp_partition_t *s_push_p; static mbedtls_sha256_context s_push_sha; static bool s_push_on; static ota_meta_t s_push_meta;
 const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size, const char *sha, const char *sig)
 {

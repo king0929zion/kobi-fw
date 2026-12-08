@@ -45,6 +45,13 @@ extern const char *const KAPI_FWD_APPS[KAPI_FWD_N];
 extern const char *const KAPI_EXPR5[5];
 bool kapi_hhmm(const char *s, int *minutes);      /* "HH:MM" → 分钟 */
 bool kapi_in_window(const char *from, const char *to, int now_min);
+/* r4.0 设置生效用的纯逻辑（宿主在 apply / 绘制时调用；tests/test_api.c 单测） */
+enum { KAPI_FONT_BODY = 0, KAPI_FONT_BUBBLE = 1 };
+int   kapi_font_px(int font_size, int role);      /* display.fontSize s/m/l/xl：正文（便签、AI 回复）12/13/15/16 px，用户气泡 11/12/13/15 px；m = r3 现状 */
+bool  kapi_remind_face(int remind_way);           /* sched.remindWay：both / face → 日程到点 Kobi 做表情 */
+bool  kapi_remind_sound(int remind_way);          /* both / sound → 日程到点响提示音（仍受勿扰策略约束） */
+int   kapi_temp_round(float celsius, int unit);   /* weather.unit：0 c 摄氏四舍五入；1 f 先换华氏（×9/5+32）再四舍五入 */
+float kapi_temp_conv(float celsius, int unit);    /* 不取整版本（室内传感器显示一位小数） */
 
 /* ---------- 宿主回调（全部在 UI 线程调用；不需要的可留空） ---------- */
 typedef struct {

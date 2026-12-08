@@ -13,7 +13,7 @@ int kapi_wall_lift(void) { return g_ext.wall_lift; }
 int kapi_anim_speed(void) { return g_ext.anim_speed ? g_ext.anim_speed : 100; }
 static int64_t now_s(void) { return (int64_t)time(NULL); }
 static void lt(struct tm *t) { hal_time_now(t); }
-static void rnd(uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) { static uint32_t s; if (!s) s = (uint32_t)time(NULL) ^ lv_tick_get() * 2654435761u; s = s * 1664525u + 1013904223u ^ (uint32_t)lv_tick_get(); b[i] = (uint8_t)(s >> 24); } }
+static void rnd(uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) { static uint32_t s; if (!s) s = (uint32_t)time(NULL) ^ (lv_tick_get() * 2654435761u); s = (s * 1664525u + 1013904223u) ^ (uint32_t)lv_tick_get(); b[i] = (uint8_t)(s >> 24); } }
 #ifndef KOBI_SIM
 #include "esp_random.h"
 static void rnd_hw(uint8_t *b, size_t n) { esp_fill_random(b, n); }
@@ -28,6 +28,9 @@ void kapi_apply_tz(void)
 extern void kvui_apply(void);
 extern void desk_wallpaper_apply(void);
 extern void clock_settings_changed(void);
+extern void notes_font_changed(void);
+extern void ai_font_changed(void);
+static int s_font;
 static void apply(const char *g)
 {
     if (!strcmp(g, "display")) {
@@ -38,6 +41,7 @@ static void apply(const char *g)
             if (KOBI) kobi_theme_changed(KOBI);
             nav_rebuild();
         } else desk_wallpaper_apply();
+        if (s_font != g_ext.font_size) { s_font = g_ext.font_size; notes_font_changed(); ai_font_changed(); }   /* 字号：只在真的变了时重排正在显示的便签 / 对话 */
     } else if (!strcmp(g, "kobi")) {
         static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7};
         if (KOBI) { kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]); kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]); }
@@ -46,6 +50,7 @@ static void apply(const char *g)
         nav_rebuild();
     } else if (!strcmp(g, "clock")) {
         kapi_apply_tz(); clock_settings_changed();
+        hal_time_ntp_enable(g_ext.ntp);   /* clock.ntp：开关 SNTP 自动校时（关掉后只用 RTC） */
     } else if (!strcmp(g, "voice")) {
         kvui_apply();
     } else if (!strcmp(g, "weather")) {
@@ -85,6 +90,7 @@ static void paired(const char *name) { char b[64]; snprintf(b, sizeof b, "已配
 /* ---------------- 状态与信息 ---------------- */
 static char s_cur_expr[16] = "calm";
 void kapi_dev_expr(const char *e) { snprintf(s_cur_expr, sizeof s_cur_expr, "%s", e); }
+const char *kapi_dev_cur_expr(void) { return s_cur_expr; }
 static void info(cJSON *o)
 {
     hal_devinfo_t d; hal_device_info(&d); hal_storage_t s; hal_storage_info(&s); hal_bootinfo_t b; hal_boot_info(&b);
@@ -184,6 +190,8 @@ static void emote(const char *e, int ms)
     kapi_dev_expr(e);
     cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "expression", e); kapi_emit("status", d);
 }
+/* r4.0 日程到点提醒的「表情」一路（sched.remindWay = both / face） */
+void kapi_dev_remind_face(void) { emote("surprised", 2500); }
 static lv_timer_t *s_prev_t;
 static void prev_end(lv_timer_t *t) { (void)t; s_prev_t = NULL; if (KOBI) kobi_set_deco(KOBI, -2); }
 static void preview(int d)
@@ -484,5 +492,7 @@ void kapi_dev_init(void)
     (void)rnd;
     kapi_init(&HOST);
     kapi_apply_tz();
+    hal_time_ntp_enable(g_ext.ntp);   /* 开机按设置（time_init 已按 NVS 预先决定是否启动，这里与迁移/越界回默认后的值对齐） */
+    s_font = g_ext.font_size;
     if (!s_tick) s_tick = lv_timer_create(tick, 1000, NULL);
 }

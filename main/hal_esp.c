@@ -322,12 +322,27 @@ static void time_init(void)
     }
     if (!rtc_utc) hal_kv_set_i32("rtc_utc", 1);
     hal_time_set_tz(tzm);
-    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "ntp.aliyun.com");
-    esp_sntp_setservername(1, "pool.ntp.org");
-    sntp_set_time_sync_notification_cb(sntp_cb);
-    esp_sntp_init();
+    /* r4.0：clock.ntp（NVS x_ntp，缺键或越界按默认开）；之后 App 改设置由 hal_time_ntp_enable() 生效 */
+    hal_time_ntp_enable(hal_kv_get_i32("x_ntp", 1) != 0);
 }
+static bool s_ntp_on;
+void hal_time_ntp_enable(bool on)
+{
+    if (on == s_ntp_on) return;
+    s_ntp_on = on;
+    if (on) {
+        esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "ntp.aliyun.com");
+        esp_sntp_setservername(1, "pool.ntp.org");
+        sntp_set_time_sync_notification_cb(sntp_cb);
+        esp_sntp_init();     /* 重新打开时立即发起一次校时 */
+        ESP_LOGI(TAG, "SNTP 自动校时：开");
+    } else {
+        esp_sntp_stop();     /* 只停自动校时；当前系统时间与 RTC 不变 */
+        ESP_LOGI(TAG, "SNTP 自动校时：关（只用 RTC）");
+    }
+}
+bool hal_time_ntp_enabled(void) { return s_ntp_on; }
 void hal_time_now(struct tm *out) { time_t t = time(NULL); localtime_r(&t, out); }
 bool hal_time_synced(void) { return s_tsrc == 2; }
 int  hal_time_source(void) { return s_tsrc; }
