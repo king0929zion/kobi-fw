@@ -870,6 +870,13 @@ class H(BaseHTTPRequestHandler):
         u = urlsplit(self.path); path = u.path; q = {k: v[0] for k, v in parse_qs(u.query).items()}
         n = int(self.headers.get("Content-Length") or 0)
         if n > L["bodyMax"]:
+            # 与设备一致（esp_http_server 在处理函数返回后丢弃剩余请求体；模拟器 kapi_http.c 同样先读完）：先把请求体读掉再回 413，
+            # 否则客户端还在发送时连接被关，可能拿到 Broken pipe 而不是 413（r4.0 修正，之前被 run_api.sh 的 | tail 掩盖）
+            left = n
+            while left > 0:
+                k = len(self.rfile.read(min(left, 65536)) or b"")
+                if not k: break
+                left -= k
             self.close_connection = True
             return self._send(413, {"error": {"code": "too_large", "message": "请求体超过 512 KiB"}})
         body = self.rfile.read(n) if n else b""
