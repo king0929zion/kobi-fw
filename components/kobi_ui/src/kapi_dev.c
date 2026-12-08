@@ -462,6 +462,7 @@ void kapi_dev_init(void)
 {
     (void)sel_start_wrap;
     kapi_ext_load(&g_ext, kui_kv());
+    { int from = kapi_migrate(&g_set, &g_ext, kui_kv()); if (from < KAPI_SCHEMA) LV_LOG_USER("kapi: NVS migrate schema %d -> %d (tz_idx=%d)", from, KAPI_SCHEMA, g_ext.tz_idx); }
     HOST = (kapi_host_t){
         .now = now_s, .localtime = lt,
 #ifndef KOBI_SIM

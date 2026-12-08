@@ -35,6 +35,11 @@ typedef struct {
 void kapi_ext_defaults(kapi_ext_t *x);
 void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv);
 void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv);
+#define KAPI_SCHEMA 4                              /* NVS 键 x_schema：r4.0 = 4；旧版没有这个键 */
+/* 开机在 kobi_settings_load + kapi_ext_load 之后调用一次：从 r2/r3/r3.1/r3.2 升级时补齐新键并写 x_schema。
+ * 返回迁移前的版本（0 = 旧版；>= KAPI_SCHEMA 表示无需迁移）。 */
+int  kapi_migrate(kobi_settings_t *s, kapi_ext_t *x, const kv_backend_t *kv);
+int  kapi_tz_idx_for_offset(int minutes);           /* 固定偏移（分钟）→ KAPI_TZ_* 下标，找不到 -1 */
 extern const char *const KAPI_TZ_ID[]; extern const char *const KAPI_TZ_POSIX[]; extern const int KAPI_TZ_MIN[]; extern const int KAPI_TZ_N;
 extern const char *const KAPI_FWD_APPS[KAPI_FWD_N];
 extern const char *const KAPI_EXPR5[5];

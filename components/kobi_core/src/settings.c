@@ -1,8 +1,11 @@
 #include "kobi_core.h"
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 static void cpy(char *d, size_t cap, const char *s) { if (!cap) return; snprintf(d, cap, "%s", s ? s : ""); }
+/* 经纬度以 1e-5 度整数存 NVS；四舍五入，避免读写往返时截断丢 1e-5（r4.0 修正） */
+static int32_t E5(float v) { return (int32_t)lroundf(v * 1e5f); }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void kobi_settings_defaults(kobi_settings_t *s)
@@ -50,25 +53,26 @@ void kobi_settings_sanitize(kobi_settings_t *s)
 }
 
 #define GS(k, f) do { char tmp[sizeof(s->f)]; if (kv->get_str(k, tmp, sizeof tmp)) cpy(s->f, sizeof s->f, tmp); } while (0)
-#define GI(k, f) s->f = kv->get_i32(k, s->f)
-#define GB(k, f) s->f = kv->get_i32(k, s->f ? 1 : 0) != 0
+/* 读入时越界（NVS 损坏、异常写入）回默认值；保存路径仍用 sanitize 夹到范围内 */
+#define GR(k, f, lo, hi) do { int32_t v_ = kv->get_i32(k, s->f); if (v_ >= (lo) && v_ <= (hi)) s->f = v_; } while (0)
+#define GB(k, f) do { int32_t v_ = kv->get_i32(k, s->f ? 1 : 0); if (v_ == 0 || v_ == 1) s->f = v_ != 0; } while (0)
 
 void kobi_settings_load(kobi_settings_t *s, const kv_backend_t *kv)
 {
     kobi_settings_defaults(s);
     if (!kv) return;
-    GI("theme", theme); GI("bright", brightness); GI("vol", volume);
+    GR("theme", theme, 0, 1); GR("bright", brightness, 8, 100); GR("vol", volume, 0, 100);
     GB("wifi", wifi_on); GB("bt", bt_on); GB("dnd", dnd);
-    GS("kname", kobi_name); GI("shape", shape); GI("persona", personality); GI("voice", voice); GI("lang", lang);
+    GS("kname", kobi_name); GR("shape", shape, 0, 5); GR("persona", personality, 0, 3); GR("voice", voice, 0, 3); GR("lang", lang, 0, 2);
     GS("ai_base", ai_base); GS("ai_key", ai_key); GS("ai_model", ai_model);
     GS("stt_model", stt_model); GS("tts_model", tts_model); GS("tts_voice", tts_voice);
     GB("ltm", ltm_on);
     GS("city", city);
     s->city_lat = kv->get_i32("city_lat", (int32_t)(s->city_lat * 1e5f)) / 1e5f;
     s->city_lon = kv->get_i32("city_lon", (int32_t)(s->city_lon * 1e5f)) / 1e5f;
-    GI("idle_off", idle_off_s);
-    GI("ui_lang", ui_lang); GB("dnd_alarm", dnd_alarm); GB("keep_on", keep_on_timer); GI("ctx_b", ctx_budget); GI("max_tok", max_tokens);
-    GI("tz", tz); GS("ota_url", ota_url); GB("demo", demo); GI("deco", deco);
+    { int32_t v = kv->get_i32("idle_off", s->idle_off_s); if (v == 0 || (v >= 15 && v <= 86400)) s->idle_off_s = v; }
+    GR("ui_lang", ui_lang, 0, 1); GB("dnd_alarm", dnd_alarm); GB("keep_on", keep_on_timer); GR("ctx_b", ctx_budget, 0, 32000); GR("max_tok", max_tokens, 0, 8192);
+    GR("tz", tz, -720, 840); GS("ota_url", ota_url); GB("demo", demo); GR("deco", deco, 0, 9);
     kobi_settings_sanitize(s);
 }
 
@@ -84,7 +88,7 @@ void kobi_settings_save(const kobi_settings_t *in, const kv_backend_t *kv)
     kv->set_str("stt_model", s->stt_model); kv->set_str("tts_model", s->tts_model); kv->set_str("tts_voice", s->tts_voice);
     kv->set_i32("ltm", s->ltm_on);
     kv->set_str("city", s->city);
-    kv->set_i32("city_lat", (int32_t)(s->city_lat * 1e5f)); kv->set_i32("city_lon", (int32_t)(s->city_lon * 1e5f));
+    kv->set_i32("city_lat", E5(s->city_lat)); kv->set_i32("city_lon", E5(s->city_lon));
     kv->set_i32("idle_off", s->idle_off_s);
     kv->set_i32("ui_lang", s->ui_lang); kv->set_i32("dnd_alarm", s->dnd_alarm); kv->set_i32("keep_on", s->keep_on_timer);
     kv->set_i32("ctx_b", s->ctx_budget); kv->set_i32("max_tok", s->max_tokens); kv->set_i32("tz", s->tz); kv->set_str("ota_url", s->ota_url); kv->set_i32("demo", s->demo); kv->set_i32("deco", s->deco);
@@ -102,8 +106,8 @@ int kobi_settings_save_diff(const kobi_settings_t *o_in, const kobi_settings_t *
     DS("kname", kobi_name) DI("shape", shape) DI("persona", personality) DI("voice", voice) DI("lang", lang)
     DS("ai_base", ai_base) DS("ai_model", ai_model) DS("stt_model", stt_model) DS("tts_model", tts_model) DS("tts_voice", tts_voice)
     DI("ltm", ltm_on) DS("city", city)
-    if ((int32_t)(o.city_lat * 1e5f) != (int32_t)(c.city_lat * 1e5f)) { kv->set_i32("city_lat", (int32_t)(c.city_lat * 1e5f)); n++; }
-    if ((int32_t)(o.city_lon * 1e5f) != (int32_t)(c.city_lon * 1e5f)) { kv->set_i32("city_lon", (int32_t)(c.city_lon * 1e5f)); n++; }
+    if (E5(o.city_lat) != E5(c.city_lat)) { kv->set_i32("city_lat", E5(c.city_lat)); n++; }
+    if (E5(o.city_lon) != E5(c.city_lon)) { kv->set_i32("city_lon", E5(c.city_lon)); n++; }
     DI("idle_off", idle_off_s) DI("ui_lang", ui_lang) DI("dnd_alarm", dnd_alarm) DI("keep_on", keep_on_timer)
     DI("ctx_b", ctx_budget) DI("max_tok", max_tokens) DI("tz", tz) DS("ota_url", ota_url) DI("demo", demo) DI("deco", deco)
 #undef DI

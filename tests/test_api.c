@@ -62,6 +62,95 @@ static kapi_host_t HOST = {
     .notify = f_notify, .alarm_stop = f_stop,
 };
 
+
+/* ---- NVS 升级迁移：r2 / r3 / r3.1 / r3.2 四个版本的真实键集 fixture（tests/data/nvs/ 下的 .kv）----
+ * 每个 fixture：迁移前后所有旧键原样保留（值不变，除下面写明的档位对齐）；读到 g_set 的值与旧值一致；
+ * 缺的键（旧版没有）取默认；时区换算到 x_tz；写 x_schema；二次迁移不动；越界值回默认。 */
+typedef struct { char t; char k[16]; char v[96]; } fx_t;
+static int fx_load(const char *path, fx_t *out, int cap)
+{
+    FILE *f = fopen(path, "r"); if (!f) return -1;
+    char line[160]; int n = 0;
+    while (fgets(line, sizeof line, f) && n < cap) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        line[strcspn(line, "\n")] = 0;
+        char *k = line + 2, *v = strchr(k, ' '); if (!v) continue; *v++ = 0;
+        out[n].t = line[0]; snprintf(out[n].k, sizeof out[n].k, "%s", k); snprintf(out[n].v, sizeof out[n].v, "%s", v); n++;
+    }
+    fclose(f); return n;
+}
+static void kv_reset(void) { for (int i = 0; i < KVN; i++) { if (KV[i].is_s) free(KV[i].s); } memset(KV, 0, sizeof KV); }
+static int kv_count(void) { int n = 0; for (int i = 0; i < KVN; i++) n += KV[i].used; return n; }
+static const char *fxv(const fx_t *fx, int n, const char *k) { for (int i = 0; i < n; i++) if (!strcmp(fx[i].k, k)) return fx[i].v; return NULL; }
+static int fxi(const fx_t *fx, int n, const char *k, int d) { const char *v = fxv(fx, n, k); return v ? atoi(v) : d; }
+static void migrate_one(const char *name, int expect_keys, int expect_tz_idx, int expect_idle, int expect_maxtok)
+{
+    char path[96]; snprintf(path, sizeof path, "tests/data/nvs/%s.kv", name);
+    fx_t fx[64]; int n = fx_load(path, fx, 64);
+    CHECK(n == expect_keys, "%s fixture 键数 %d（应为 %d）", name, n, expect_keys);
+    if (n <= 0) return;
+    kv_reset();
+    for (int i = 0; i < n; i++) { if (fx[i].t == 's') s_str(fx[i].k, fx[i].v); else s_i32(fx[i].k, atoi(fx[i].v)); }
+    kobi_settings_t s; kapi_ext_t x, d; kapi_ext_defaults(&d);
+    kobi_settings_load(&s, &KVB); kapi_ext_load(&x, &KVB);
+    int from = kapi_migrate(&s, &x, &KVB);
+    CHECK(from == 0 && g_i32("x_schema", 0) == KAPI_SCHEMA, "%s 迁移：from=%d，x_schema=%d", name, from, g_i32("x_schema", 0));
+    /* 1) 旧键全部还在、值不变（idle_off / max_tok 按协议档位对齐属预期变化） */
+    int bad = 0;
+    for (int i = 0; i < n; i++) {
+        char sv[128];
+        if (fx[i].t == 's') { if (!g_str(fx[i].k, sv, sizeof sv) || strcmp(sv, fx[i].v)) { bad++; printf("    %s: 字符串键 %s 变了\n", name, fx[i].k); } }
+        else {
+            int want = atoi(fx[i].v);
+            if (!strcmp(fx[i].k, "idle_off")) want = expect_idle;
+            if (!strcmp(fx[i].k, "max_tok")) want = expect_maxtok;
+            if (kfind(fx[i].k) < 0 || g_i32(fx[i].k, -12345) != want) { bad++; printf("    %s: 整数键 %s = %d（应 %d）\n", name, fx[i].k, g_i32(fx[i].k, -12345), want); }
+        }
+    }
+    CHECK(bad == 0, "%s 旧键保数据（%d 处不符）", name, bad);
+    /* 2) 读到内存里的值与旧数据一致 */
+    CHECK(s.theme == fxi(fx, n, "theme", 0) && s.brightness == fxi(fx, n, "bright", 100) && s.volume == fxi(fx, n, "vol", 60) && s.shape == fxi(fx, n, "shape", 0)
+          && s.personality == fxi(fx, n, "persona", 1) && s.voice == fxi(fx, n, "voice", 0) && s.lang == fxi(fx, n, "lang", 0) && s.dnd == (fxi(fx, n, "dnd", 0) != 0)
+          && s.bt_on == (fxi(fx, n, "bt", 0) != 0) && s.ltm_on == (fxi(fx, n, "ltm", 1) != 0) && !strcmp(s.kobi_name, fxv(fx, n, "kname"))
+          && !strcmp(s.city, fxv(fx, n, "city")) && !strcmp(s.ai_model, fxv(fx, n, "ai_model")) && !strcmp(s.ai_base, fxv(fx, n, "ai_base"))
+          && (int)(s.city_lat * 1e5f + (s.city_lat >= 0 ? .5f : -.5f)) == fxi(fx, n, "city_lat", 0), "%s 设置值保留", name);
+    CHECK(s.idle_off_s == expect_idle && s.max_tokens == expect_maxtok, "%s 熄屏 %d / maxTokens %d 对齐协议档位", name, s.idle_off_s, s.max_tokens);
+    if (fxv(fx, n, "ai_key")) CHECK(!strcmp(s.ai_key, fxv(fx, n, "ai_key")), "%s 旧 NVS 里的 Key 能读出（交给 ai.json 迁移）", name);
+    /* 3) 缺键取默认 */
+    kobi_settings_t sd; kobi_settings_defaults(&sd);
+    if (!fxv(fx, n, "ctx_b")) CHECK(s.ctx_budget == sd.ctx_budget && s.ui_lang == sd.ui_lang && s.dnd_alarm == sd.dnd_alarm && s.deco == sd.deco, "%s 缺键（r3 新增）取默认", name);
+    CHECK(x.font_size == d.font_size && x.unit == d.unit && x.hour12 == d.hour12 && x.ntp == d.ntp && x.tts_speed == d.tts_speed && x.remind_way == d.remind_way
+          && x.anim_speed == d.anim_speed && x.sleep_idle_min == d.sleep_idle_min && !strcmp(x.night_from, d.night_from), "%s r4.0 新键取默认", name);
+    /* 4) 时区：旧固定偏移换算成 x_tz，开机套用后 g_set.tz 不变 */
+    CHECK(x.tz_idx == expect_tz_idx && g_i32("x_tz", -1) == expect_tz_idx && KAPI_TZ_MIN[x.tz_idx] == s.tz, "%s 时区 tz=%d → x_tz=%d（应 %d）", name, s.tz, x.tz_idx, expect_tz_idx);
+    /* 5) 重启再读：与迁移后一致；二次迁移不动 */
+    kobi_settings_t s2; kapi_ext_t x2; kobi_settings_load(&s2, &KVB); kapi_ext_load(&x2, &KVB);
+    int keys = kv_count(); CHECK(kapi_migrate(&s2, &x2, &KVB) == KAPI_SCHEMA && kv_count() == keys, "%s 二次迁移幂等", name);
+    CHECK(!memcmp(&s2, &s, sizeof s) || (s2.tz == s.tz && s2.idle_off_s == s.idle_off_s && !strcmp(s2.kobi_name, s.kobi_name)), "%s 重启后设置一致", name);
+    CHECK(x2.tz_idx == x.tz_idx && x2.font_size == x.font_size, "%s 重启后新设置一致", name);
+    kobi_settings_save(&s2, &KVB);   /* 整表保存一次（设备上任一设置改动都会走到）：经纬度不能因浮点截断漂移 */
+    CHECK(g_i32("city_lat", 0) == fxi(fx, n, "city_lat", 0) && g_i32("city_lon", 0) == fxi(fx, n, "city_lon", 0), "%s 经纬度往返无损（%d,%d）", name, g_i32("city_lat", 0), g_i32("city_lon", 0));
+    /* 6) 越界回默认（NVS 损坏）：旧键与新键各挑几个 */
+    s_i32("bright", 500); s_i32("theme", 7); s_i32("lang", 9); s_i32("vol", -3); s_i32("tz", 9999); s_i32("dnd", 5); s_i32("idle_off", 3);
+    s_i32("x_unit", 5); s_i32("x_h12", -1); s_i32("x_ntp", 3); s_i32("x_font", 9); s_i32("x_tspeed", 200); s_i32("x_rway", 9); s_i32("x_tz", 77);
+    kobi_settings_t s3; kapi_ext_t x3; kobi_settings_load(&s3, &KVB); kapi_ext_load(&x3, &KVB);
+    CHECK(s3.brightness == sd.brightness && s3.theme == sd.theme && s3.lang == sd.lang && s3.volume == sd.volume && s3.tz == sd.tz && s3.dnd == sd.dnd && s3.idle_off_s == sd.idle_off_s,
+          "%s 旧键越界回默认（亮度 %d 主题 %d 语言 %d 音量 %d tz %d）", name, s3.brightness, s3.theme, s3.lang, s3.volume, s3.tz);
+    CHECK(x3.unit == d.unit && x3.hour12 == d.hour12 && x3.ntp == d.ntp && x3.font_size == d.font_size && x3.tts_speed == d.tts_speed && x3.remind_way == d.remind_way && x3.tz_idx == d.tz_idx,
+          "%s 新键越界回默认（unit %d hour12 %d ntp %d font %d speed %d way %d）", name, x3.unit, x3.hour12, x3.ntp, x3.font_size, x3.tts_speed, x3.remind_way);
+    kv_reset();
+}
+static void migrate_fixtures(void)
+{
+    migrate_one("r2", 26, 0, 60, 0);        /* r2 没有 tz：默认北京 */
+    migrate_one("r3", 39, 1, 300, 512);     /* UTC+9 → Asia/Tokyo */
+    migrate_one("r3.1", 39, 7, 60, 0);      /* UTC−5 → America/New_York；熄屏 45s 对齐到 60s（等距取长） */
+    migrate_one("r3.2", 39, 5, 0, 1024);    /* UTC+0 → Europe/London；maxTokens 1000 对齐 1024；熄屏 0=从不 */
+    /* 全新设备：没有任何键 */
+    kv_reset(); kobi_settings_t s; kapi_ext_t x; kobi_settings_load(&s, &KVB); kapi_ext_load(&x, &KVB);
+    CHECK(kapi_migrate(&s, &x, &KVB) == 0 && g_i32("x_schema", 0) == KAPI_SCHEMA && x.tz_idx == 0 && s.tz == 480, "全新设备写 schema、默认北京");
+    kv_reset();
+}
 static void hex(const uint8_t *d, int n, char *o) { for (int i = 0; i < n; i++) sprintf(o + 2 * i, "%02x", d[i]); }
 static void unit(void)
 {
@@ -85,7 +174,8 @@ static void unit(void)
     /* NVS 迁移：旧设备没有 x_* 键 → 默认值；越界值回默认 */
     kapi_ext_t x; s_i32("x_anim", 999); s_i32("x_tz", 42); s_str("x_nfrom", "99:99"); kapi_ext_load(&x, &KVB);
     CHECK(x.anim_speed == 100 && x.tz_idx == 0 && !strcmp(x.night_from, "23:00") && x.wall_lift == 30, "ext 迁移与越界回默认");
-    memset(KV, 0, sizeof KV);
+    kv_reset();
+    migrate_fixtures();
 }
 
 int main(int argc, char **argv)

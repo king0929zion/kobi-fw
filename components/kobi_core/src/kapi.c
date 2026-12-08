@@ -35,7 +35,8 @@ void kapi_ext_defaults(kapi_ext_t *x)
     x->remind_lead = 10; x->remind_way = 0; x->phone_cal = false; x->wx_src = 0; x->unit = 0;
 }
 #define XI(k, f) x->f = kv->get_i32(k, x->f)
-#define XB(k, f) x->f = kv->get_i32(k, x->f ? 1 : 0) != 0
+/* 布尔键只认 0/1，其余（NVS 损坏、旧版异常值）回默认 */
+#define XB(k, f) do { int32_t v_ = kv->get_i32(k, x->f ? 1 : 0); if (v_ == 0 || v_ == 1) x->f = v_ != 0; } while (0)
 #define XS(k, f) do { char t_[sizeof x->f]; if (kv->get_str(k, t_, sizeof t_)) cpy(x->f, sizeof x->f, t_); } while (0)
 void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
 {
@@ -66,7 +67,7 @@ void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
     if (!kapi_hhmm(x->dnd_from, &m)) cpy(x->dnd_from, 6, d.dnd_from);
     if (!kapi_hhmm(x->dnd_to, &m)) cpy(x->dnd_to, 6, d.dnd_to);
     if (x->face != 0) x->face = 0;
-    x->hour12 = x->hour12 ? 1 : 0;
+    if (x->hour12 != 0 && x->hour12 != 1) x->hour12 = d.hour12;
     if (x->tz_idx < 0 || x->tz_idx >= KAPI_TZ_N) x->tz_idx = 0;
     if (x->v_mode < 0 || x->v_mode > 1) x->v_mode = 0;
     if (x->tts_speed < 0 || x->tts_speed > 100) x->tts_speed = 50;
@@ -74,7 +75,8 @@ void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
     if (x->dd_freq < 0 || x->dd_freq > 2) x->dd_freq = 1;
     if (x->remind_lead != 0 && x->remind_lead != 5 && x->remind_lead != 10 && x->remind_lead != 15 && x->remind_lead != 30 && x->remind_lead != 60) x->remind_lead = 10;
     if (x->remind_way < 0 || x->remind_way > 2) x->remind_way = 0;
-    x->wx_src = 0; x->unit = x->unit ? 1 : 0; x->wake_word = 0;
+    if (x->unit != 0 && x->unit != 1) x->unit = d.unit;
+    x->wx_src = 0; x->wake_word = 0;
 }
 void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv)
 {
@@ -92,8 +94,41 @@ void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv)
     int fa = 0; for (int i = 0; i < KAPI_FWD_N; i++) if (x->fwd_apps[i]) fa |= 1 << i;
     WI("x_fwd", x->fwd); WI("x_fwdapps", fa); WI("x_dnds", x->dnd_sched); WS("x_dfrom", x->dnd_from); WS("x_dto", x->dnd_to);
     WI("x_rlead", x->remind_lead); WI("x_rway", x->remind_way); WI("x_pcal", x->phone_cal); WI("x_wxsrc", x->wx_src); WI("x_unit", x->unit);
-    WI("x_schema", 4);
+    WI("x_schema", KAPI_SCHEMA);
     if (kv->commit) kv->commit();
+}
+/* 升级迁移（r2 / r3 / r3.1 / r3.2 → r4.0）。旧版没有 x_schema 键（读出 0）。
+ * 旧设置保持原样（kobi_settings_load 已读入并做过越界回默认）；只补 r4.0 新键里能从旧值推出来的部分，
+ * 并把旧版允许、但协议 v1 枚举里没有的取值对齐到最近的合法档位。迁移完写 x_schema=KAPI_SCHEMA。 */
+static int snap(int v, const int *opt, int n, int dflt)
+{
+    for (int i = 0; i < n; i++) if (opt[i] == v) return v;
+    if (v <= 0) return dflt;
+    int best = -1; /* 等距取较大一档（opt 升序） */ for (int i = 0; i < n; i++) if (opt[i] > 0 && (best < 0 || abs(opt[i] - v) <= abs(best - v))) best = opt[i];
+    return best < 0 ? dflt : best;
+}
+int kapi_tz_idx_for_offset(int minutes)
+{
+    for (int i = 0; i < KAPI_TZ_N; i++) if (KAPI_TZ_MIN[i] == minutes) return i;
+    return -1;
+}
+int kapi_migrate(kobi_settings_t *s, kapi_ext_t *x, const kv_backend_t *kv)
+{
+    if (!kv || !s || !x) return KAPI_SCHEMA;
+    int from = kv->get_i32("x_schema", 0);
+    if (from >= KAPI_SCHEMA) return from;          /* 已是新版（或更新的版本降级回来）：不动 */
+    /* 时区：旧版只有固定偏移 g_set.tz（分钟），r4.0 以 x_tz 为准、开机会用它覆盖 g_set.tz —— 必须先换算，否则时区被重置成北京 */
+    kobi_settings_t before = *s;
+    int ti = kapi_tz_idx_for_offset(s->tz);
+    if (ti >= 0) x->tz_idx = ti;
+    /* 协议 v1 的取值档位（旧版 UI 只给过这些值；NVS 里若是别的就取最近一档，0 / 负数按各自含义处理） */
+    static const int OFF[] = {30, 60, 120, 300}, CB[] = {2000, 6000, 12000, 24000}, MT[] = {256, 512, 1024};
+    if (s->idle_off_s) s->idle_off_s = snap(s->idle_off_s, OFF, 4, 120);
+    s->ctx_budget = snap(s->ctx_budget, CB, 4, 6000);
+    if (s->max_tokens) s->max_tokens = snap(s->max_tokens, MT, 3, 0);
+    kobi_settings_save_diff(&before, s, kv);       /* 只写变了的键，其余旧键原样不动 */
+    kapi_ext_save(x, kv);                          /* 末尾写 x_schema；中途掉电下次会重新迁移（幂等） */
+    return from;
 }
 bool kapi_hhmm(const char *s, int *minutes)
 {
@@ -130,6 +165,8 @@ static const char *const TTS_V[] = {"longxiaochun_v3", "longanhuan_v3", "longhuh
 static const char *const RT_M[] = {"qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"};
 static const char *const RT_V[] = {"Tina", "Serena", "Momo", "Maia", "Raymond", "Evan"};
 static const char *const PRESETS[] = {"qwen", "deepseek", "custom", "openai", "moonshot", ""};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers" /* 字段表按需省略尾部成员，缺省为 0/NULL */
 static const kf_t F[] = {
     {"device", "name", FT_STR, OS(kobi_name), 1, 12},
     {"device", "uiLang", FT_ENUM, OS(ui_lang), 0, 0, NULL, 0, EV("zh", "en")},
@@ -194,6 +231,7 @@ static const kf_t F[] = {
     {"weather", "city", FT_CITY, W_SET, 0, 0},
     {"weather", "unit", FT_ENUM, OX(unit), 0, 0, NULL, 0, EV("c", "f")},
 };
+#pragma GCC diagnostic pop
 #define NF ((int)(sizeof F / sizeof F[0]))
 static const char *const GROUPS[] = {"device", "display", "kobi", "clock", "ai", "voice", "memory", "notify", "sched", "weather"};
 #define NG 10
@@ -1457,7 +1495,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         char n[48]; cpy(n, sizeof n, r); url_decode(n); int i = -1; for (int k = 0; k < s_rs.n; k++) if (!strcmp(s_rs.name[k], n)) i = k;
         if (i < 0) { err(rs, 404, "not_found", "清单里没有这个文件", NULL); return; }
         if (rq->body_len > KAPI_CHUNK_MAX) { err(rs, 413, "too_large", "每块 ≤ 64 KiB", NULL); return; }
-        char v[16]; long off = -1; qget(rq->query, "offset", v, sizeof v) && parse_int(v, &off);
+        char v[16]; long off = -1; if (qget(rq->query, "offset", v, sizeof v)) (void)parse_int(v, &off);
         if (off != (long)s_rs.got[i]) { char m[64]; snprintf(m, sizeof m, "需要按顺序上传，下一个 offset=%u", (unsigned)s_rs.got[i]); err(rs, 400, "bad_value", m, "offset"); return; }
         if (s_rs.got[i] + rq->body_len > s_rs.size[i]) { err(rs, 400, "bad_value", "超出清单大小", "offset"); return; }
         memcpy(s_rs.buf[i] + s_rs.got[i], rq->body, rq->body_len); s_rs.got[i] += (uint32_t)rq->body_len; s_rs.t = NOW();
@@ -1531,7 +1569,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!strcmp(p, "/api/v1/ota/chunk")) {
         NEED("PUT"); if (!s_ota.on) { err(rs, 404, "not_found", "没有进行中的 OTA", NULL); return; }
         if (rq->body_len > KAPI_CHUNK_MAX) { err(rs, 413, "too_large", "每块 ≤ 64 KiB", NULL); return; }
-        char v[16]; long off = -1; qget(rq->query, "offset", v, sizeof v) && parse_int(v, &off);
+        char v[16]; long off = -1; if (qget(rq->query, "offset", v, sizeof v)) (void)parse_int(v, &off);
         if (off != (long)s_ota.got) { char m[64]; snprintf(m, sizeof m, "需要按顺序，下一个 offset=%u", (unsigned)s_ota.got); err(rs, 400, "bad_value", m, "offset"); return; }
         if (s_ota.got + rq->body_len > s_ota.size) { err(rs, 400, "bad_value", "超出大小", "offset"); return; }
         const char *w = H->ota_write ? H->ota_write(rq->body, rq->body_len) : "设备不支持";
