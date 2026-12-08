@@ -14,3 +14,6 @@ dist/r3/*
 !dist/r3/SHA256SUMS.txt
 !dist/r3/RELEASE-r3.1.json
 !dist/r3/RELEASE-r3.2.json
+dist/r4/*
+!dist/r4/SHA256SUMS.txt
+!dist/r4/RELEASE-r4.0.json

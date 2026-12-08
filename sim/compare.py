@@ -32,7 +32,7 @@ def sheet(theme,out,only=None,cols=3,tag='r2',scores=None,prev=None,ptag='r1'):
 if __name__=='__main__':
     tag=sys.argv[1] if len(sys.argv)>1 else 'r2'
     S=json.load(open(os.path.join(ROOT,f'sim/scores/{tag}.json')))
-    PT={'r2':'r1','r3':'r2','r3.2':'base_r31_fair'}.get(tag); PL={'base_r31_fair':'r3.1'}.get(PT,PT)   # r3.2：与同条件下的 r3.1 基线比较
+    PT={'r2':'r1','r3':'r2','r3.2':'base_r31_fair','r4.0':'r3.2'}.get(tag); PL={'base_r31_fair':'r3.1'}.get(PT,PT)   # r3.2：与同条件下的 r3.1 基线比较
     P=json.load(open(os.path.join(ROOT,f'sim/scores/{PT}.json'))) if PT else None
     sheet('light',os.path.join(ROOT,f'compare-{tag}.png'),tag=tag,scores=S,prev=P,ptag=PL)
     sheet('dark',os.path.join(ROOT,f'compare-{tag}-dark.png'),tag=tag,scores=S,prev=P,ptag=PL)

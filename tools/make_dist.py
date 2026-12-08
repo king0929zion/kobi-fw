@@ -24,6 +24,8 @@ print('合并镜像',len(m),'B；全部一致' if ok else '存在不一致');
 names=[dst for _,_,dst in parts]+[os.path.basename(merged)]
 for cp in (f'compare-{V}.png',f'compare-{V}-dark.png'):
     if os.path.exists(os.path.join(ROOT,cp)): shutil.copy(os.path.join(ROOT,cp),os.path.join(D,cp))
+    else: print('缺对照图',cp); ok=False
+shutil.copy(os.path.join(ROOT,'protocol','API.md'),os.path.join(D,'API.md'))   # r4.0：设备管理协议（App 对接）随包
 with open(os.path.join(D,'SHA256SUMS.txt'),'w') as f:
     for n in names: f.write(hashlib.sha256(open(os.path.join(D,n),'rb').read()).hexdigest()+'  '+n+'\n')
 # r3：合并镜像覆盖范围核实（从 0x0 到 app 末尾，中间间隙填 0xFF —— NVS 0x9000–0xF000 落在范围内会被抹成空白）
@@ -86,16 +88,23 @@ with zipfile.ZipFile(fz,'w',zipfile.ZIP_DEFLATED) as z:
     z.write(os.path.join(ROOT,'FLASHING.md'),'FLASHING.md')
 sz=os.path.join(D,f'kobi-fw-{V}-src.zip')
 subprocess.run(['git','-C',ROOT,'archive','--format=zip','-o',sz,'HEAD'],check=True)
+# 源码包核查：不含私钥（只允许 main/ota_pub.pem 公钥）、不含构建目录与本地数据
+with zipfile.ZipFile(sz) as z: zn=z.namelist()
+bad=[n for n in zn if (n.endswith('.pem') and n!='main/ota_pub.pem') or 'ota_keys/' in n or 'private' in n.lower()
+     or n.split('/')[0] in ('build','build-host','build-sim','managed_components') or n.startswith('build-') or n.startswith('dist/r4')]
+print('源码包',len(zn),'个文件；私钥 / 构建目录', '无' if not bad else bad[:5]); ok&=not bad
 cfg=open(os.path.join(ROOT,'sdkconfig'),'rb').read(); pt=open(os.path.join(ROOT,'partitions.csv'),'rb').read()
 rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now().isoformat(timespec='seconds'),
      'git':subprocess.run(['git','-C',ROOT,'rev-parse','--short','HEAD'],capture_output=True,text=True).stdout.strip(),
      'sdkconfig_sha256':hashlib.sha256(cfg).hexdigest(),'partitions_sha256':hashlib.sha256(pt).hexdigest(),
      'app_size':os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin')),
+     'app_partition':0xA00000,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/0xA00000,2),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.0：r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接，局域网 HTTP+WebSocket，令牌配对）；分区表与 r3 相同'),
+     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.0：r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接，局域网 HTTP+WebSocket，屏幕 6 位码配对换令牌）+ 五项设置生效（字号、NTP、语速、提醒方式、°F）+ NVS 迁移；修 App 新建日程被设备隔离、mDNS TXT 补 paired；分区表与 r3 相同'),
+     'protocol':'API.md（设备管理协议 v1，proto=1）','known_not_done':['sched.remindLead（全局提前提醒）未接，设备按每条日程自己的 remind'],
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
      'upgrade_from_r2_r3_r31_r32':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
-     'flash_encryption':False,'secure_boot':False,'ota_signing_key':'开发密钥（main/ota_pub.pem），正式发布前必须替换'}
+     'flash_encryption':False,'secure_boot':False,'ota_signing_key':'开发密钥：固件内置公钥 main/ota_pub.pem 对应 tools/ota_keys/dev_private.pem（不进 git、不进源码包），正式发布前必须换成自己的密钥对'}
 json.dump(rel,open(os.path.join(D,f'RELEASE-{V}.json'),'w'),ensure_ascii=False,indent=1)
 # 最终校验文件：目录里除 SHA256SUMS.txt 外的全部产物（含升级脚本、源码包、发布记录、烧录包）
 with open(os.path.join(D,'SHA256SUMS.txt'),'w') as f:
