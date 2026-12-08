@@ -55,12 +55,13 @@ static int f_extract(void) { return 409; }
 static int f_dream(void) { return 409; }
 static bool f_notify(const char *a, const char *t, const char *x, bool b) { (void)a; (void)t; (void)x; return b; }
 static bool f_stop(void) { return false; }
+static bool f_rng_ok(void) { return true; }
 
 static kapi_host_t HOST = {
     .now = f_now, .localtime = f_lt, .random = f_rand, .kv = &KVB, .data_dir = f_dir, .set = &g_set, .ext = &g_ext, .apply = f_apply,
     .info = f_info, .status = f_status, .storage = f_storage, .wifi_get = f_wifi, .wifi_connect = f_wconn,
     .selftest_start = f_st_start, .selftest_get = f_st_get, .weather_get = f_weather, .memory_extract = f_extract, .dream_generate = f_dream,
-    .notify = f_notify, .alarm_stop = f_stop,
+    .notify = f_notify, .alarm_stop = f_stop, .rng_ok = f_rng_ok,
 };
 
 

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <sys/stat.h>
 
 static const kapi_host_t *H;
 static double gnum(const cJSON *o, const char *k) { const cJSON *x = o ? cJSON_GetObjectItem(o, k) : NULL; return cJSON_IsNumber(x) ? x->valuedouble : 0; }
@@ -444,16 +445,81 @@ void kapi_emit(const char *type, cJSON *data)
     cJSON_Delete(e);
 }
 const char *kapi_event_at(uint32_t seq) { int i = seq % EVN; return seq && s_ev_seq[i] == seq ? s_ev[i] : NULL; }
+static char s_boot[12];
+const char *kapi_boot_id(void) { return s_boot; }
 char *kapi_events_json(uint32_t since)
 {
+    /* r4.1：since 比当前序号还大 = 设备重启过（序号从 0 重来）→ reset:true，App 全量对账 */
+    bool reset = since > s_seq; if (reset) since = s_seq;
     size_t cap = 256; for (uint32_t q = since + 1; q <= s_seq; q++) { const char *e = kapi_event_at(q); if (e) cap += strlen(e) + 1; }
     char *o = malloc(cap); size_t n = 0;
-    bool dropped = since < s_seq && !kapi_event_at(since + 1);
-    n += snprintf(o + n, cap - n, "{\"seq\":%u,\"dropped\":%s,\"events\":[", (unsigned)s_seq, dropped ? "true" : "false");
+    if (!o) return NULL;
+    bool dropped = reset || (since < s_seq && !kapi_event_at(since + 1));
+    n += snprintf(o + n, cap - n, "{\"seq\":%u,\"boot\":\"%s\",\"reset\":%s,\"dropped\":%s,\"events\":[", (unsigned)s_seq, s_boot, reset ? "true" : "false", dropped ? "true" : "false");
     bool first = true;
     for (uint32_t q = since + 1; q <= s_seq; q++) { const char *e = kapi_event_at(q); if (!e) continue; n += snprintf(o + n, cap - n, "%s%s", first ? "" : ",", e); first = false; }
     snprintf(o + n, cap - n, "]}");
     return o;
+}
+
+/* ====================================================================== 统一任务回执（r4.1，CHANGES-r4.1 §2） */
+enum { TK_ACCEPTED, TK_AWAIT, TK_RUNNING, TK_OK, TK_FAIL, TK_CANCEL, TK_EXPIRED };
+static const char *const TK_ST[] = {"accepted", "awaiting_confirm", "running", "succeeded", "failed", "cancelled", "expired"};
+#define NTASK 8
+#define TK_CONFIRM_SEC 60
+typedef struct { char id[12], kind[16]; int st, prog; int64_t c, u, deadline; cJSON *result, *failed; char code[24], msg[96]; } task_t;
+static task_t s_tk[NTASK]; static unsigned s_tkn;
+static void rand_id(char p, char *out);
+static bool tk_terminal(const task_t *t) { return t->st >= TK_OK; }
+static task_t *tk_new(const char *kind)
+{
+    task_t *t = &s_tk[s_tkn++ % NTASK];
+    cJSON_Delete(t->result); cJSON_Delete(t->failed); memset(t, 0, sizeof *t);
+    rand_id('t', t->id); cpy(t->kind, sizeof t->kind, kind); t->c = t->u = NOW(); t->prog = -1; t->st = TK_ACCEPTED;
+    return t;
+}
+static task_t *tk_find(const char *id) { for (int i = 0; i < NTASK; i++) if (s_tk[i].id[0] && id && !strcmp(s_tk[i].id, id)) return &s_tk[i]; return NULL; }
+static task_t *tk_active(const char *kind)
+{
+    task_t *best = NULL;
+    for (int i = 0; i < NTASK; i++) if (s_tk[i].id[0] && !strcmp(s_tk[i].kind, kind) && !tk_terminal(&s_tk[i]) && (!best || s_tk[i].c >= best->c)) best = &s_tk[i];
+    return best;
+}
+static cJSON *tk_json(const task_t *t)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "id", t->id); cJSON_AddStringToObject(o, "kind", t->kind); cJSON_AddStringToObject(o, "state", TK_ST[t->st]);
+    if (t->prog >= 0) cJSON_AddNumberToObject(o, "progress", t->prog); else cJSON_AddNullToObject(o, "progress");
+    cJSON_AddNumberToObject(o, "createdAt", (double)t->c); cJSON_AddNumberToObject(o, "updatedAt", (double)t->u);
+    cJSON_AddItemToObject(o, "result", t->result ? cJSON_Duplicate(t->result, true) : cJSON_CreateNull());
+    if (t->code[0]) { cJSON *e = cJSON_AddObjectToObject(o, "error"); cJSON_AddStringToObject(e, "code", t->code); cJSON_AddStringToObject(e, "message", t->msg); }
+    else cJSON_AddNullToObject(o, "error");
+    cJSON_AddItemToObject(o, "failed", t->failed ? cJSON_Duplicate(t->failed, true) : cJSON_CreateArray());
+    return o;
+}
+static void tk_emit(const task_t *t) { kapi_emit("task", tk_json(t)); }
+static void tk_set(task_t *t, int st, const char *code, const char *msg)
+{
+    if (!t) return;
+    t->st = st; t->u = NOW();
+    if (code) { cpy(t->code, sizeof t->code, code); cpy(t->msg, sizeof t->msg, msg ? msg : ""); }
+    if (st == TK_OK && t->prog >= 0) t->prog = 100;
+    tk_emit(t);
+}
+static void tk_fail_item(task_t *t, const char *item, const char *code, const char *msg)
+{
+    if (!t) return;
+    if (!t->failed) t->failed = cJSON_CreateArray();
+    cJSON *f = cJSON_CreateObject(); cJSON_AddStringToObject(f, "item", item); cJSON_AddStringToObject(f, "code", code); cJSON_AddStringToObject(f, "message", msg ? msg : "");
+    cJSON_AddItemToArray(t->failed, f);
+}
+static void tk_attach(cJSON *o, const task_t *t) { if (o && t) cJSON_AddItemToObject(o, "task", tk_json(t)); }
+void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg, cJSON *result)
+{
+    task_t *t = kind ? tk_active(kind) : NULL;
+    if (!t) { cJSON_Delete(result); return; }
+    cJSON_Delete(t->result); t->result = result;
+    tk_set(t, ok ? TK_OK : TK_FAIL, ok ? NULL : (code ? code : "internal"), msg);
 }
 
 /* ====================================================================== 配对与令牌 */
@@ -464,6 +530,31 @@ static struct { bool on; char cid[68], name[36], code[8]; uint8_t nonce[16]; int
 static int64_t s_last_start = -100;
 static int s_cur = -1;   /* 当前请求的客户端 */
 int kapi_client_count(void) { int n = 0; for (int i = 0; i < NCLI; i++) n += s_cli[i].used; return n; }
+/* r4.1：配对窗口（机身主动开启、限时）与全局失败锁定（CHANGES-r4.1 §4） */
+static int64_t s_pwin_exp;                 /* 0 = 关；有已配对手机时 pair/start 只在窗口内可用 */
+static int64_t s_gfail[10]; static int s_gfail_n; static int64_t s_lock_until;
+#define PAIR_WIN_SEC 180
+#define GFAIL_N 10
+#define GFAIL_WIN 600
+#define GLOCK_SEC 900
+bool kapi_pair_window_is_open(void) { return kapi_client_count() == 0 || (s_pwin_exp && NOW() < s_pwin_exp); }
+int kapi_pair_window_left(void) { if (kapi_client_count() == 0) return -1; int64_t l = s_pwin_exp ? s_pwin_exp - NOW() : 0; return l > 0 ? (int)l : 0; }
+static void pwin_notify(void) { if (H && H->pair_window_changed) H->pair_window_changed(kapi_pair_window_is_open()); }
+void kapi_pair_window_open(int sec) { if (!H) return; s_pwin_exp = NOW() + (sec > 0 ? sec : PAIR_WIN_SEC); pwin_notify(); }
+void kapi_pair_window_close(void)
+{
+    if (!H) return;
+    s_pwin_exp = 0;
+    if (s_pair.on && kapi_client_count() > 0) { s_pair.on = false; if (H->show_pair_code) H->show_pair_code(NULL); }
+    pwin_notify();
+}
+const char *kapi_pair_client_name(void) { return s_pair.on ? s_pair.name : NULL; }
+static void gfail_add(void)
+{
+    int64_t now = NOW(); s_gfail[s_gfail_n++ % GFAIL_N] = now;
+    int n = 0; for (int i = 0; i < GFAIL_N; i++) if (s_gfail[i] && now - s_gfail[i] < GFAIL_WIN) n++;
+    if (n >= GFAIL_N) { s_lock_until = now + GLOCK_SEC; memset(s_gfail, 0, sizeof s_gfail); }
+}
 static int s_last_ncli = -1;
 static void cli_notify(void) { int n = kapi_client_count(); if (n != s_last_ncli) { s_last_ncli = n; if (H && H->clients_changed) H->clients_changed(n); } }
 static void cli_save(void)
@@ -512,7 +603,14 @@ bool kapi_token_ok(const char *a)
 }
 
 /* ====================================================================== 响应工具 */
-static void rs_json(kapi_resp_t *rs, int st, cJSON *o) { rs->status = st; rs->body = o ? cJSON_PrintUnformatted(o) : strdup("{}"); rs->len = strlen(rs->body); rs->ctype = "application/json; charset=utf-8"; cJSON_Delete(o); }
+/* r4.1：分配失败（cJSON 打印 / 建对象返回 NULL）不再解引用空指针，回 500 internal（静态正文，宿主不 free 也安全：见 kapi_handle） */
+static const char OOM_BODY[] = "{\"error\":{\"code\":\"internal\",\"message\":\"内存不足\"}}";
+static void rs_json(kapi_resp_t *rs, int st, cJSON *o)
+{
+    rs->status = st; rs->body = o ? cJSON_PrintUnformatted(o) : strdup("{}"); rs->ctype = "application/json; charset=utf-8"; cJSON_Delete(o);
+    if (!rs->body) { rs->status = 500; rs->body = malloc(sizeof OOM_BODY); if (rs->body) memcpy(rs->body, OOM_BODY, sizeof OOM_BODY); }
+    rs->len = rs->body ? strlen(rs->body) : 0;
+}
 static void rs_err(kapi_resp_t *rs, const kerr_t *e, cJSON *extra)
 {
     cJSON *o = cJSON_CreateObject(), *er = cJSON_AddObjectToObject(o, "error");
@@ -539,22 +637,44 @@ static bool parse_int(const char *s, long *v) { if (!s || !*s) return false; cha
 typedef struct { const char *name, *file; bool int_id; int max; } coll_def_t;
 static const coll_def_t CD[] = {{"alarms", "alarms.json", false, 16}, {"notes", "notes.json", true, 64}, {"calendar", "events.json", true, 64}, {"stars", "stars.json", false, 200}, {"dreams", "dreams.json", false, 60}};
 #define NC 5
-typedef struct { int rev; cJSON *meta; } coll_st_t;   /* meta: {"rev":n,"v":{id:[ver,hash,rev]},"d":[[rev,id]…]} */
+typedef struct { int rev; cJSON *meta; int load; } coll_st_t;   /* meta: {"rev":n,"v":{id:[ver,hash,rev]},"d":[[rev,id]…]}；load = 最近一次读档状态 KAPI_CL_* */
 static coll_st_t s_cs[NC];
 static int cidx(const char *n) { for (int i = 0; i < NC; i++) if (!strcmp(CD[i].name, n)) return i; return -1; }
 static void cal_norm(cJSON *it);
-static cJSON *file_arr(int ci)
+/* r4.1：读档区分「首次创建 / 正常 / 主档坏但备份好 / 损坏 / I/O 失败」（评审 1.2）。
+ * 只有「首次创建」才从空数组开始；损坏与 I/O 失败返回 NULL，调用方禁止回写，原文件（主档与 .bak）保持原样。 */
+static cJSON *read_arr(const char *path, kfs_err_t *e)
 {
-    char p[256]; char *s = kfs_read_valid(dpath(p, sizeof p, CD[ci].file), 2 * 1024 * 1024, kfs_json_valid, NULL, NULL, NULL);
-    cJSON *a = s ? cJSON_Parse(s) : NULL; free(s);
-    if (!cJSON_IsArray(a)) { cJSON_Delete(a); a = cJSON_CreateArray(); }
-    if (ci == 2) { cJSON *it; cJSON_ArrayForEach(it, a) cal_norm(it); }   /* r4.0：日程统一成设备格式（date / time 字符串） */
+    size_t l = 0; char *s = kfs_read(path, 2 * 1024 * 1024, &l, e);
+    if (!s) return NULL;
+    cJSON *a = l ? cJSON_ParseWithLength(s, l) : NULL; free(s);
+    if (!cJSON_IsArray(a)) { cJSON_Delete(a); *e = KFS_INVALID; return NULL; }
     return a;
 }
+static cJSON *file_arr2(int ci, int *state)
+{
+    char p[256], b[272]; dpath(p, sizeof p, CD[ci].file); snprintf(b, sizeof b, "%s.bak", p);
+    kfs_err_t em = KFS_OK, eb = KFS_OK; int st;
+    cJSON *a = read_arr(p, &em);
+    if (a) st = KAPI_CL_OK;
+    else if ((a = read_arr(b, &eb))) st = KAPI_CL_BAK;
+    else if (em == KFS_NOTFOUND && eb == KFS_NOTFOUND) { st = KAPI_CL_NEW; a = cJSON_CreateArray(); }
+    else st = (em == KFS_IOERR || eb == KFS_IOERR) && em != KFS_INVALID && eb != KFS_INVALID ? KAPI_CL_IO : KAPI_CL_CORRUPT;
+    s_cs[ci].load = st; if (state) *state = st;
+    if (a && ci == 2) { cJSON *it; cJSON_ArrayForEach(it, a) cal_norm(it); }   /* r4.0：日程统一成设备格式（date / time 字符串） */
+    return a;
+}
+static cJSON *file_arr(int ci) { return file_arr2(ci, NULL); }
+int kapi_coll_state(const char *coll) { int ci = cidx(coll); if (ci < 0 || !H) return -1; cJSON *a = file_arr2(ci, NULL); cJSON_Delete(a); return s_cs[ci].load; }
 static bool file_save(int ci, cJSON *a)
 {
     char p[256]; char *s = cJSON_PrintUnformatted(a);
-    bool ok = s && kfs_write_str(dpath(p, sizeof p, CD[ci].file), s) == KFS_OK; free(s); return ok;
+    dpath(p, sizeof p, CD[ci].file);
+    /* 刚从 .bak 读出（主档损坏）：先移走坏主档，否则原子写会把坏主档轮换成 .bak、覆盖掉健康的备份 */
+    if (s && s_cs[ci].load == KAPI_CL_BAK && kfs_exists(p)) { char bad[280]; snprintf(bad, sizeof bad, "%s.corrupt", p); remove(bad); if (kfs_rename(p, bad) != 0) remove(p); }
+    bool ok = s && kfs_write_str(p, s) == KFS_OK; free(s);
+    if (ok) s_cs[ci].load = KAPI_CL_OK;
+    return ok;
 }
 static void meta_save(int ci) { char p[256], n[48]; snprintf(n, sizeof n, "kapi_%s.meta", CD[ci].name); char *s = cJSON_PrintUnformatted(s_cs[ci].meta); kfs_write_str(dpath(p, sizeof p, n), s); free(s); }
 static void meta_load(int ci)
@@ -593,7 +713,7 @@ static void sort_keys(cJSON *o)
 static double item_hash(const cJSON *o)
 {
     cJSON *c = cJSON_Duplicate(o, true); sort_keys(c);
-    cJSON_DeleteItemFromObject(c, "ver"); cJSON_DeleteItemFromObject(c, "fired"); cJSON_DeleteItemFromObject(c, "ts");
+    cJSON_DeleteItemFromObject(c, "ver"); cJSON_DeleteItemFromObject(c, "fired"); cJSON_DeleteItemFromObject(c, "ts"); cJSON_DeleteItemFromObject(c, "lastRing");
     char *s = cJSON_PrintUnformatted(c); uint32_t h = crc32_buf(0, s, strlen(s)); free(s); cJSON_Delete(c); return (double)h;
 }
 /* 扫描文件：内容 hash 变了的对象 ver+1（设备侧编辑也会被发现），删掉的记墓碑。返回是否有变化；changed/deleted 收集 id */
@@ -651,9 +771,23 @@ static bool coll_commit(int ci, cJSON *arr, bool notify_host)
 void kapi_touch(const char *coll)
 {
     int ci = cidx(coll); if (ci < 0 || !H) return;
-    cJSON *a = file_arr(ci), *chg = cJSON_CreateArray(), *del = cJSON_CreateArray();
+    cJSON *a = file_arr(ci); if (!a) return;   /* r4.1：读不出来（损坏 / I/O）时不扫描 —— 否则会把全部条目记成「已删除」推给 App */
+    cJSON *chg = cJSON_CreateArray(), *del = cJSON_CreateArray();
     if (coll_scan(ci, a, chg, del)) touch_emit(ci, chg, del); else { cJSON_Delete(chg); cJSON_Delete(del); }
     cJSON_Delete(a);
+}
+/* r4.1：集合读不出来时的统一错误（评审 1.2）：500 data_corrupt / io_error，field = 集合名；调用方不得回写 */
+static void err(kapi_resp_t *rs, int st, const char *code, const char *msg, const char *field);
+/* 写盘失败：只读 → 507 storage_readonly；其他 → 500 io_error（r4.1 起不再一律 507） */
+static void store_err(kapi_resp_t *rs, const char *field)
+{
+    if (kfs_readonly) err(rs, 507, "storage_readonly", "数据分区异常，已停写", field);
+    else err(rs, 500, "io_error", "写入失败，未保存", field);
+}
+static void coll_load_err(int ci, kapi_resp_t *rs)
+{
+    if (s_cs[ci].load == KAPI_CL_IO) err(rs, 500, "io_error", "数据读取失败，原文件已保留", CD[ci].name);
+    else err(rs, 500, "data_corrupt", "数据文件损坏（主档与备份都无法读取），已停止写入以保护原文件", CD[ci].name);
 }
 
 /* ---- 各集合：文件格式 ⇄ 协议格式 ---- */
@@ -663,6 +797,13 @@ static int sidx(const char *const *a, int n, const char *s) { if (s) for (int i 
 static const char *gstr(const cJSON *o, const char *k) { const cJSON *x = cJSON_GetObjectItemCaseSensitive(o, k); return cJSON_IsString(x) ? x->valuestring : NULL; }
 static bool has(const cJSON *o, const char *k) { return cJSON_GetObjectItemCaseSensitive(o, k) != NULL; }
 static int64_t alarm_next(const cJSON *a);
+static cJSON *s_dream_star;   /* {dreamId: starId}（列白日梦时由星星的 fromDreamId 建立） */
+static cJSON *dream_star_map(void)
+{
+    cJSON *m = cJSON_CreateObject(), *sa = file_arr(3), *it;
+    cJSON_ArrayForEach(it, sa) { const char *d = gstr(it, "fromDreamId"), *i = gstr(it, "id"); if (d && i && !cJSON_GetObjectItemCaseSensitive(m, d)) cJSON_AddStringToObject(m, d, i); }
+    cJSON_Delete(sa); return m;
+}
 static cJSON *to_proto(int ci, const cJSON *it)
 {
     char id[24]; idstr(it, id, sizeof id);
@@ -674,12 +815,15 @@ static cJSON *to_proto(int ci, const cJSON *it)
         size_t tl = strlen(ti ? ti : "") + 2; cJSON *b;
         cJSON_ArrayForEach(b, bl) { const char *v = gstr(b, "v"); tl += strlen(v ? v : "") + 1; }
         char *txt = malloc(tl + 1); snprintf(txt, tl + 1, "%s", ti ? ti : "");
+        size_t tn = strlen(txt);
         cJSON_ArrayForEach(b, bl) {
-            const char *t = gstr(b, "t"), *v = gstr(b, "v"); bool chk = t && !strcmp(t, "check");
+            const char *t = gstr(b, "t"), *v = gstr(b, "v"); bool chk = t && !strcmp(t, "check"), cont = !chk && cJSON_IsTrue(cJSON_GetObjectItem(b, "cont"));
             cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "t", chk ? "check" : "text"); cJSON_AddStringToObject(x, "v", v ? v : "");
             if (chk) cJSON_AddBoolToObject(x, "c", cJSON_IsTrue(cJSON_GetObjectItem(b, "c")));
+            if (cont) cJSON_AddTrueToObject(x, "cont");   /* r4.1：与前文直接相连（读回 text 时不加换行） */
             cJSON_AddItemToArray(nb, x);
-            if (v && *v) { strcat(txt, *txt ? "\n" : ""); strcat(txt, v); }
+            /* 拼 text：标题后每块前加换行；cont 块不加；空块跳过（与 r4.0 相同）。用长度游标，不用 strcat 反复扫描 */
+            if (v && *v) { size_t vl = strlen(v); if (!cont && tn) txt[tn++] = '\n'; memcpy(txt + tn, v, vl); tn += vl; txt[tn] = 0; }
         }
         cJSON_AddStringToObject(o, "text", txt); free(txt);
         cJSON_AddBoolToObject(o, "pinned", cJSON_IsTrue(cJSON_GetObjectItem(it, "pinned")));
@@ -693,6 +837,11 @@ static cJSON *to_proto(int ci, const cJSON *it)
     } else {
         o = cJSON_Duplicate(it, true);
         cJSON_DeleteItemFromObject(o, "ver");
+        if (ci == 4 && s_dream_star) {   /* r4.1：白日梦的 starId 按星星的 fromDreamId 推导（稳定关联，双向一致） */
+            const cJSON *sid = cJSON_GetObjectItemCaseSensitive(s_dream_star, id);
+            cJSON_DeleteItemFromObject(o, "starId"); cJSON_AddItemToObject(o, "starId", cJSON_IsString(sid) ? cJSON_CreateString(sid->valuestring) : cJSON_CreateNull());
+        }
+        if (ci == 0 && !has(o, "lastRing")) cJSON_AddNullToObject(o, "lastRing");
     }
     cJSON_AddNumberToObject(o, "ver", item_ver(ci, id));
     if (ci == 0) { int64_t n = alarm_next(it); cJSON_AddItemToObject(o, "nextAt", n > 0 ? cJSON_CreateNumber((double)n) : cJSON_CreateNull()); }
@@ -727,6 +876,78 @@ static cJSON *mk_alarm(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e
     return o;
 bad: cJSON_Delete(o); return NULL;
 }
+/* ---- r4.1 便签纯文本入口（评审 1.3）：一个字、一个换行都不丢；放不下整条拒绝（400 too_long），不截断 ----
+ * 第一行 ≤ 40 字作标题；第一行更长时前 40 字作标题，余下接在正文第一块并标 cont:true（与前文直接相连）。
+ * 正文按 ≤ 500 字分块：窗口后半段有换行就在换行处分（换行本身作块间分隔），否则硬切并标 cont:true。 */
+#define NOTE_TITLE_MAX 40
+#define NOTE_BLOCK_MAX 500
+#define NOTE_BLOCKS_MAX 24
+static size_t u8_prefix(const char *s, size_t nch)   /* 前 nch 个字占多少字节 */
+{
+    const unsigned char *p = (const unsigned char *)s; size_t ch = 0;
+    while (*p) { if ((*p & 0xC0) != 0x80) { if (ch == nch) break; ch++; } p++; }
+    return (size_t)((const char *)p - s);
+}
+static void blk_add(cJSON *bl, const char *t, const char *v, size_t n, bool cont, int c)
+{
+    char *x = malloc(n + 1); if (!x) return; memcpy(x, v, n); x[n] = 0;
+    cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "t", t); cJSON_AddStringToObject(o, "v", x);
+    if (c >= 0) cJSON_AddBoolToObject(o, "c", c != 0);
+    if (cont) cJSON_AddTrueToObject(o, "cont");
+    cJSON_AddItemToArray(bl, o); free(x);
+}
+static void split_text(cJSON *bl, const char *p, size_t len, bool cont)
+{
+    char *buf = malloc(len + 1); if (!buf) return; memcpy(buf, p, len); buf[len] = 0; p = buf;
+    while (*p) {
+        if (u8len(p) <= NOTE_BLOCK_MAX) { blk_add(bl, "text", p, strlen(p), cont, -1); break; }
+        size_t lim = u8_prefix(p, NOTE_BLOCK_MAX), half = u8_prefix(p, NOTE_BLOCK_MAX / 2);
+        const char *nl = NULL; for (const char *q = p + lim - 1; q > p + half; q--) if (*q == '\n') { nl = q; break; }
+        if (nl) { blk_add(bl, "text", p, (size_t)(nl - p), cont, -1); p = nl + 1; cont = false; }
+        else { blk_add(bl, "text", p, lim, cont, -1); p += lim; cont = true; }
+    }
+    free(buf);
+}
+/* text → title + blocks。cur_checks 非空时（旧 App 改便签只发 text）：与原勾选框文字相同的整行保留为勾选框及其勾选值 */
+static bool note_from_text(const char *t, char *title, size_t tcap, cJSON **out, const cJSON *cur_blocks, kerr_t *e)
+{
+    const char *nl = strchr(t, '\n'); size_t l1 = nl ? (size_t)(nl - t) : strlen(t);
+    const char *rest; bool cont0;
+    char *line = malloc(l1 + 1); if (!line) return ferr(e, 500, "internal", "text", "内存不足");
+    memcpy(line, t, l1); line[l1] = 0;
+    if (u8len(line) <= NOTE_TITLE_MAX) { cpy(title, tcap, line); rest = nl ? nl + 1 : t + l1; cont0 = false; }
+    else { size_t tb = u8_prefix(line, NOTE_TITLE_MAX); memcpy(title, line, tb < tcap ? tb : tcap - 1); title[tb < tcap ? tb : tcap - 1] = 0; rest = t + tb; cont0 = true; }
+    free(line);
+    cJSON *bl = cJSON_CreateArray();
+    bool has_chk = false; const cJSON *cb; cJSON_ArrayForEach(cb, cur_blocks) { const char *bt = gstr(cb, "t"); if (bt && !strcmp(bt, "check")) has_chk = true; }
+    if (!has_chk) split_text(bl, rest, strlen(rest), cont0);
+    else {
+        /* 逐行：命中原勾选框（按顺序、每个只用一次）→ 勾选块；其余行攒成文本块 */
+        int nb = cJSON_GetArraySize(cur_blocks); bool *used = calloc(nb ? nb : 1, 1);
+        const char *seg = rest, *p = rest; bool cont = cont0, first = true;
+        while (used) {
+            const char *eol = strchr(p, '\n'); size_t ll = eol ? (size_t)(eol - p) : strlen(p);
+            int hit = -1;
+            if (!(first && cont0)) for (int i = 0; i < nb && hit < 0; i++) {
+                const cJSON *x = cJSON_GetArrayItem(cur_blocks, i); const char *bt = gstr(x, "t"), *bv = gstr(x, "v");
+                if (!used[i] && bt && !strcmp(bt, "check") && bv && strlen(bv) == ll && !strncmp(bv, p, ll) && ll) hit = i;
+            }
+            if (hit >= 0) {
+                if (p > seg) { split_text(bl, seg, (size_t)(p - seg) - 1, cont); cont = false; }
+                const cJSON *x = cJSON_GetArrayItem(cur_blocks, hit); used[hit] = true;
+                blk_add(bl, "check", p, ll, false, cJSON_IsTrue(cJSON_GetObjectItem(x, "c")) ? 1 : 0);
+                seg = eol ? eol + 1 : p + ll; cont = false;
+            }
+            first = false;
+            if (!eol) break;
+            p = eol + 1;
+        }
+        if (*seg) split_text(bl, seg, strlen(seg), cont);
+        free(used);
+    }
+    if (cJSON_GetArraySize(bl) > NOTE_BLOCKS_MAX) { cJSON_Delete(bl); return ferr(e, 400, "too_long", "text", "内容太长，设备放不下（最多 24 块），未保存"); }
+    *out = bl; return true;
+}
 static cJSON *mk_note(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
 {
     (void)partial;
@@ -734,17 +955,15 @@ static cJSON *mk_note(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
     if (!cur) { cJSON_AddStringToObject(o, "title", ""); cJSON_AddFalseToObject(o, "pinned"); cJSON_AddArrayToObject(o, "blocks"); }
     if (has(b, "text") && !has(b, "title") && !has(b, "blocks")) {
         if (!chk(str_ok(cJSON_GetObjectItem(b, "text"), 0, 2000, 8000), e, "text", "0..2000 字")) goto bad;
-        const char *t = gstr(b, "text"); const char *nl = strchr(t, '\n');
-        char title[128]; size_t tl = nl ? (size_t)(nl - t) : strlen(t); if (tl > 120) tl = 120; memcpy(title, t, tl); title[tl] = 0;
-        while (tl && !(((unsigned char)title[tl - 1] & 0xC0) != 0x80 || 1)) tl--;   /* 不截断多字节：120 字节内按字截 */
-        while (u8len(title) > 40 || !u8valid(title)) title[strlen(title) - 1] = 0;
-        setstr(o, "title", title);
-        cJSON *bl = cJSON_CreateArray();
-        if (nl) { const char *rest = nl + 1; while (*rest == '\n' || *rest == ' ') rest++;
-            if (*rest) { char *r = strdup(rest); size_t n = strlen(r); while (n && (r[n - 1] == '\n' || r[n - 1] == ' ')) r[--n] = 0;
-                while (u8len(r) > 500 || !u8valid(r)) r[strlen(r) - 1] = 0;
-                cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "t", "text"); cJSON_AddStringToObject(x, "v", r); cJSON_AddItemToArray(bl, x); free(r); } }
-        cJSON_DeleteItemFromObject(o, "blocks"); cJSON_AddItemToObject(o, "blocks", bl);
+        const char *t = gstr(b, "text");
+        bool same = false;
+        if (cur) { cJSON *pv = to_proto(1, cur); const char *ct = gstr(pv, "text"); same = ct && !strcmp(ct, t); cJSON_Delete(pv); }
+        if (!same) {   /* 旧 App（1.0.1）置顶时会带上原样的 text：与设备上一致就忽略，结构化块（勾选框）原样保留 */
+            char title[NOTE_TITLE_MAX * 4 + 4]; cJSON *bl = NULL;
+            if (!note_from_text(t, title, sizeof title, &bl, cur ? cJSON_GetObjectItem(cur, "blocks") : NULL, e)) goto bad;
+            setstr(o, "title", title);
+            cJSON_DeleteItemFromObject(o, "blocks"); cJSON_AddItemToObject(o, "blocks", bl);
+        }
     }
     if (has(b, "title")) { if (!chk(str_ok(cJSON_GetObjectItem(b, "title"), 0, 40, 124), e, "title", "0..40 字")) goto bad; setstr(o, "title", gstr(b, "title")); }
     if (has(b, "blocks")) {
@@ -752,10 +971,11 @@ static cJSON *mk_note(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
         if (!chk(cJSON_IsArray(bl) && cJSON_GetArraySize(bl) <= 24, e, "blocks", "≤ 24 块")) goto bad;
         cJSON *nb = cJSON_CreateArray();
         cJSON_ArrayForEach(x, bl) {
-            const char *t = gstr(x, "t"); const cJSON *v = cJSON_GetObjectItem(x, "v");
-            if (!chk(t && (!strcmp(t, "text") || !strcmp(t, "check")) && (!v || str_ok(v, 0, 500, 2000)), e, "blocks", "块格式 {t,v,c}")) { cJSON_Delete(nb); goto bad; }
+            const char *t = gstr(x, "t"); const cJSON *v = cJSON_GetObjectItem(x, "v"), *ct = cJSON_GetObjectItem(x, "cont");
+            if (!chk(cJSON_IsObject(x) && t && (!strcmp(t, "text") || !strcmp(t, "check")) && (!v || str_ok(v, 0, 500, 2000)) && (!ct || cJSON_IsBool(ct)), e, "blocks", "块格式 {t,v,c,cont}")) { cJSON_Delete(nb); goto bad; }
             cJSON *y = cJSON_CreateObject(); cJSON_AddStringToObject(y, "t", t); cJSON_AddStringToObject(y, "v", v ? v->valuestring : "");
             if (!strcmp(t, "check")) cJSON_AddBoolToObject(y, "c", cJSON_IsTrue(cJSON_GetObjectItem(x, "c")));
+            else if (cJSON_IsTrue(ct)) cJSON_AddTrueToObject(y, "cont");
             cJSON_AddItemToArray(nb, y);
         }
         cJSON_DeleteItemFromObject(o, "blocks"); cJSON_AddItemToObject(o, "blocks", nb);
@@ -865,13 +1085,19 @@ static int cmp_items(int ci, const cJSON *a, const cJSON *b)
     if (ci == 2) { int r = strcmp(gstr(a, "date"), gstr(b, "date")); return r ? r : strcmp(gstr(a, "time"), gstr(b, "time")); }
     double ta = gnum(a, "createdAt"), tb = gnum(b, "createdAt"); return ta < tb ? 1 : ta > tb ? -1 : 0;
 }
+static const char *const CL_SRC[] = {"new", "file", "backup"};
 static void coll_list(int ci, const char *q, kapi_resp_t *rs)
 {
-    cJSON *a = file_arr(ci); coll_scan(ci, a, NULL, NULL);
+    cJSON *a = file_arr(ci); if (!a) { coll_load_err(ci, rs); return; }
+    int load = s_cs[ci].load;
+    coll_scan(ci, a, NULL, NULL);
     char sv[16], st[16]; long since = -1;
     if (qget(q, "since", sv, sizeof sv) && !parse_int(sv, &since)) { cJSON_Delete(a); err(rs, 400, "bad_value", "since 需要整数", "since"); return; }
     bool fst = qget(q, "status", st, sizeof st) && ci == 3 && (!strcmp(st, "kept") || !strcmp(st, "pending"));
     cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", s_cs[ci].rev);
+    cJSON_AddStringToObject(o, "source", CL_SRC[load <= KAPI_CL_BAK ? load : 0]);   /* r4.1：new 首次创建 / file 正常 / backup 主档坏、从备份读出 */
+    if (ci == 4) { char ev[16]; cJSON_AddItemToObject(o, "autoPaused", kapi_dreams_full_favorites(ev, sizeof ev) ? cJSON_CreateString("full_favorites") : cJSON_CreateNull()); }
+    if (ci == 4) { cJSON_Delete(s_dream_star); s_dream_star = dream_star_map(); }
     cJSON *D = cJSON_GetObjectItem(s_cs[ci].meta, "d");
     bool full = false;
     if (since >= 0 && cJSON_GetArraySize(D) >= 64 && since < cJSON_GetArrayItem(cJSON_GetArrayItem(D, 0), 0)->valueint) full = true;
@@ -887,7 +1113,7 @@ static void coll_list(int ci, const char *q, kapi_resp_t *rs)
     }
     for (int i = 1; i < k; i++) for (int j = i; j > 0 && cmp_items(ci, v[j - 1], v[j]) > 0; j--) { cJSON *t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
     cJSON *items = cJSON_AddArrayToObject(o, "items"); for (int i = 0; i < k; i++) cJSON_AddItemToArray(items, v[i]);
-    free(v); cJSON_Delete(a); rs_json(rs, 200, o);
+    free(v); cJSON_Delete(a); cJSON_Delete(s_dream_star); s_dream_star = NULL; rs_json(rs, 200, o);
 }
 static bool ver_check(int ci, const char *id, const cJSON *b, const char *q, cJSON *cur_item, kapi_resp_t *rs)
 {
@@ -915,6 +1141,7 @@ static void coll_route(int ci, const char *method, const char *id, const kapi_re
         if (!strcmp(method, "POST") && ci <= 2) {
             cJSON *b = parse_body(rq, rs, true); if (!b) return;
             cJSON *a = file_arr(ci);
+            if (!a) { cJSON_Delete(b); coll_load_err(ci, rs); return; }
             if (cJSON_GetArraySize(a) >= CD[ci].max) { cJSON_Delete(a); cJSON_Delete(b); err(rs, 409, "full", "已满", NULL); return; }
             kerr_t e; cJSON *o = MK[ci](b, NULL, false, &e); cJSON_Delete(b);
             if (!o) { cJSON_Delete(a); rs_err(rs, &e, NULL); return; }
@@ -922,20 +1149,21 @@ static void coll_route(int ci, const char *method, const char *id, const kapi_re
             if (CD[ci].int_id) { int n = next_int_id(a); cJSON_AddNumberToObject(o, "id", n); snprintf(sid, sizeof sid, "%d", n); }
             else { rand_id(CD[ci].name[0], sid); cJSON_AddStringToObject(o, "id", sid); }
             cJSON_AddItemToArray(a, o);
-            if (!coll_commit(ci, a, true)) { cJSON_Delete(a); err(rs, 507, "storage_readonly", "写入失败", NULL); return; }
+            if (!coll_commit(ci, a, true)) { cJSON_Delete(a); store_err(rs, CD[ci].name); return; }
             rs_json(rs, 201, to_proto(ci, arr_find(a, sid, NULL))); cJSON_Delete(a); return;
         }
         err(rs, 405, "method_not_allowed", "方法不对", NULL); return;
     }
-    cJSON *a = file_arr(ci); coll_scan(ci, a, NULL, NULL); int idx = -1;
+    cJSON *a = file_arr(ci); if (!a) { coll_load_err(ci, rs); return; }
+    coll_scan(ci, a, NULL, NULL); int idx = -1;
     cJSON *cur = arr_find(a, id, &idx);
     if (!cur || cal_hidden(ci, cur)) { cJSON_Delete(a); err(rs, 404, "not_found", "没有这一项", NULL); return; }
-    if (!strcmp(method, "GET")) { rs_json(rs, 200, to_proto(ci, cur)); cJSON_Delete(a); return; }
+    if (!strcmp(method, "GET")) { if (ci == 4) s_dream_star = dream_star_map(); rs_json(rs, 200, to_proto(ci, cur)); cJSON_Delete(s_dream_star); s_dream_star = NULL; cJSON_Delete(a); return; }
     if (!strcmp(method, "DELETE")) {
         if (!ver_check(ci, id, NULL, rq->query, cur, rs)) { cJSON_Delete(a); return; }
         if (ci == 4) { /* 删白日梦不影响已存成的星星 */ }
         cJSON_DeleteItemFromArray(a, idx);
-        if (!coll_commit(ci, a, true)) { cJSON_Delete(a); err(rs, 507, "storage_readonly", "写入失败", NULL); return; }
+        if (!coll_commit(ci, a, true)) { cJSON_Delete(a); store_err(rs, CD[ci].name); return; }
         cJSON_Delete(a); rs_json(rs, 200, ok_obj()); return;
     }
     bool put = !strcmp(method, "PUT"), patch = !strcmp(method, "PATCH");
@@ -948,66 +1176,85 @@ static void coll_route(int ci, const char *method, const char *id, const kapi_re
     if (CD[ci].int_id) cJSON_AddNumberToObject(o, "id", atoi(id)); else cJSON_AddStringToObject(o, "id", id);
     if (put && ci == 1) { /* 便签整体替换保持 id */ }
     cJSON_ReplaceItemInArray(a, idx, o);
-    if (!coll_commit(ci, a, true)) { cJSON_Delete(a); err(rs, 507, "storage_readonly", "写入失败", NULL); return; }
-    rs_json(rs, 200, to_proto(ci, arr_find(a, id, NULL))); cJSON_Delete(a);
+    if (!coll_commit(ci, a, true)) { cJSON_Delete(a); store_err(rs, CD[ci].name); return; }
+    if (ci == 4) s_dream_star = dream_star_map();
+    rs_json(rs, 200, to_proto(ci, arr_find(a, id, NULL))); cJSON_Delete(a); cJSON_Delete(s_dream_star); s_dream_star = NULL;
 }
 
-/* ---- 闹钟到点 ---- */
-static int64_t alarm_next(const cJSON *a)
+/* ---- 闹钟到点 ----
+ * r4.1（评审 2·闹钟）：预告与实际触发用同一套计算 —— 按设备时区的本地日历逐日构造候选时刻（mktime，tm_isdst=-1），
+ * 不再用「午夜 + d×86400」外推（夏令时切换日会差 1 小时）。春季跳过的时刻按 libc 规则顺延（02:30 → 03:30），
+ * 秋季重复的时刻同一本地日期只响一次（lastRing 记账）。 */
+static void lt_at(int64_t ts, struct tm *out) { time_t t = (time_t)ts; localtime_r(&t, out); }
+static bool same_day(int64_t a, int64_t b) { struct tm x, y; lt_at(a, &x); lt_at(b, &y); return x.tm_year == y.tm_year && x.tm_yday == y.tm_yday; }
+int64_t kapi_alarm_next_after(const cJSON *a, int64_t from)
 {
     if (!cJSON_IsTrue(cJSON_GetObjectItem(a, "enabled"))) return 0;
     int mm; if (!kapi_hhmm(gstr(a, "time"), &mm)) return 0;
     const char *rep = gstr(a, "repeat"); bool once = !rep || !strcmp(rep, "once"); bool dm[7] = {0}; const cJSON *x;
     cJSON_ArrayForEach(x, cJSON_GetObjectItem(a, "days")) if (cJSON_IsNumber(x) && x->valueint >= 0 && x->valueint < 7) dm[x->valueint] = true;
-    struct tm t; if (H && H->localtime) H->localtime(&t); else { time_t n = time(NULL); localtime_r(&n, &t); }
-    int64_t now = NOW(); int cur = t.tm_hour * 60 + t.tm_min;
-    int64_t midnight = now - cur * 60 - t.tm_sec;
-    for (int d = 0; d < 8; d++) {
-        int64_t at = midnight + (int64_t)d * 86400 + mm * 60;
-        if (at <= now) continue;
-        int wd = (t.tm_wday + d) % 7;
-        if (once || dm[wd]) return at;
+    const cJSON *lr = cJSON_GetObjectItem(cJSON_GetObjectItem(a, "lastRing"), "at"); int64_t last = cJSON_IsNumber(lr) ? (int64_t)lr->valuedouble : 0;
+    struct tm t0; lt_at(from, &t0);
+    for (int d = 0; d < 9; d++) {
+        struct tm c = t0; c.tm_mday += d; c.tm_hour = mm / 60; c.tm_min = mm % 60; c.tm_sec = 0; c.tm_isdst = -1;
+        time_t at = mktime(&c);
+        if (at == (time_t)-1 || (int64_t)at <= from) continue;
+        if (last && (int64_t)at > last && (int64_t)at - last <= 3660 && same_day(at, last)) continue;   /* 秋季重复的那一小时：同一本地日期刚响过，不再响 */
+        if (once || dm[c.tm_wday]) return (int64_t)at;
     }
     return 0;
 }
-static int s_last_tick_min = -1;
+static int64_t alarm_next(const cJSON *a) { return kapi_alarm_next_after(a, NOW()); }
+static int64_t s_last_tick_ts;
+static void tick_r41(int64_t now);
 void kapi_tick(void)
 {
     if (!H) return;
-    struct tm t; if (H->localtime) H->localtime(&t); else { time_t n = time(NULL); localtime_r(&n, &t); }
-    int cur = t.tm_hour * 60 + t.tm_min; int key = t.tm_yday * 1440 + cur;
-    if (key == s_last_tick_min) return;
-    s_last_tick_min = key;
+    int64_t now = NOW();
+    tick_r41(now);
+    if (now / 60 == s_last_tick_ts / 60 && s_last_tick_ts) return;
+    /* 窗口 (last, now]：开机第一次、或时钟跳变（NTP 从 1970 校到现在、往回拨）时只看当前这一分钟，避免补响一堆 */
+    int64_t from = s_last_tick_ts;
+    if (!from || now < from || now - from > 6 * 3600) from = now - now % 60 - 1;
+    s_last_tick_ts = now;
     cJSON *a = file_arr(0), *it; bool dirty = false;
+    if (!a) return;   /* 闹钟档读不出来：不响也不回写（原档保留） */
+    bool muted = kapi_dnd_now() && !H->set->dnd_alarm;
     cJSON_ArrayForEach(it, a) {
-        int mm; if (!cJSON_IsTrue(cJSON_GetObjectItem(it, "enabled")) || !kapi_hhmm(gstr(it, "time"), &mm) || mm != cur) continue;
-        const char *rep = gstr(it, "repeat"); bool once = !rep || !strcmp(rep, "once"), hit = once; const cJSON *x;
-        cJSON_ArrayForEach(x, cJSON_GetObjectItem(it, "days")) if (cJSON_IsNumber(x) && x->valueint == t.tm_wday) hit = true;
-        if (!hit) continue;
-        char id[24]; idstr(it, id, sizeof id); const char *lb = gstr(it, "label");
-        if (H->alarm_ring) H->alarm_ring(id, lb ? lb : "", gstr(it, "time"));
-        cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "id", id); cJSON_AddStringToObject(d, "label", lb ? lb : ""); cJSON_AddStringToObject(d, "time", gstr(it, "time"));
-        kapi_emit("alarm.ring", d);
-        if (once) { setbool(it, "enabled", false); dirty = true; }
+        int64_t at = kapi_alarm_next_after(it, from);
+        if (!at || at > now) continue;
+        const char *rep = gstr(it, "repeat"); bool once = !rep || !strcmp(rep, "once");
+        char id[24]; idstr(it, id, sizeof id); const char *lb = gstr(it, "label"); const char *tm = gstr(it, "time");
+        cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "id", id); cJSON_AddStringToObject(d, "label", lb ? lb : ""); cJSON_AddStringToObject(d, "time", tm);
+        cJSON_AddStringToObject(d, "result", muted ? "muted" : "ringing");
+        /* 勿扰且不放行闹钟：到点但已静音 —— 不再发 alarm.ring（手机不会误报「正在响」）；一次性闹钟算作已消耗 */
+        if (muted) { cJSON_AddBoolToObject(d, "consumed", once); kapi_emit("alarm.muted", d); }
+        else { if (H->alarm_ring) H->alarm_ring(id, lb ? lb : "", tm); kapi_emit("alarm.ring", d); }
+        cJSON *lrng = cJSON_CreateObject(); cJSON_AddNumberToObject(lrng, "at", (double)at); cJSON_AddStringToObject(lrng, "result", muted ? "muted" : "ringing");
+        cJSON_DeleteItemFromObject(it, "lastRing"); cJSON_AddItemToObject(it, "lastRing", lrng); dirty = true;
+        if (once) setbool(it, "enabled", false);
     }
     if (dirty) coll_commit(0, a, true);
     cJSON_Delete(a);
 }
-int kapi_alarm_count(void) { cJSON *a = file_arr(0); int n = cJSON_GetArraySize(a); cJSON_Delete(a); return n; }
+int kapi_alarm_count(void) { cJSON *a = file_arr(0); int n = a ? cJSON_GetArraySize(a) : 0; cJSON_Delete(a); return n; }
 cJSON *kapi_alarms_list(void)
 {
-    cJSON *a = file_arr(0), *o = cJSON_CreateArray(), *it; coll_scan(0, a, NULL, NULL);
+    cJSON *a = file_arr(0), *o = cJSON_CreateArray(), *it; if (!a) return o;
+    coll_scan(0, a, NULL, NULL);
     int n = cJSON_GetArraySize(a); cJSON **v = calloc(n ? n : 1, sizeof *v); int k = 0;
+    if (!v) { cJSON_Delete(a); return o; }
     cJSON_ArrayForEach(it, a) v[k++] = to_proto(0, it);
     for (int i = 1; i < k; i++) for (int j = i; j > 0 && cmp_items(0, v[j - 1], v[j]) > 0; j--) { cJSON *t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
     for (int i = 0; i < k; i++) cJSON_AddItemToArray(o, v[i]);
     free(v); cJSON_Delete(a); return o;
 }
-bool kapi_alarm_set_enabled(const char *id, bool on) { cJSON *a = file_arr(0), *it = arr_find(a, id, NULL); bool ok = it != NULL; if (it) { setbool(it, "enabled", on); ok = coll_commit(0, a, false); } cJSON_Delete(a); return ok; }
-bool kapi_alarm_delete(const char *id) { cJSON *a = file_arr(0); int i; bool ok = arr_find(a, id, &i) != NULL; if (ok) { cJSON_DeleteItemFromArray(a, i); ok = coll_commit(0, a, false); } cJSON_Delete(a); return ok; }
+bool kapi_alarm_set_enabled(const char *id, bool on) { cJSON *a = file_arr(0); if (!a) return false; cJSON *it = arr_find(a, id, NULL); bool ok = it != NULL; if (it) { setbool(it, "enabled", on); ok = coll_commit(0, a, false); } cJSON_Delete(a); return ok; }
+bool kapi_alarm_delete(const char *id) { cJSON *a = file_arr(0); if (!a) return false; int i; bool ok = arr_find(a, id, &i) != NULL; if (ok) { cJSON_DeleteItemFromArray(a, i); ok = coll_commit(0, a, false); } cJSON_Delete(a); return ok; }
 bool kapi_alarm_add(const char *hhmm, const char *label, const char *repeat)
 {
-    cJSON *a = file_arr(0); if (cJSON_GetArraySize(a) >= 16) { cJSON_Delete(a); return false; }
+    cJSON *a = file_arr(0); if (!a) return false;
+    if (cJSON_GetArraySize(a) >= 16) { cJSON_Delete(a); return false; }
     cJSON *b = cJSON_CreateObject(); cJSON_AddStringToObject(b, "time", hhmm); cJSON_AddStringToObject(b, "label", label ? label : ""); cJSON_AddStringToObject(b, "repeat", repeat ? repeat : "once");
     kerr_t e; cJSON *o = mk_alarm(b, NULL, false, &e); cJSON_Delete(b);
     if (!o) { cJSON_Delete(a); return false; }
@@ -1024,7 +1271,8 @@ static void clip_add(cJSON *o, const char *k, const char *s, int maxch)
 bool kapi_star_add(const char *what, const char *summary, const char *fun, int importance, const char *src_title, const char *src_chat, const char *status)
 {
     if (!summary || !*summary) return false;
-    cJSON *a = file_arr(3); if (cJSON_GetArraySize(a) >= 200) { cJSON_Delete(a); return false; }
+    cJSON *a = file_arr(3); if (!a) return false;
+    if (cJSON_GetArraySize(a) >= 200) { cJSON_Delete(a); return false; }
     cJSON *o = cJSON_CreateObject(); char id[12]; rand_id('s', id);
     cJSON_AddStringToObject(o, "id", id); cJSON_AddNumberToObject(o, "createdAt", (double)NOW()); cJSON_AddNumberToObject(o, "happenedAt", (double)NOW());
     clip_add(o, "what", what ? what : summary, 40); clip_add(o, "summary", summary, 80);
@@ -1035,15 +1283,34 @@ bool kapi_star_add(const char *what, const char *summary, const char *fun, int i
     cJSON_AddNullToObject(o, "fromDreamId"); cJSON_AddStringToObject(o, "status", status && !strcmp(status, "kept") ? "kept" : "pending"); cJSON_AddFalseToObject(o, "userEdited");
     cJSON_AddItemToArray(a, o); bool ok = coll_commit(3, a, true); cJSON_Delete(a); return ok;
 }
+/* r4.1（评审 2·白日梦收藏）：满 60 时只删最旧的非收藏；全是收藏 → 不删（自动生成暂停），
+ * 只有 App 手动生成并明确确认移除某一项（s_dream_evict）时才删那一项 */
+static char s_dream_evict[16];
+static int dream_oldest(cJSON *a, bool fav)
+{
+    int oi = -1, i = 0; double ot = 1e18; cJSON *it;
+    cJSON_ArrayForEach(it, a) { double t = gnum(it, "createdAt"); if (cJSON_IsTrue(cJSON_GetObjectItem(it, "favorite")) == fav && t < ot) { ot = t; oi = i; } i++; }
+    return oi;
+}
+bool kapi_dreams_full_favorites(char *oldest_id, size_t cap)
+{
+    if (oldest_id && cap) oldest_id[0] = 0;
+    cJSON *a = H ? file_arr(4) : NULL; if (!a) return false;
+    bool full = cJSON_GetArraySize(a) >= 60 && dream_oldest(a, false) < 0;
+    if (full && oldest_id) { int oi = dream_oldest(a, true); if (oi >= 0) idstr(cJSON_GetArrayItem(a, oi), oldest_id, cap); }
+    cJSON_Delete(a); return full;
+}
 bool kapi_dream_add(const char *title, const char *body, const char *inspired, const char *mood, const char *src_chat)
 {
     if (!title || !*title || !body || !*body) return false;
-    cJSON *a = file_arr(4);
-    while (cJSON_GetArraySize(a) >= 60) {   /* 满了删最旧的（非收藏优先） */
-        int oi = -1; double ot = 1e18; cJSON *it; int i = 0;
-        cJSON_ArrayForEach(it, a) { double t = gnum(it, "createdAt"); if (!cJSON_IsTrue(cJSON_GetObjectItem(it, "favorite")) && t < ot) { ot = t; oi = i; } i++; }
-        cJSON_DeleteItemFromArray(a, oi < 0 ? 0 : oi);
+    cJSON *a = file_arr(4); if (!a) return false;
+    while (cJSON_GetArraySize(a) >= 60) {   /* 满了删最旧的非收藏；全是收藏时只删明确确认过的那一项 */
+        int oi = dream_oldest(a, false);
+        if (oi < 0 && s_dream_evict[0]) { if (!arr_find(a, s_dream_evict, &oi)) oi = -1; s_dream_evict[0] = 0; }
+        if (oi < 0) { cJSON_Delete(a); return false; }
+        cJSON_DeleteItemFromArray(a, oi);
     }
+    s_dream_evict[0] = 0;
     cJSON *o = cJSON_CreateObject(); char id[12]; rand_id('d', id);
     cJSON_AddStringToObject(o, "id", id); cJSON_AddNumberToObject(o, "createdAt", (double)NOW());
     clip_add(o, "title", title, 16); clip_add(o, "body", body, 400); clip_add(o, "inspiredBy", inspired ? inspired : "", 16);
@@ -1056,11 +1323,11 @@ bool kapi_dream_add(const char *title, const char *body, const char *inspired, c
 }
 cJSON *kapi_stars_kept(void)
 {
-    cJSON *a = file_arr(3), *o = cJSON_CreateArray(), *it;
+    cJSON *a = file_arr(3), *o = cJSON_CreateArray(), *it; if (!a) return o;
     cJSON_ArrayForEach(it, a) if (gstr(it, "status") && !strcmp(gstr(it, "status"), "kept")) cJSON_AddItemToArray(o, cJSON_Duplicate(it, true));
     cJSON_Delete(a); return o;
 }
-int64_t kapi_last_dream_ts(void) { cJSON *a = file_arr(4), *it; double m = 0; cJSON_ArrayForEach(it, a) { double t = gnum(it, "createdAt"); if (t > m) m = t; } cJSON_Delete(a); return (int64_t)m; }
+int64_t kapi_last_dream_ts(void) { cJSON *a = file_arr(4), *it; double m = 0; if (!a) return 0; cJSON_ArrayForEach(it, a) { double t = gnum(it, "createdAt"); if (t > m) m = t; } cJSON_Delete(a); return (int64_t)m; }
 
 /* ====================================================================== 备份 / 恢复 / OTA 会话 */
 static const char *const BKF[] = {"notes.json", "events.json", "arts.json", "ltm.json", "stars.json", "dreams.json", "alarms.json", "chats/index.json"};
@@ -1103,10 +1370,21 @@ static cJSON *bk_manifest(void)
     }
     return o;
 }
+/* r4.1 恢复会话（评审 1.1 / 2·配套数据恢复）：分块直接写临时文件（.rsN.part，增量 CRC），不再按整份备份分配内存；
+ * commit 先全部校验，再按日志（.rs.jnl）逐个改名替换，任一项失败把已替换的全部改回；中途掉电开机按日志回滚。 */
 #define RS_MAXF 80
-static struct { bool on; int n; char name[RS_MAXF][24]; uint32_t size[RS_MAXF], crc[RS_MAXF], got[RS_MAXF]; uint8_t *buf[RS_MAXF]; int64_t t; char sid[16]; } s_rs;
-static void rs_free(void) { for (int i = 0; i < s_rs.n; i++) free(s_rs.buf[i]); memset(&s_rs, 0, sizeof s_rs); }
-static struct { bool on; uint32_t size, got; char ver[16]; } s_ota;
+#define RS_IDLE_SEC 300
+static struct { bool on; int n; char name[RS_MAXF][24]; uint32_t size[RS_MAXF], crc[RS_MAXF], got[RS_MAXF], crun[RS_MAXF]; uint8_t ok[RS_MAXF]; int64_t t; char sid[16]; char tk[12]; uint64_t tot, done; } s_rs;
+static char s_rs_last_tk[12];
+static char *rs_part(char *o, size_t cap, int i) { char n[24]; snprintf(n, sizeof n, ".rs%d.part", i); return dpath(o, cap, n); }
+static char *rs_old(char *o, size_t cap, int i) { char n[24]; snprintf(n, sizeof n, ".rs%d.old", i); return dpath(o, cap, n); }
+static void rs_free(void)
+{
+    char p[256]; for (int i = 0; i < s_rs.n; i++) remove(rs_part(p, sizeof p, i));
+    memset(&s_rs, 0, sizeof s_rs);
+}
+static void rs_event(const char *state, const char *msg) { cJSON *ev = cJSON_CreateObject(); cJSON_AddStringToObject(ev, "state", state); cJSON_AddStringToObject(ev, "msg", msg); kapi_emit("restore", ev); }
+static struct { bool on, confirmed; uint32_t size, got; char ver[16]; int64_t t; char tk[12]; } s_ota;
 static char s_ota_msg[64];
 static void ota_status(cJSON *o, const char *state)
 {
@@ -1226,6 +1504,12 @@ static void h_pair_start(const kapi_req_t *rq, kapi_resp_t *rs)
     for (const char *p = cid; ok && *p; p++) if (!isalnum((unsigned char)*p) && *p != '_' && *p != '-') ok = false;
     if (!ok) { cJSON_Delete(b); err(rs, 400, "bad_value", "8..64 位 [A-Za-z0-9_-]", "clientId"); return; }
     int64_t now = NOW();
+    /* r4.1：没有可靠随机源就不开配对（不用伪随机数发配对码和令牌） */
+    if (!H->random || !H->rng_ok || !H->rng_ok()) { cJSON_Delete(b); err(rs, 503, "no_entropy", "设备随机源不可用，暂时不能配对", NULL); return; }
+    if (s_lock_until > now) { cJSON_Delete(b); kerr_t e; ferr(&e, 423, "locked", NULL, "配对失败次数过多，请稍后再试"); cJSON *o = cJSON_CreateObject(), *er = cJSON_AddObjectToObject(o, "error");
+        cJSON_AddStringToObject(er, "code", e.code); cJSON_AddStringToObject(er, "message", e.msg); cJSON_AddNumberToObject(o, "retryAfter", (double)(s_lock_until - now)); rs_json(rs, 423, o); return; }
+    /* r4.1：已有手机配对时，必须在机身「设置 › 手机 App › 配对新手机」打开限时窗口（即机身确认） */
+    if (!kapi_pair_window_is_open()) { cJSON_Delete(b); err(rs, 403, "pairing_closed", "请先在 Kobi 上打开「设置 › 手机 App › 配对新手机」", NULL); return; }
     if (now - s_last_start < 10) { cJSON_Delete(b); err(rs, 429, "rate_limited", "请稍后再试", NULL); return; }
     s_last_start = now;
     memset(&s_pair, 0, sizeof s_pair); s_pair.on = true; cpy(s_pair.cid, sizeof s_pair.cid, cid);
@@ -1243,14 +1527,14 @@ static void h_pair_finish(const kapi_req_t *rq, kapi_resp_t *rs)
     NEED("POST");
     cJSON *b = parse_body(rq, rs, true); if (!b) return;
     if (!s_pair.on || s_pair.exp < NOW()) { cJSON_Delete(b); s_pair.on = false; err(rs, 404, "not_found", "没有进行中的配对", NULL); return; }
-    if (s_pair.fails >= 5) { cJSON_Delete(b); err(rs, 423, "locked", "错误次数过多，请重新开始", NULL); return; }
+    if (s_pair.fails >= 5 || s_lock_until > NOW()) { cJSON_Delete(b); err(rs, 423, "locked", "错误次数过多，请重新开始", NULL); return; }
     const char *cid = gstr(b, "clientId"), *pf = gstr(b, "proof");
     if (!cid || strcmp(cid, s_pair.cid)) { cJSON_Delete(b); err(rs, 400, "bad_value", "clientId 与 start 不一致", "clientId"); return; }
     uint8_t K[32], want[32], got[40]; kc_pbkdf2(s_pair.code, s_pair.nonce, 16, 4096, K);
     char msg[96]; snprintf(msg, sizeof msg, "kobi-pair|%s", cid); kc_hmac(K, 32, msg, strlen(msg), want);
     int gl = pf ? kc_b64dec(pf, got, sizeof got) : -1; uint8_t d = gl == 32 ? 0 : 1; for (int i = 0; gl == 32 && i < 32; i++) d |= got[i] ^ want[i];
     cJSON_Delete(b);
-    if (d) { s_pair.fails++; if (s_pair.fails >= 5) { if (H->show_pair_code) H->show_pair_code(NULL); err(rs, 423, "locked", "错误次数过多，请重新开始", NULL); } else err(rs, 401, "bad_code", "配对码不正确", NULL); return; }
+    if (d) { s_pair.fails++; gfail_add(); if (s_pair.fails >= 5 || s_lock_until > NOW()) { s_pair.on = false; if (H->show_pair_code) H->show_pair_code(NULL); err(rs, 423, "locked", "错误次数过多，请重新开始", NULL); } else err(rs, 401, "bad_code", "配对码不正确", NULL); return; }
     /* 发令牌 */
     uint8_t tok[32]; kapi_rand(tok, 32); char ts[48]; kc_b64enc(tok, 32, ts, sizeof ts, true);
     int slot = -1; for (int i = 0; i < NCLI; i++) if (s_cli[i].used && !strcmp(s_cli[i].id, s_pair.cid)) slot = i;
@@ -1260,6 +1544,7 @@ static void h_pair_finish(const kapi_req_t *rq, kapi_resp_t *rs)
     cpy(c->id, sizeof c->id, s_pair.cid); cpy(c->name, sizeof c->name, s_pair.name);
     kc_sha256(ts, strlen(ts), c->th); kapi_rand(c->seal, 32); c->paired = c->seen = NOW();
     cli_save();
+    if (H->kv) { H->kv->set_i32("x_freset", 0); if (H->kv->commit) H->kv->commit(); }   /* r4.1：重置记录（hello.lastReset）在下一次配对成功后清除 */
     char sk[48]; kc_b64enc(c->seal, 32, sk, sizeof sk, false);
     cJSON *in = cJSON_CreateObject(); cJSON_AddStringToObject(in, "token", ts); cJSON_AddStringToObject(in, "sealKey", sk);
     cJSON *info = cJSON_CreateObject(); if (H->info) H->info(info); cJSON_AddStringToObject(in, "deviceId", gstr(info, "sn") ? gstr(info, "sn") : ""); cJSON_Delete(info);
@@ -1267,6 +1552,7 @@ static void h_pair_finish(const kapi_req_t *rq, kapi_resp_t *rs)
     cJSON *o = cJSON_CreateObject(); cJSON_AddItemToObject(o, "sealed", kc_seal(K, it)); memset(it, 0, strlen(it)); free(it);
     memset(K, 0, sizeof K); memset(tok, 0, sizeof tok);
     s_pair.on = false; if (H->show_pair_code) H->show_pair_code(NULL);
+    s_pwin_exp = 0; pwin_notify();   /* 配对成功：窗口关闭 */
     if (H->paired) H->paired(c->name);
     cJSON *ev = cJSON_CreateObject(); cJSON_AddStringToObject(ev, "clientId", c->id); cJSON_AddStringToObject(ev, "clientName", c->name); cJSON_AddStringToObject(ev, "action", "paired"); kapi_emit("pair", ev);
     rs_json(rs, 200, o);
@@ -1279,6 +1565,7 @@ static void cli_remove(int i)
 
 #if defined(KOBI_SIM) || defined(KAPI_TEST)
 const char *kapi_debug_pair_code(void) { return s_pair.on ? s_pair.code : NULL; }
+const char *kapi_debug_pending_confirm(void) { for (int i = 0; i < NTASK; i++) if (s_tk[i].id[0] && s_tk[i].st == TK_AWAIT) return s_tk[i].id; return NULL; }
 #endif
 bool kapi_path_offthread(const char *path) { return path && !strcmp(path, "/api/v1/weather/search"); }
 
@@ -1294,26 +1581,43 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         cJSON_AddStringToObject(o, "model", "Kobi One"); cJSON_AddStringToObject(o, "sn", gstr(info, "sn") ? gstr(info, "sn") : ""); cJSON_AddStringToObject(o, "name", H->set->kobi_name);
         bool any = false; for (int i = 0; i < NCLI; i++) any |= s_cli[i].used;
         cJSON_AddBoolToObject(o, "paired", any); cJSON_AddBoolToObject(o, "pairing", s_pair.on && s_pair.exp >= NOW());
+        /* r4.1 版本协商与对账（CHANGES-r4.1 §0） */
+        cJSON_AddNumberToObject(o, "protoMinor", KAPI_PROTO_MINOR); cJSON_AddStringToObject(o, "boot", s_boot);
+        cJSON_AddStringToObject(o, "deviceId", gstr(info, "sn") ? gstr(info, "sn") : "");
+        cJSON *pw = cJSON_AddObjectToObject(o, "pairWindow"); cJSON_AddBoolToObject(pw, "open", kapi_pair_window_is_open());
+        { int l = kapi_pair_window_left(); if (l < 0) cJSON_AddNullToObject(pw, "expiresIn"); else cJSON_AddNumberToObject(pw, "expiresIn", l); }
+        int fr = H->kv ? H->kv->get_i32("x_freset", 0) : 0;
+        if (fr == 1 || fr == 2) { cJSON *lr = cJSON_AddObjectToObject(o, "lastReset"); cJSON_AddStringToObject(lr, "state", fr == 1 ? "done" : "failed"); cJSON_AddNumberToObject(lr, "ts", H->kv->get_i32("x_frts", 0)); cJSON_AddArrayToObject(lr, "failed"); }
+        else cJSON_AddNullToObject(o, "lastReset");
         cJSON_Delete(info); rs_json(rs, 200, o); return;
     }
     if (!strcmp(p, "/api/v1/pair/start")) { h_pair_start(rq, rs); return; }
     if (!strcmp(p, "/api/v1/pair/finish")) { h_pair_finish(rq, rs); return; }
     /* ---- 鉴权 ---- */
+    /* r4.1：令牌只认 Authorization 头；URL 里的 ?token= 只在 WebSocket 握手（宿主处理）上接受，这里忽略（评审 5） */
     const char *a = rq->auth; if (a && !strncmp(a, "Bearer ", 7)) a += 7; else a = NULL;
-    char qt[64]; if (!a && qget(rq->query, "token", qt, sizeof qt)) a = qt;
     s_cur = tok_find(a);
     if (s_cur < 0) { err(rs, 401, "unauthorized", "需要配对令牌", NULL); return; }
     s_cli[s_cur].seen = NOW();
     const uint8_t *SK = s_cli[s_cur].seal;
 
-    if (!strcmp(p, "/api/v1/pair")) { NEED("DELETE"); cli_remove(s_cur); rs_json(rs, 200, ok_obj()); return; }
+    bool v11 = rq->proto && strcmp(rq->proto, "1.1") >= 0;   /* r4.1：X-Kobi-Proto: 1.1 的新客户端 */
+    if (!strcmp(p, "/api/v1/pair")) { NEED("DELETE"); cli_remove(s_cur); cJSON *o = ok_obj(); cJSON_AddTrueToObject(o, "revoked"); rs_json(rs, 200, o); return; }
     if (seg(p, "/api/v1/clients", &r)) {
         if (!r) { NEED("GET"); cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items");
             for (int i = 0; i < NCLI; i++) if (s_cli[i].used) { cJSON *c = cJSON_CreateObject(); cJSON_AddStringToObject(c, "clientId", s_cli[i].id); cJSON_AddStringToObject(c, "clientName", s_cli[i].name); cJSON_AddNumberToObject(c, "pairedAt", (double)s_cli[i].paired); cJSON_AddNumberToObject(c, "lastSeen", (double)s_cli[i].seen); cJSON_AddBoolToObject(c, "current", i == s_cur); cJSON_AddItemToArray(it, c); }
             rs_json(rs, 200, o); return; }
         NEED("DELETE"); char id[68]; cpy(id, sizeof id, r); url_decode(id);
-        for (int i = 0; i < NCLI; i++) if (s_cli[i].used && !strcmp(s_cli[i].id, id)) { cli_remove(i); rs_json(rs, 200, ok_obj()); return; }
+        for (int i = 0; i < NCLI; i++) if (s_cli[i].used && !strcmp(s_cli[i].id, id)) { cli_remove(i); cJSON *o = ok_obj(); cJSON_AddTrueToObject(o, "revoked"); rs_json(rs, 200, o); return; }
         err(rs, 404, "not_found", "没有这台手机", NULL); return;
+    }
+    if (seg(p, "/api/v1/tasks", &r)) {   /* r4.1 统一任务回执 */
+        NEED("GET");
+        if (!r) { cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items");
+            for (unsigned k = 0; k < NTASK; k++) { task_t *t = &s_tk[(s_tkn - 1 - k) % NTASK]; if (t->id[0]) cJSON_AddItemToArray(it, tk_json(t)); }
+            rs_json(rs, 200, o); return; }
+        task_t *t = tk_find(r); if (!t) { err(rs, 404, "not_found", "没有这个任务", NULL); return; }
+        cJSON *o = cJSON_CreateObject(); tk_attach(o, t); rs_json(rs, 200, o); return;
     }
     if (!strcmp(p, "/api/v1/info")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->info) H->info(o); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/status")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->status) H->status(o); rs_json(rs, 200, o); return; }
@@ -1374,9 +1678,10 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
             if (!pw) { cJSON_Delete(b); err(rs, 400, "bad_value", "解密失败（ks1）", "pass"); return; }
             if (strlen(pw) < 8 || strlen(pw) > 64) { memset(pw, 0, strlen(pw)); free(pw); cJSON_Delete(b); err(rs, 400, "bad_value", "8..64 字节", "pass"); return; }
         }
+        task_t *wt = tk_new("wifi_connect"); tk_set(wt, TK_RUNNING, NULL, NULL);
         if (H->wifi_connect) H->wifi_connect(ssid, pw ? pw : "");
         if (pw) { memset(pw, 0, strlen(pw)); free(pw); }
-        cJSON_Delete(b); cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "connecting"); rs_json(rs, 202, o); return;
+        cJSON_Delete(b); cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "connecting"); tk_attach(o, wt); rs_json(rs, 202, o); return;
     }
     if (seg(p, "/api/v1/wifi/saved", &r) && r) {
         NEED("DELETE"); char s[100]; cpy(s, sizeof s, r); url_decode(s);
@@ -1407,13 +1712,12 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!strcmp(p, "/api/v1/alarms/stop")) { NEED("POST"); bool st = H->alarm_stop && H->alarm_stop(); if (st) kapi_emit("alarm.stop", cJSON_CreateObject()); cJSON *o = cJSON_CreateObject(); cJSON_AddBoolToObject(o, "stopped", st); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/stars") && M(rq, "DELETE")) {
         if (!rq->confirm || strcmp(rq->confirm, "clear-all")) { err(rs, 400, "bad_value", "需要 X-Kobi-Confirm: clear-all", "X-Kobi-Confirm"); return; }
-        cJSON *a = file_arr(3); int n = cJSON_GetArraySize(a); cJSON_Delete(a);
-        a = cJSON_CreateArray(); coll_commit(3, a, true); cJSON_Delete(a);
-        cJSON *d = file_arr(4), *it; bool ch = false;
-        cJSON_ArrayForEach(it, d) if (!cJSON_IsNull(cJSON_GetObjectItem(it, "starId"))) { cJSON_DeleteItemFromObject(it, "starId"); cJSON_AddNullToObject(it, "starId"); ch = true; }
-        if (ch) coll_commit(4, d, true);
-        cJSON_Delete(d);
-        cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "deleted", n); rs_json(rs, 200, o); return;
+        /* r4.1：清空记忆需要机身确认（评审 5）；旧客户端明确拒绝 */
+        if (!v11) { err(rs, 428, "confirm_required", "清空记忆需要在 Kobi 上确认，请升级 App 或在设备上操作", NULL); return; }
+        if (tk_active("clear_memory")) { err(rs, 409, "busy", "已有一个清空请求在等确认", NULL); return; }
+        task_t *t = tk_new("clear_memory"); t->deadline = NOW() + TK_CONFIRM_SEC; tk_set(t, TK_AWAIT, NULL, NULL);
+        if (H->confirm_request) H->confirm_request(t->id, t->kind, "App 请求清空全部星星（共同记忆）");
+        cJSON *o = cJSON_CreateObject(); cJSON_AddNullToObject(o, "deleted"); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     if (seg(p, "/api/v1/stars", &r) && r && strstr(r, "/keep") && !strcmp(strstr(r, "/keep"), "/keep")) {
         NEED("POST"); char id[24]; size_t l = (size_t)(strstr(r, "/keep") - r); if (l >= sizeof id) l = sizeof id - 1; memcpy(id, r, l); id[l] = 0;
@@ -1421,33 +1725,76 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         coll_route(3, "PATCH", id, &q2, rs); return;
     }
     if (seg(p, "/api/v1/dreams", &r) && r && !strcmp(r, "generate")) {
-        NEED("POST"); int st = H->dream_generate ? H->dream_generate() : 409;
+        NEED("POST");
+        cJSON *b = parse_body(rq, rs, false); if (!b) return;
+        char oldest[16]; bool fullfav = kapi_dreams_full_favorites(oldest, sizeof oldest);
+        if (fullfav) {   /* r4.1：60 个全是收藏 —— 不自动删；告诉 App 会移除哪一项，确认后带 evict 重发 */
+            const char *ev = gstr(b, "evict");
+            if (!ev || strcmp(ev, oldest)) {
+                cJSON *d = file_arr(4); cJSON *it = d ? arr_find(d, oldest, NULL) : NULL;
+                cJSON *o = cJSON_CreateObject(), *er = cJSON_AddObjectToObject(o, "error"); cJSON_AddStringToObject(er, "code", "full"); cJSON_AddStringToObject(er, "message", "60 个白日梦都已收藏，生成新的需要先移除一个");
+                if (it) { cJSON *x = cJSON_AddObjectToObject(o, "evict"); cJSON_AddStringToObject(x, "id", oldest); cJSON_AddStringToObject(x, "title", gstr(it, "title") ? gstr(it, "title") : ""); cJSON_AddNumberToObject(x, "createdAt", gnum(it, "createdAt")); }
+                else cJSON_AddNullToObject(o, "evict");
+                cJSON_Delete(d); cJSON_Delete(b); rs_json(rs, 409, o); return;
+            }
+        }
+        cJSON_Delete(b);
+        int st = H->dream_generate ? H->dream_generate() : 409;
         if (st == 409) { err(rs, 409, "not_configured", "未配置", NULL); return; }
         if (st == 410) { err(rs, 409, "busy", "最近没有聊天", NULL); return; }
         if (st) { err(rs, 409, "busy", "设备忙", NULL); return; }
-        cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "started"); rs_json(rs, 202, o); return;
+        if (fullfav) cpy(s_dream_evict, sizeof s_dream_evict, oldest);
+        task_t *t = tk_new("dream_generate"); tk_set(t, TK_RUNNING, NULL, NULL);
+        cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "started"); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     if (seg(p, "/api/v1/dreams", &r) && r && strstr(r, "/star") && !strcmp(strstr(r, "/star"), "/star")) {
         NEED("POST"); char id[24]; size_t l = (size_t)(strstr(r, "/star") - r); if (l >= sizeof id) l = sizeof id - 1; memcpy(id, r, l); id[l] = 0;
-        cJSON *d = file_arr(4); int di; cJSON *dr = arr_find(d, id, &di);
+        /* r4.1（评审 1.4）：以星星的 fromDreamId 为稳定关联；先查已有星；两份记录都写盘并能读回才报成功；
+         * 第二步（白日梦）写失败 → 删掉刚建的星（回滚），重试仍只会得到一颗星 */
+        cJSON *d = file_arr(4); if (!d) { coll_load_err(4, rs); return; }
+        int di; cJSON *dr = arr_find(d, id, &di);
         if (!dr) { cJSON_Delete(d); err(rs, 404, "not_found", "没有这一项", NULL); return; }
-        cJSON *sa = file_arr(3); const char *sid = gstr(dr, "starId"); cJSON *ex = sid ? arr_find(sa, sid, NULL) : NULL;
-        if (ex) { kerr_t e; ferr(&e, 409, "conflict", NULL, "已经存成星星了"); rs_err(rs, &e, to_proto(3, ex)); cJSON_Delete(d); cJSON_Delete(sa); return; }
+        cJSON *sa = file_arr(3); if (!sa) { cJSON_Delete(d); coll_load_err(3, rs); return; }
+        cJSON *ex = NULL, *it; cJSON_ArrayForEach(it, sa) { const char *f = gstr(it, "fromDreamId"); if (f && !strcmp(f, id)) { ex = it; break; } }
+        if (ex) {   /* 已存过：若梦里的 starId 缺失或指错（上次第二步失败），顺手修好 */
+            const char *sid = gstr(ex, "id"), *cur = gstr(dr, "starId");
+            if (!cur || strcmp(cur, sid)) { setstr(dr, "starId", sid); coll_commit(4, d, true); }
+            kerr_t e; ferr(&e, 409, "conflict", NULL, "已经存成星星了"); rs_err(rs, &e, to_proto(3, ex)); cJSON_Delete(d); cJSON_Delete(sa); return;
+        }
         if (cJSON_GetArraySize(sa) >= 200) { cJSON_Delete(d); cJSON_Delete(sa); err(rs, 409, "full", "星星已满", NULL); return; }
         cJSON *s = cJSON_CreateObject(); char nid[12]; rand_id('s', nid);
         cJSON_AddStringToObject(s, "id", nid); cJSON_AddNumberToObject(s, "createdAt", (double)NOW()); cJSON_AddNumberToObject(s, "happenedAt", gnum(dr, "createdAt"));
         clip_add(s, "what", gstr(dr, "title"), 40); clip_add(s, "summary", gstr(dr, "title"), 80); clip_add(s, "funBit", gstr(dr, "body"), 200);
         cJSON_AddNumberToObject(s, "importance", 1); cJSON_AddStringToObject(s, "sourceTitle", "来自白日梦"); cJSON_AddNullToObject(s, "sourceChatId");
         cJSON_AddStringToObject(s, "fromDreamId", id); cJSON_AddStringToObject(s, "status", "kept"); cJSON_AddFalseToObject(s, "userEdited");
-        cJSON_AddItemToArray(sa, s); coll_commit(3, sa, true);
-        setstr(dr, "starId", nid); coll_commit(4, d, true);
-        rs_json(rs, 201, to_proto(3, arr_find(sa, nid, NULL))); cJSON_Delete(d); cJSON_Delete(sa); return;
+        cJSON_AddItemToArray(sa, s);
+        if (!coll_commit(3, sa, true)) { cJSON_Delete(d); cJSON_Delete(sa); store_err(rs, "stars"); return; }
+        setstr(dr, "starId", nid);
+        if (!coll_commit(4, d, true)) {
+            int si = -1; if (arr_find(sa, nid, &si)) { cJSON_DeleteItemFromArray(sa, si); coll_commit(3, sa, true); }   /* 回滚：删掉刚建的星（失败也没关系：重试按 fromDreamId 去重） */
+            cJSON_Delete(d); cJSON_Delete(sa); store_err(rs, "dreams"); return;
+        }
+        /* 两份都重新读回核对 */
+        cJSON *s2 = file_arr(3), *d2 = file_arr(4); cJSON *rs_ = s2 ? arr_find(s2, nid, NULL) : NULL, *rd = d2 ? arr_find(d2, id, NULL) : NULL;
+        bool okb = rs_ && rd && gstr(rd, "starId") && !strcmp(gstr(rd, "starId"), nid) && gstr(rs_, "fromDreamId") && !strcmp(gstr(rs_, "fromDreamId"), id);
+        if (!okb) { cJSON_Delete(s2); cJSON_Delete(d2); cJSON_Delete(d); cJSON_Delete(sa); err(rs, 500, "io_error", "写入后读回不一致", "dreams"); return; }
+        rs_json(rs, 201, to_proto(3, rs_)); cJSON_Delete(s2); cJSON_Delete(d2); cJSON_Delete(d); cJSON_Delete(sa); return;
     }
     if (!strcmp(p, "/api/v1/memory/extract")) {
+        if (M(rq, "GET")) {   /* r4.1：提炼进度（成功处理到哪条消息、最近错误） */
+            cJSON *o = cJSON_CreateObject();
+            if (H->memory_status) H->memory_status(o);
+            if (!has(o, "running")) cJSON_AddFalseToObject(o, "running");
+            if (!has(o, "lastOkAt")) cJSON_AddNullToObject(o, "lastOkAt");
+            if (!has(o, "lastError")) cJSON_AddNullToObject(o, "lastError");
+            if (!has(o, "sessions")) cJSON_AddArrayToObject(o, "sessions");
+            rs_json(rs, 200, o); return;
+        }
         NEED("POST"); int st = H->memory_extract ? H->memory_extract() : 409;
         if (st == 409) { err(rs, 409, "not_configured", "未配置", NULL); return; }
         if (st) { err(rs, 409, "busy", "设备忙", NULL); return; }
-        cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "started"); rs_json(rs, 202, o); return;
+        task_t *t = tk_new("memory_extract"); tk_set(t, TK_RUNNING, NULL, NULL);
+        cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "started"); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     for (int ci = 0; ci < NC; ci++) {
         char pre[32]; snprintf(pre, sizeof pre, "/api/v1/%s", CD[ci].name);
@@ -1508,7 +1855,10 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         if (!ready) { cJSON_Delete(b); err(rs, 409, "not_configured", "未配置", NULL); return; }
         int st = H->ai_test_start ? H->ai_test_start(tg) : 409; cJSON_Delete(b);
         if (st) { err(rs, 409, "busy", "正在测试", NULL); return; }
-        cJSON *o = cJSON_CreateObject(); if (H->ai_test_get) H->ai_test_get(o); rs_json(rs, 202, o); return;
+        task_t *t = tk_new("ai_test"); tk_set(t, TK_RUNNING, NULL, NULL);
+        cJSON *o = cJSON_CreateObject(); if (H->ai_test_get) H->ai_test_get(o);
+        if (cJSON_IsFalse(cJSON_GetObjectItem(o, "running"))) { cJSON *ok = cJSON_GetObjectItem(o, "ok"); tk_set(t, cJSON_IsTrue(ok) ? TK_OK : TK_FAIL, cJSON_IsTrue(ok) ? NULL : "test_failed", NULL); }   /* 宿主同步就出了终态 */
+        tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     /* ---- 通知 / 天气 ---- */
     if (!strcmp(p, "/api/v1/notify")) {
@@ -1548,53 +1898,141 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         rs->status = 200; rs->body = malloc(n2 + 1); memcpy(rs->body, s + off, n2); rs->body[n2] = 0; rs->len = n2; rs->ctype = "application/octet-stream";
         snprintf(rs->xsize, sizeof rs->xsize, "%u", (unsigned)l); free(s); return;
     }
+    if (!strcmp(p, "/api/v1/restore")) {   /* r4.1：恢复会话状态（App 断线重连后可从 received 处继续） */
+        NEED("GET"); cJSON *o = cJSON_CreateObject();
+        if (s_rs.on) { cJSON_AddStringToObject(o, "session", s_rs.sid); cJSON *fs = cJSON_AddArrayToObject(o, "files");
+            for (int i = 0; i < s_rs.n; i++) { cJSON *f = cJSON_CreateObject(); cJSON_AddStringToObject(f, "name", s_rs.name[i]); cJSON_AddNumberToObject(f, "received", s_rs.got[i]); cJSON_AddNumberToObject(f, "size", s_rs.size[i]); cJSON_AddItemToArray(fs, f); } }
+        else { cJSON_AddNullToObject(o, "session"); cJSON_AddArrayToObject(o, "files"); }
+        task_t *t = tk_find(s_rs.on ? s_rs.tk : s_rs_last_tk);
+        if (t) tk_attach(o, t); else cJSON_AddNullToObject(o, "task");
+        rs_json(rs, 200, o); return;
+    }
     if (!strcmp(p, "/api/v1/restore/begin")) {
-        NEED("POST"); if (s_rs.on || s_ota.on) { err(rs, 409, "busy", "设备忙", NULL); return; }
+        NEED("POST"); tick_r41(NOW());   /* 先回收过期会话（手机开始后直接离开的） */
+        if (s_rs.on || s_ota.on) { err(rs, 409, "busy", "设备忙", NULL); return; }
         cJSON *b = parse_body(rq, rs, true); if (!b) return;
-        cJSON *fs = cJSON_GetObjectItem(cJSON_GetObjectItem(b, "manifest"), "files"), *f; bool ok = cJSON_IsArray(fs) && cJSON_GetArraySize(fs) <= RS_MAXF; uint64_t tot = 0;
+        cJSON *fs = cJSON_GetObjectItem(cJSON_GetObjectItem(b, "manifest"), "files"), *f, *ap = cJSON_GetObjectItem(b, "apply"); bool ok = cJSON_IsArray(fs) && cJSON_GetArraySize(fs) <= RS_MAXF; uint64_t tot = 0;
         cJSON_ArrayForEach(f, fs) { const char *n = gstr(f, "name"); cJSON *sz = cJSON_GetObjectItem(f, "size"), *cr = cJSON_GetObjectItem(f, "crc32");
             if (!n || !bk_name_ok(n) || !cJSON_IsNumber(sz) || sz->valuedouble < 0 || sz->valuedouble > 4 * 1024 * 1024 || !cJSON_IsNumber(cr)) ok = false; else tot += (uint64_t)sz->valuedouble; }
         if (!ok || tot > 8 * 1024 * 1024) { cJSON_Delete(b); err(rs, 400, "bad_value", "需要清单 {files:[{name,size,crc32}]}", "manifest"); return; }
+        /* apply：只恢复这些（清单外 / apply 外的文件一律不动）；不给 = 清单里全部（v1） */
+        if (ap) { bool aok = cJSON_IsArray(ap); cJSON *x; cJSON_ArrayForEach(x, ap) { bool in = false; cJSON_ArrayForEach(f, fs) if (cJSON_IsString(x) && gstr(f, "name") && !strcmp(gstr(f, "name"), x->valuestring)) in = true; if (!in) aok = false; }
+            if (!aok) { cJSON_Delete(b); err(rs, 400, "bad_value", "apply 必须是清单里的文件名", "apply"); return; } }
         rs_free(); s_rs.on = true; s_rs.t = NOW(); uint8_t rr[6]; kapi_rand(rr, 6); for (int i = 0; i < 6; i++) snprintf(s_rs.sid + 2 * i, 3, "%02x", rr[i]);
-        cJSON_ArrayForEach(f, fs) { int i = s_rs.n++; cpy(s_rs.name[i], 24, gstr(f, "name")); s_rs.size[i] = (uint32_t)cJSON_GetObjectItem(f, "size")->valuedouble; s_rs.crc[i] = (uint32_t)cJSON_GetObjectItem(f, "crc32")->valuedouble; s_rs.buf[i] = malloc(s_rs.size[i] + 1); }
+        cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "session", s_rs.sid); cJSON_AddNumberToObject(o, "chunkMax", KAPI_CHUNK_MAX);
+        cJSON *plan = cJSON_AddArrayToObject(o, "plan");
+        cJSON_ArrayForEach(f, fs) {
+            const char *n = gstr(f, "name");
+            if (ap) { bool in = false; cJSON *x; cJSON_ArrayForEach(x, ap) if (!strcmp(x->valuestring, n)) in = true; if (!in) continue; }
+            bool dup = false; for (int k = 0; k < s_rs.n; k++) if (!strcmp(s_rs.name[k], n)) dup = true;
+            if (dup) continue;
+            int i = s_rs.n++; cpy(s_rs.name[i], 24, n); s_rs.size[i] = (uint32_t)cJSON_GetObjectItem(f, "size")->valuedouble; s_rs.crc[i] = (uint32_t)cJSON_GetObjectItem(f, "crc32")->valuedouble; s_rs.tot += s_rs.size[i];
+            char pp[256]; remove(rs_part(pp, sizeof pp, i));
+            /* 先展示将替换的实际集合：设备上现在的条数 / 大小 与备份里的 */
+            cJSON *pl = cJSON_CreateObject(); cJSON_AddStringToObject(pl, "name", n); cJSON_AddStringToObject(pl, "action", "replace");
+            if (!strcmp(n, "settings.json")) { cJSON *c = cJSON_AddObjectToObject(pl, "current"); cJSON_AddNumberToObject(c, "count", 1); cJSON_AddNullToObject(c, "size"); }
+            else { char cp[256]; long sz = kfs_size(dpath(cp, sizeof cp, n));
+                if (sz < 0) cJSON_AddNullToObject(pl, "current");
+                else { cJSON *c = cJSON_AddObjectToObject(pl, "current"); cJSON_AddNumberToObject(c, "size", (double)sz);
+                    char *cs = sz <= 256 * 1024 ? kfs_read(cp, 256 * 1024, NULL, NULL) : NULL;
+                    if (cs) cJSON_AddNumberToObject(c, "count", bk_count_items(n, cs)); else cJSON_AddNullToObject(c, "count"); free(cs); } }
+            cJSON *bk = cJSON_AddObjectToObject(pl, "backup"); cJSON_AddNumberToObject(bk, "size", s_rs.size[i]);
+            cJSON *cn = cJSON_GetObjectItem(f, "count"); if (cJSON_IsNumber(cn)) cJSON_AddNumberToObject(bk, "count", cn->valuedouble); else cJSON_AddNullToObject(bk, "count");
+            cJSON_AddItemToArray(plan, pl);
+        }
         cJSON_Delete(b);
-        cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "session", s_rs.sid); cJSON_AddNumberToObject(o, "chunkMax", KAPI_CHUNK_MAX); rs_json(rs, 200, o); return;
+        task_t *t = tk_new("restore"); t->prog = 0; cpy(s_rs.tk, sizeof s_rs.tk, t->id); cpy(s_rs_last_tk, sizeof s_rs_last_tk, t->id); tk_set(t, TK_RUNNING, NULL, NULL);
+        tk_attach(o, t); rs_json(rs, 200, o); return;
     }
     if (seg(p, "/api/v1/restore/files", &r) && r) {
-        NEED("PUT"); if (!s_rs.on || NOW() - s_rs.t > 300) { rs_free(); err(rs, 404, "not_found", "没有进行中的恢复", NULL); return; }
+        NEED("PUT"); if (!s_rs.on || NOW() - s_rs.t > RS_IDLE_SEC) { if (s_rs.on) { tk_set(tk_find(s_rs.tk), TK_EXPIRED, "timeout", "会话超时"); rs_free(); } err(rs, 404, "not_found", "没有进行中的恢复", NULL); return; }
         char n[48]; cpy(n, sizeof n, r); url_decode(n); int i = -1; for (int k = 0; k < s_rs.n; k++) if (!strcmp(s_rs.name[k], n)) i = k;
         if (i < 0) { err(rs, 404, "not_found", "清单里没有这个文件", NULL); return; }
         if (rq->body_len > KAPI_CHUNK_MAX) { err(rs, 413, "too_large", "每块 ≤ 64 KiB", NULL); return; }
         char v[16]; long off = -1; if (qget(rq->query, "offset", v, sizeof v)) (void)parse_int(v, &off);
         if (off != (long)s_rs.got[i]) { char m[64]; snprintf(m, sizeof m, "需要按顺序上传，下一个 offset=%u", (unsigned)s_rs.got[i]); err(rs, 400, "bad_value", m, "offset"); return; }
         if (s_rs.got[i] + rq->body_len > s_rs.size[i]) { err(rs, 400, "bad_value", "超出清单大小", "offset"); return; }
-        memcpy(s_rs.buf[i] + s_rs.got[i], rq->body, rq->body_len); s_rs.got[i] += (uint32_t)rq->body_len; s_rs.t = NOW();
+        /* 边传边写临时文件 */
+        char pp[256]; rs_part(pp, sizeof pp, i);
+        FILE *fp = (kfs_readonly || (kfs_fail_match && strstr(pp, kfs_fail_match))) ? NULL : fopen(pp, s_rs.got[i] ? "ab" : "wb");
+        bool wok = fp && (!rq->body_len || fwrite(rq->body, 1, rq->body_len, fp) == rq->body_len); if (fp && fclose(fp) != 0) wok = false;
+        if (!wok) { task_t *t = tk_find(s_rs.tk); tk_fail_item(t, n, "io_error", "写临时文件失败"); tk_set(t, TK_FAIL, "io_error", "写临时文件失败"); rs_event("failed", "写临时文件失败"); rs_free(); store_err(rs, n); return; }
+        s_rs.crun[i] = crc32_buf(s_rs.crun[i], rq->body, rq->body_len); s_rs.got[i] += (uint32_t)rq->body_len; s_rs.t = NOW();
+        uint64_t before = s_rs.done; s_rs.done += rq->body_len;
+        if (s_rs.got[i] == s_rs.size[i]) s_rs.ok[i] = 0;   /* 完整性在 commit 时统一校验（流式，不建树） */
+        task_t *t = tk_find(s_rs.tk);
+        if (t && s_rs.tot) { int p0 = (int)(before * 90 / s_rs.tot), p1 = (int)(s_rs.done * 90 / s_rs.tot); t->prog = p1; if (p0 / 25 != p1 / 25) tk_set(t, TK_RUNNING, NULL, NULL); }
         cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "received", s_rs.got[i]); cJSON_AddNumberToObject(o, "size", s_rs.size[i]); rs_json(rs, 200, o); return;
     }
     if (!strcmp(p, "/api/v1/restore/commit")) {
         NEED("POST"); if (!s_rs.on) { err(rs, 404, "not_found", "没有进行中的恢复", NULL); return; }
+        task_t *t = tk_find(s_rs.tk);
+        /* 1) 全部文件：大小、crc32（上传时增量算）、JSON（流式校验；五个集合必须是数组）—— 任一不符，原数据不动 */
         for (int i = 0; i < s_rs.n; i++) {
-            s_rs.buf[i][s_rs.got[i]] = 0;
-            bool okf = s_rs.got[i] == s_rs.size[i] && crc32_buf(0, s_rs.buf[i], s_rs.size[i]) == s_rs.crc[i] && kfs_json_valid((char *)s_rs.buf[i], s_rs.size[i]);
-            if (!okf) { char m[80]; snprintf(m, sizeof m, "%s 大小、crc32 或 JSON 不符", s_rs.name[i]); cJSON *ev = cJSON_CreateObject(); cJSON_AddStringToObject(ev, "state", "failed"); cJSON_AddStringToObject(ev, "msg", m); kapi_emit("restore", ev); char fn[24]; cpy(fn, sizeof fn, s_rs.name[i]); rs_free(); err(rs, 400, "bad_value", m, fn); return; }
+            char pp[256]; size_t fl = 0; uint32_t fc = 0; int top = 0;
+            if (s_rs.got[i] == s_rs.size[i] && s_rs.crun[i] == s_rs.crc[i]) top = kfs_json_check_file(rs_part(pp, sizeof pp, i), &fl, &fc);
+            bool coll = false; for (int ci = 0; ci < NC; ci++) if (!strcmp(CD[ci].file, s_rs.name[i])) coll = true;
+            bool okf = top > 0 && fl == s_rs.size[i] && fc == s_rs.crc[i] && (!coll || top == 2) && (strcmp(s_rs.name[i], "settings.json") || top == 1);
+            if (!okf) { char m[80]; snprintf(m, sizeof m, "%s 大小、crc32 或 JSON 不符", s_rs.name[i]); rs_event("failed", m); tk_fail_item(t, s_rs.name[i], "bad_value", m); tk_set(t, TK_FAIL, "bad_value", m);
+                char fn[24]; cpy(fn, sizeof fn, s_rs.name[i]); rs_free(); err(rs, 400, "bad_value", m, fn); return; }
         }
-        int nf = 0;
-        for (int i = 0; i < s_rs.n; i++) {
-            if (!strcmp(s_rs.name[i], "settings.json")) {
-                cJSON *sj = cJSON_Parse((char *)s_rs.buf[i]), *g, *it, *patch = cJSON_CreateObject();
-                cJSON_ArrayForEach(g, sj) if (group_ok(g->string) && cJSON_IsObject(g)) { cJSON *pg = cJSON_AddObjectToObject(patch, g->string);
-                    cJSON_ArrayForEach(it, g) { const kf_t *f = ffind(g->string, it->string); kerr_t e; if (f && f->t != FT_PROVIDER && fcheck(f, it, &e)) cJSON_AddItemToObject(pg, it->string, cJSON_Duplicate(it, true)); } }
-                kapi_resp_t tmp = {0}; settings_patch(patch, &tmp); free(tmp.body); cJSON_Delete(patch); cJSON_Delete(sj); nf++; continue;
+        /* 2) 设置先校验（只收合法字段），文件全部替换成功后才应用 */
+        cJSON *patch = NULL, *skipped = cJSON_CreateArray(); int napplied = 0;
+        for (int i = 0; i < s_rs.n; i++) if (!strcmp(s_rs.name[i], "settings.json")) {
+            char pp[256]; char *sjs = kfs_read(rs_part(pp, sizeof pp, i), 256 * 1024, NULL, NULL); cJSON *sj = sjs ? cJSON_Parse(sjs) : NULL, *g, *it; free(sjs);
+            patch = cJSON_CreateObject();
+            cJSON_ArrayForEach(g, sj) { if (!group_ok(g->string) || !cJSON_IsObject(g)) { cJSON_AddItemToArray(skipped, cJSON_CreateString(g->string)); continue; } cJSON *pg = cJSON_AddObjectToObject(patch, g->string);
+                cJSON_ArrayForEach(it, g) { const kf_t *f = ffind(g->string, it->string); kerr_t e; char fld[64]; snprintf(fld, sizeof fld, "%s.%s", g->string, it->string);
+                    if (f && f->t != FT_PROVIDER && fcheck(f, it, &e)) { cJSON_AddItemToObject(pg, it->string, cJSON_Duplicate(it, true)); napplied++; } else if (!(f && f->t == FT_PROVIDER)) cJSON_AddItemToArray(skipped, cJSON_CreateString(fld)); } }
+            cJSON_Delete(sj);
+        }
+        /* 3) 日志 → 逐个改名替换；失败全部改回 */
+        cJSON *jn = cJSON_CreateObject(), *jf = cJSON_AddArrayToObject(jn, "files"); char jp[256]; dpath(jp, sizeof jp, ".rs.jnl");
+        bool had[RS_MAXF] = {0};
+        for (int i = 0; i < s_rs.n; i++) if (!strncmp(s_rs.name[i], "chats/", 6)) { char cdir[256]; mkdir(dpath(cdir, sizeof cdir, "chats"), 0755); break; }
+        for (int i = 0; i < s_rs.n; i++) { if (!strcmp(s_rs.name[i], "settings.json")) continue; char tp[256]; had[i] = kfs_exists(dpath(tp, sizeof tp, s_rs.name[i]));
+            cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "n", s_rs.name[i]); cJSON_AddNumberToObject(x, "i", i); cJSON_AddBoolToObject(x, "had", had[i]); cJSON_AddItemToArray(jf, x); }
+        char *js = cJSON_PrintUnformatted(jn); cJSON_Delete(jn);
+        bool jok = js && kfs_write_str(jp, js) == KFS_OK; free(js);
+        int fail_i = -1, nf = 0; bool rb_ok = true;
+        if (!jok) fail_i = -2;
+        for (int i = 0; jok && i < s_rs.n; i++) {
+            if (!strcmp(s_rs.name[i], "settings.json")) continue;
+            char tp[256], op[256], pp[256]; dpath(tp, sizeof tp, s_rs.name[i]); rs_old(op, sizeof op, i); rs_part(pp, sizeof pp, i);
+            remove(op);
+            if (had[i] && kfs_rename(tp, op) != 0) { fail_i = i; break; }
+            if (kfs_rename(pp, tp) != 0) { if (had[i]) kfs_rename(op, tp); fail_i = i; break; }
+            nf++;
+        }
+        if (fail_i != -1) {
+            for (int j = (fail_i >= 0 ? fail_i : 0) - 1; fail_i >= 0 && j >= 0; j--) {   /* 已替换的逆序改回 */
+                if (!strcmp(s_rs.name[j], "settings.json")) continue;
+                char tp[256], op[256]; dpath(tp, sizeof tp, s_rs.name[j]); rs_old(op, sizeof op, j);
+                remove(tp); if (had[j] && rename(op, tp) != 0) rb_ok = false;
             }
-            char pth[256]; if (kfs_write(dpath(pth, sizeof pth, s_rs.name[i]), s_rs.buf[i], s_rs.size[i]) == KFS_OK) nf++;
+            if (rb_ok) remove(jp);   /* 回滚没做完：保留日志，下次开机继续回滚 */
+            const char *fn = fail_i >= 0 ? s_rs.name[fail_i] : ".rs.jnl"; char m[96]; snprintf(m, sizeof m, rb_ok ? "%s 写入失败，已回到恢复前的数据" : "%s 写入失败，回滚未完成，重启后继续", fn);
+            tk_fail_item(t, fn, "io_error", "写入失败"); if (t) { cJSON_Delete(t->result); t->result = cJSON_CreateObject(); cJSON_AddBoolToObject(t->result, "rolledBack", rb_ok); }
+            tk_set(t, TK_FAIL, "io_error", m); rs_event("failed", m);
+            char fcopy[24]; cpy(fcopy, sizeof fcopy, fn); cJSON_Delete(patch); cJSON_Delete(skipped); rs_free();
+            for (int ci = 0; ci < NC; ci++) kapi_touch(CD[ci].name);
+            if (H->changed) H->changed("*");
+            err(rs, 500, "io_error", m, fcopy); return;
         }
+        /* 4) 全部替换成功：应用设置、清理旧档与日志 */
+        if (patch) { kapi_resp_t tmp = {0}; settings_patch(patch, &tmp); free(tmp.body); cJSON_Delete(patch); nf++; }
+        for (int i = 0; i < s_rs.n; i++) { char op[256]; remove(rs_old(op, sizeof op, i)); }
+        remove(jp);
         rs_free();
         for (int ci = 0; ci < NC; ci++) kapi_touch(CD[ci].name);
         if (H->changed) H->changed("*");
-        cJSON *ev = cJSON_CreateObject(); char m[48]; snprintf(m, sizeof m, "已恢复 %d 个文件", nf); cJSON_AddStringToObject(ev, "state", "done"); cJSON_AddStringToObject(ev, "msg", m); kapi_emit("restore", ev);
-        cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "state", "done"); cJSON_AddNumberToObject(o, "files", nf); rs_json(rs, 202, o); return;
+        char m[48]; snprintf(m, sizeof m, "已恢复 %d 个文件", nf); rs_event("done", m);
+        if (t) { cJSON_Delete(t->result); t->result = cJSON_CreateObject(); cJSON_AddNumberToObject(t->result, "files", nf); cJSON *sr = cJSON_AddObjectToObject(t->result, "settings"); cJSON_AddNumberToObject(sr, "applied", napplied); cJSON_AddItemToObject(sr, "skipped", skipped); skipped = NULL; }
+        cJSON_Delete(skipped);
+        tk_set(t, TK_OK, NULL, NULL);
+        cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "state", "done"); cJSON_AddNumberToObject(o, "files", nf); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
-    if (!strcmp(p, "/api/v1/restore/abort")) { NEED("POST"); rs_free(); rs_json(rs, 200, ok_obj()); return; }
+    if (!strcmp(p, "/api/v1/restore/abort")) { NEED("POST"); if (s_rs.on) tk_set(tk_find(s_rs.tk), TK_CANCEL, NULL, NULL); rs_free(); rs_json(rs, 200, ok_obj()); return; }
     /* ---- 存储 / 自检 / 维护 ---- */
     if (!strcmp(p, "/api/v1/storage")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->storage) H->storage(o); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/storage/clean")) {
@@ -1604,8 +2042,12 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     }
     if (!strcmp(p, "/api/v1/selftest")) {
         if (M(rq, "GET")) { cJSON *o = cJSON_CreateObject(); if (H->selftest_get) H->selftest_get(o); rs_json(rs, 200, o); return; }
-        NEED("POST"); int st = H->selftest_start ? H->selftest_start() : 409; if (st) { err(rs, 409, "busy", "正在自检", NULL); return; }
-        cJSON *o = cJSON_CreateObject(); if (H->selftest_get) H->selftest_get(o); rs_json(rs, 202, o); return;
+        NEED("POST"); if (tk_active("selftest")) { err(rs, 409, "busy", "正在自检", NULL); return; }
+        task_t *t = tk_new("selftest"); tk_set(t, TK_RUNNING, NULL, NULL);
+        int st = H->selftest_start ? H->selftest_start() : 409; if (st) { tk_set(t, TK_FAIL, "busy", "正在自检"); err(rs, 409, "busy", "正在自检", NULL); return; }
+        cJSON *o = cJSON_CreateObject(); if (H->selftest_get) H->selftest_get(o);
+        if (cJSON_IsFalse(cJSON_GetObjectItem(o, "running")) && !tk_terminal(t)) tk_set(t, TK_OK, NULL, NULL);
+        tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     if (!strcmp(p, "/api/v1/coredump")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->coredump) H->coredump(o); else cJSON_AddFalseToObject(o, "present"); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/reboot")) {
@@ -1616,12 +2058,19 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!strcmp(p, "/api/v1/factory-reset")) {
         NEED("POST"); cJSON *b = parse_body(rq, rs, true); if (!b) return; const char *c = gstr(b, "confirm");
         if (!c || strcmp(c, "factory-reset")) { cJSON_Delete(b); err(rs, 400, "bad_value", "需要 confirm=factory-reset", "confirm"); return; }
-        cJSON_Delete(b); if (H->factory_reset) H->factory_reset(); cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "resetting"); rs_json(rs, 202, o); return;
+        cJSON_Delete(b);
+        /* r4.1（评审 3.5 / 5）：需要机身确认；旧 App 收到 HTTP 成功就忘记设备，所以对旧客户端明确拒绝 */
+        if (!v11) { err(rs, 428, "confirm_required", "恢复出厂需要在 Kobi 上确认，请升级 App 或在设备「设置 › 关于设备」里操作", NULL); return; }
+        if (tk_active("factory_reset")) { err(rs, 409, "busy", "已有一个恢复出厂请求在等确认", NULL); return; }
+        task_t *t = tk_new("factory_reset"); t->deadline = NOW() + TK_CONFIRM_SEC; tk_set(t, TK_AWAIT, NULL, NULL);
+        if (H->confirm_request) H->confirm_request(t->id, t->kind, "App 请求恢复出厂设置：清除全部数据、设置与配对");
+        cJSON *o = cJSON_CreateObject(); cJSON_AddFalseToObject(o, "resetting"); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     /* ---- OTA ---- */
-    if (!strcmp(p, "/api/v1/ota")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); ota_status(o, s_ota.on ? "receiving" : "idle"); rs_json(rs, 200, o); return; }
+    if (!strcmp(p, "/api/v1/ota")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); ota_status(o, s_ota.on ? (s_ota.confirmed ? "receiving" : "awaiting_confirm") : (s_ota_msg[0] && strcmp(s_ota_msg, "已取消") ? "failed" : "idle")); tk_attach(o, tk_find(s_ota.tk)); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/ota/begin")) {
-        NEED("POST"); if (s_rs.on || s_ota.on) { err(rs, 409, "busy", "设备忙", NULL); return; }
+        NEED("POST"); tick_r41(NOW());
+        if (s_rs.on || s_ota.on) { err(rs, 409, "busy", "设备忙", NULL); return; }
         cJSON *b = parse_body(rq, rs, true); if (!b) return;
         const char *bd = gstr(b, "board"), *vv = gstr(b, "version"), *sh = gstr(b, "sha256"), *sg = gstr(b, "sig"); cJSON *sz = cJSON_GetObjectItem(b, "size");
         const char *why = NULL, *fld = NULL;
@@ -1630,32 +2079,112 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         else if (!cJSON_IsNumber(sz) || sz->valuedouble <= 0 || sz->valuedouble > 10485760) { why = "大小不合理"; fld = "size"; }
         else if (!sh || strlen(sh) != 64 || strspn(sh, "0123456789abcdef") != 64) { why = "64 位十六进制"; fld = "sha256"; }
         else if (!sg || strlen(sg) < 16) { why = "签名格式不完整"; fld = "sig"; }
+        /* r4.1：升级需要机身确认；旧客户端（没有 OTA 流程）明确拒绝 —— 放在验签前，避免旧客户端擦写分区 */
+        if (!why && !v11) { cJSON_Delete(b); err(rs, 428, "confirm_required", "升级需要在 Kobi 上确认，请使用新版 App", NULL); return; }
         if (!why) { if (!H->ota_begin) why = "设备不支持"; else why = H->ota_begin(bd, vv, (uint32_t)sz->valuedouble, sh, sg); fld = "sig"; }
         if (why) { cJSON_Delete(b); err(rs, 400, "bad_value", why, fld); return; }
-        s_ota.on = true; s_ota.size = (uint32_t)sz->valuedouble; s_ota.got = 0; cpy(s_ota.ver, sizeof s_ota.ver, vv); s_ota_msg[0] = 0;
-        cJSON_Delete(b); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "receiving"); kapi_emit("ota", ev);
-        cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "chunkMax", KAPI_CHUNK_MAX); rs_json(rs, 200, o); return;
+        s_ota.on = true; s_ota.confirmed = false; s_ota.size = (uint32_t)sz->valuedouble; s_ota.got = 0; s_ota.t = NOW(); cpy(s_ota.ver, sizeof s_ota.ver, vv); s_ota_msg[0] = 0;
+        cJSON_Delete(b);
+        task_t *t = tk_new("ota"); t->prog = 0; t->deadline = NOW() + TK_CONFIRM_SEC; cpy(s_ota.tk, sizeof s_ota.tk, t->id); tk_set(t, TK_AWAIT, NULL, NULL);
+        { char m[64]; snprintf(m, sizeof m, "App 请求把固件升级到 %s", s_ota.ver); if (H->confirm_request) H->confirm_request(t->id, t->kind, m); }
+        cJSON *ev = cJSON_CreateObject(); ota_status(ev, "awaiting_confirm"); kapi_emit("ota", ev);
+        cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "chunkMax", KAPI_CHUNK_MAX); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
     if (!strcmp(p, "/api/v1/ota/chunk")) {
         NEED("PUT"); if (!s_ota.on) { err(rs, 404, "not_found", "没有进行中的 OTA", NULL); return; }
+        if (!s_ota.confirmed) { err(rs, 409, "awaiting_confirm", "请先在 Kobi 上确认升级", NULL); return; }
         if (rq->body_len > KAPI_CHUNK_MAX) { err(rs, 413, "too_large", "每块 ≤ 64 KiB", NULL); return; }
         char v[16]; long off = -1; if (qget(rq->query, "offset", v, sizeof v)) (void)parse_int(v, &off);
         if (off != (long)s_ota.got) { char m[64]; snprintf(m, sizeof m, "需要按顺序，下一个 offset=%u", (unsigned)s_ota.got); err(rs, 400, "bad_value", m, "offset"); return; }
         if (s_ota.got + rq->body_len > s_ota.size) { err(rs, 400, "bad_value", "超出大小", "offset"); return; }
         const char *w = H->ota_write ? H->ota_write(rq->body, rq->body_len) : "设备不支持";
-        if (w) { s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, w); if (H->ota_abort) H->ota_abort(); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "failed"); kapi_emit("ota", ev); err(rs, 500, "internal", w, NULL); return; }
-        s_ota.got += (uint32_t)rq->body_len;
-        if (s_ota.got == s_ota.size || (s_ota.got / 262144) != ((s_ota.got - rq->body_len) / 262144)) { cJSON *ev = cJSON_CreateObject(); ota_status(ev, "receiving"); kapi_emit("ota", ev); }
+        if (w) { s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, w); if (H->ota_abort) H->ota_abort(); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "failed"); kapi_emit("ota", ev); tk_set(tk_find(s_ota.tk), TK_FAIL, "internal", w); err(rs, 500, "internal", w, NULL); return; }
+        s_ota.got += (uint32_t)rq->body_len; s_ota.t = NOW();
+        if (s_ota.got == s_ota.size || (s_ota.got / 262144) != ((s_ota.got - rq->body_len) / 262144)) { cJSON *ev = cJSON_CreateObject(); ota_status(ev, "receiving"); kapi_emit("ota", ev); task_t *t = tk_find(s_ota.tk); if (t) { int pr = (int)((uint64_t)s_ota.got * 95 / s_ota.size); bool step = pr / 25 != t->prog / 25; t->prog = pr; if (step) tk_set(t, TK_RUNNING, NULL, NULL); } }
         cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "received", s_ota.got); rs_json(rs, 200, o); return;
     }
     if (!strcmp(p, "/api/v1/ota/commit")) {
         NEED("POST"); if (!s_ota.on) { err(rs, 404, "not_found", "没有进行中的 OTA", NULL); return; }
+        if (!s_ota.confirmed) { err(rs, 409, "awaiting_confirm", "请先在 Kobi 上确认升级", NULL); return; }
         const char *w = s_ota.got != s_ota.size ? "大小不符" : H->ota_commit ? H->ota_commit() : "设备不支持";
-        if (w) { s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, w); if (H->ota_abort) H->ota_abort(); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "failed"); kapi_emit("ota", ev); err(rs, 400, "bad_value", w, "sha256"); return; }
-        cJSON *o = cJSON_CreateObject(); ota_status(o, "rebooting"); kapi_emit("ota", cJSON_Duplicate(o, true)); rs_json(rs, 202, o); return;
+        if (w) { s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, w); if (H->ota_abort) H->ota_abort(); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "failed"); kapi_emit("ota", ev); tk_set(tk_find(s_ota.tk), TK_FAIL, "bad_value", w); err(rs, 400, "bad_value", w, "sha256"); return; }
+        /* 成功与否由重启后的版本确认（hello.fw / info.health）：任务停在 running、进度 100 */
+        task_t *t = tk_find(s_ota.tk); if (t) { t->prog = 100; cJSON_Delete(t->result); t->result = cJSON_CreateObject(); cJSON_AddTrueToObject(t->result, "rebooting"); cJSON_AddStringToObject(t->result, "version", s_ota.ver); tk_set(t, TK_RUNNING, NULL, NULL); }
+        cJSON *o = cJSON_CreateObject(); ota_status(o, "rebooting"); kapi_emit("ota", cJSON_Duplicate(o, true)); tk_attach(o, t); rs_json(rs, 202, o); return;
     }
-    if (!strcmp(p, "/api/v1/ota/abort")) { NEED("POST"); if (s_ota.on && H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "已取消"); rs_json(rs, 200, ok_obj()); return; }
+    if (!strcmp(p, "/api/v1/ota/abort")) { NEED("POST"); if (s_ota.on && H->ota_abort) H->ota_abort(); if (s_ota.on) tk_set(tk_find(s_ota.tk), TK_CANCEL, NULL, NULL); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "已取消"); rs_json(rs, 200, ok_obj()); return; }
     err(rs, 404, "not_found", "没有这个接口", NULL);
+}
+
+/* ====================================================================== r4.1：机身确认、定时维护、开机恢复 */
+void kapi_confirm(const char *task_id, bool yes)
+{
+    task_t *t = tk_find(task_id);
+    if (!H || !t || t->st != TK_AWAIT) return;
+    if (!yes) {
+        tk_set(t, TK_CANCEL, "cancelled", "已在设备上取消");
+        if (!strcmp(t->kind, "ota") && s_ota.on && !strcmp(s_ota.tk, t->id)) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "已在设备上取消"); }
+        return;
+    }
+    if (!strcmp(t->kind, "factory_reset")) {
+        tk_set(t, TK_RUNNING, NULL, NULL);   /* 尽力推送；结果在重启后由 hello.lastReset 核实 */
+        if (H->factory_reset) H->factory_reset(); else tk_set(t, TK_FAIL, "internal", "设备不支持");
+    } else if (!strcmp(t->kind, "clear_memory")) {
+        cJSON *a = file_arr(3); if (!a) { tk_fail_item(t, "stars.json", s_cs[3].load == KAPI_CL_IO ? "io_error" : "data_corrupt", "读不出星星档"); tk_set(t, TK_FAIL, "data_corrupt", "读不出星星档，未清空"); return; }
+        int n = cJSON_GetArraySize(a); cJSON_Delete(a);
+        a = cJSON_CreateArray(); bool ok = coll_commit(3, a, true); cJSON_Delete(a);
+        if (!ok) { tk_fail_item(t, "stars.json", "io_error", "写入失败"); tk_set(t, TK_FAIL, "io_error", "写入失败，星星未清空"); return; }
+        cJSON *d = file_arr(4), *it; bool ch = false;
+        cJSON_ArrayForEach(it, d) if (!cJSON_IsNull(cJSON_GetObjectItem(it, "starId"))) { cJSON_DeleteItemFromObject(it, "starId"); cJSON_AddNullToObject(it, "starId"); ch = true; }
+        if (ch && !coll_commit(4, d, true)) tk_fail_item(t, "dreams.json", "io_error", "白日梦里的星星关联未清掉（读取时按 fromDreamId 推导，不影响显示）");
+        cJSON_Delete(d);
+        cJSON_Delete(t->result); t->result = cJSON_CreateObject(); cJSON_AddNumberToObject(t->result, "deleted", n);
+        tk_set(t, TK_OK, NULL, NULL);
+    } else if (!strcmp(t->kind, "ota")) {
+        if (!s_ota.on || strcmp(s_ota.tk, t->id)) { tk_set(t, TK_FAIL, "not_found", "升级会话已结束"); return; }
+        s_ota.confirmed = true; s_ota.t = NOW(); tk_set(t, TK_RUNNING, NULL, NULL);
+        cJSON *ev = cJSON_CreateObject(); ota_status(ev, "receiving"); kapi_emit("ota", ev);
+    }
+}
+static void tick_r41(int64_t now)
+{
+    /* 等机身确认超时 → expired（收起确认框） */
+    for (int i = 0; i < NTASK; i++) { task_t *t = &s_tk[i];
+        if (t->id[0] && t->st == TK_AWAIT && t->deadline && now > t->deadline) {
+            tk_set(t, TK_EXPIRED, "timeout", "设备上 60 秒内没有确认");
+            if (H->confirm_request) H->confirm_request(NULL, t->kind, NULL);
+            if (!strcmp(t->kind, "ota") && s_ota.on && !strcmp(s_ota.tk, t->id)) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "确认超时"); }
+        } }
+    /* 配对码到期：收起浮层；配对窗口到期：关闭 */
+    if (s_pair.on && now > s_pair.exp) { s_pair.on = false; if (H->show_pair_code) H->show_pair_code(NULL); }
+    if (s_pwin_exp && now >= s_pwin_exp) { s_pwin_exp = 0; pwin_notify(); }
+    /* 过期会话主动回收（评审 2·配套数据恢复）：手机开始后离开，不再等下一次上传才清理 */
+    if (s_rs.on && now - s_rs.t > RS_IDLE_SEC) { tk_set(tk_find(s_rs.tk), TK_EXPIRED, "timeout", "5 分钟没有上传，已放弃"); rs_event("failed", "会话超时，已放弃"); rs_free(); }
+    if (s_ota.on && now - s_ota.t > RS_IDLE_SEC && s_ota.confirmed) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "会话超时"); tk_set(tk_find(s_ota.tk), TK_EXPIRED, "timeout", "5 分钟没有上传，已放弃"); cJSON *ev = cJSON_CreateObject(); ota_status(ev, "failed"); kapi_emit("ota", ev); }
+}
+/* 开机：上次恢复中途掉电 → 按日志回滚到恢复前的一致版本，并留一个失败任务供 GET /restore 查看 */
+static void rs_recover(void)
+{
+    char jp[256]; dpath(jp, sizeof jp, ".rs.jnl");
+    char *js = kfs_read(jp, 64 * 1024, NULL, NULL);
+    if (!js) { char bp[264]; snprintf(bp, sizeof bp, "%s.bak", jp); remove(bp); for (int i = 0; i < RS_MAXF; i++) { char pp[256]; rs_part(pp, sizeof pp, i); if (kfs_exists(pp)) remove(pp); } return; }
+    cJSON *j = cJSON_Parse(js), *x; free(js);
+    int n = cJSON_GetArraySize(cJSON_GetObjectItem(j, "files")); bool ok = true;
+    for (int k = n - 1; k >= 0; k--) {
+        x = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "files"), k);
+        const char *nm = gstr(x, "n"); int i = (int)gnum(x, "i"); bool hd = cJSON_IsTrue(cJSON_GetObjectItem(x, "had"));
+        if (!nm || !bk_name_ok(nm) || i < 0 || i >= RS_MAXF) continue;
+        char tp[256], op[256], pp[256]; dpath(tp, sizeof tp, nm); rs_old(op, sizeof op, i); rs_part(pp, sizeof pp, i);
+        if (kfs_exists(op)) { remove(tp); if (rename(op, tp) != 0) ok = false; }
+        else if (!hd && !kfs_exists(pp)) remove(tp);   /* 恢复新加的文件（原来没有）：删掉 */
+        remove(pp);
+    }
+    cJSON_Delete(j);
+    if (ok) { remove(jp); char bp[264]; snprintf(bp, sizeof bp, "%s.bak", jp); remove(bp); }
+    task_t *t = tk_new("restore"); tk_fail_item(t, "*", "interrupted", "恢复过程中断电或重启");
+    t->result = cJSON_CreateObject(); cJSON_AddBoolToObject(t->result, "rolledBack", ok);
+    t->st = TK_FAIL; cpy(t->code, sizeof t->code, "interrupted"); cpy(t->msg, sizeof t->msg, ok ? "上次恢复被中断，已回到恢复前的数据" : "上次恢复被中断，回滚未完成");
+    cpy(s_rs_last_tk, sizeof s_rs_last_tk, t->id);
 }
 
 void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs)
@@ -1664,12 +2193,15 @@ void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!H) { err(rs, 500, "internal", "未初始化", NULL); return; }
     if (rq->body_len > KAPI_BODY_MAX) { err(rs, 413, "too_large", "请求体超过 512 KiB", NULL); return; }
     route(rq, rs);
-    if (!rs->body) { rs->body = strdup(""); rs->len = 0; }
+    if (!rs->body) { rs->body = strdup(""); rs->len = 0; if (!rs->body) rs->status = 500; }
 }
 
 void kapi_init(const kapi_host_t *h)
 {
     H = h;
+    { uint8_t r[4]; kapi_rand(r, 4); snprintf(s_boot, sizeof s_boot, "%02x%02x%02x%02x", r[0], r[1], r[2], r[3]); }
+    memset(s_tk, 0, sizeof s_tk); s_tkn = 0; s_pwin_exp = 0; s_lock_until = 0; memset(s_gfail, 0, sizeof s_gfail); s_last_tick_ts = 0;
+    rs_recover();
     cli_load(); s_last_ncli = -1; cli_notify();
     s_rev = h->kv ? h->kv->get_i32("x_rev", 1) : 1; if (s_rev < 1) s_rev = 1;
     for (int i = 0; i < NC; i++) { cJSON_Delete(s_cs[i].meta); meta_load(i); }

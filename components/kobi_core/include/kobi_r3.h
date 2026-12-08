@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define KOBI_FW_VERSION "r4.0"
+#define KOBI_FW_VERSION "r4.1"
 #define KOBI_BOARD_ID   "esp32c5-touch-lcd-2.8"
 
 /* ===================== 原子文件（01） =====================
@@ -32,6 +32,16 @@ bool kfs_recover(const char *path);
 bool kfs_exists(const char *path);
 long kfs_size(const char *path);
 const char *kfs_err_text(kfs_err_t e);
+/* r4.1：测试钩子（路径含该子串的写入 / 改名失败）与受它约束的改名 */
+extern const char *kfs_fail_match;
+int kfs_rename(const char *from, const char *to);
+/* r4.1：流式 JSON 语法校验（不建树，内存 O(深度)）。jv_finish 返回顶层类型 0 无效 1 对象 2 数组 3 其他 */
+typedef struct { uint8_t stk[64]; int dep, st, top, li; const char *lit; bool key, done, bad; } jv_t;
+void jv_init(jv_t *v);
+bool jv_feed(jv_t *v, const void *d, size_t n);
+int  jv_finish(jv_t *v);
+/* 整个文件流式校验并算 CRC32 / 长度；返回同 jv_finish，打不开或读错 -1 */
+int  kfs_json_check_file(const char *path, size_t *len, uint32_t *crc);
 
 /* ===================== Wi-Fi 退避重连（03） ===================== */
 typedef enum { WR_OFF, WR_IDLE, WR_CONNECTING, WR_WAIT, WR_CONNECTED } wr_state_t;

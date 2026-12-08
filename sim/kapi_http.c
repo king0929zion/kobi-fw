@@ -59,16 +59,21 @@ static bool ws_send(int fd, const char *s)
     h[0] = 0x81; if (n < 126) { h[1] = (uint8_t)n; hl = 2; } else if (n < 65536) { h[1] = 126; h[2] = n >> 8; h[3] = n & 255; hl = 4; } else { h[1] = 127; for (int i = 0; i < 8; i++) h[2 + i] = (uint8_t)((uint64_t)n >> (56 - 8 * i)); hl = 10; }
     return send_all(fd, h, (size_t)hl) && send_all(fd, s, n);
 }
-static void ws_loop(int fd, const char *key)
+static void ws_loop(int fd, const char *key, const char *tok)
 {
     char acc[128]; snprintf(acc, sizeof acc, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
     uint8_t dg[20]; sha1((uint8_t *)acc, strlen(acc), dg); char b64[40]; kc_b64enc(dg, 20, b64, sizeof b64, false);
     char h[256]; int n = snprintf(h, sizeof h, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", b64);
     if (!send_all(fd, h, (size_t)n)) return;
     L(); uint32_t last = kapi_seq(); U();
-    char hello[64]; snprintf(hello, sizeof hello, "{\"type\":\"hello\",\"seq\":%u}", (unsigned)last);
+    char hello[96]; snprintf(hello, sizeof hello, "{\"type\":\"hello\",\"seq\":%u,\"boot\":\"%s\"}", (unsigned)last, kapi_boot_id());
     if (!ws_send(fd, hello)) return;
+    /* r4.1：发送超时 3 秒（慢客户端不拖住设备）；每 20 秒 ping；令牌被撤销后 1 秒内关闭连接 */
+    struct timeval sto = {3, 0}; setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sto, sizeof sto);
+    int idle = 0;
     for (;;) {
+        if (++idle >= 200) { idle = 0; char pg[64]; L(); snprintf(pg, sizeof pg, "{\"type\":\"ping\",\"seq\":%u}", (unsigned)kapi_seq()); U(); if (!ws_send(fd, pg)) return; }
+        if (idle % 10 == 0) { L(); bool still = kapi_token_ok(tok); U(); if (!still) { uint8_t c[2] = {0x88, 0}; send_all(fd, c, 2); return; } }
         fd_set r; FD_ZERO(&r); FD_SET(fd, &r); struct timeval tv = {0, 100000};
         int k = select(fd + 1, &r, NULL, NULL, &tv);
         if (k > 0) {
@@ -107,7 +112,7 @@ static void *conn(void *arg)
     *he = 0; char *body0 = he + 4; size_t have = n - (size_t)(body0 - buf);
     char method[8] = "", target[1024] = ""; sscanf(buf, "%7s %1023s", method, target);
     char *hs = strstr(buf, "\r\n"); hs = hs ? hs + 2 : buf; strcat(hs, "\r\n");
-    char *cl = hdr(hs, "Content-Length"), *au = hdr(hs, "Authorization"), *cf = hdr(hs, "X-Kobi-Confirm"), *up = hdr(hs, "Upgrade"), *wk = hdr(hs, "Sec-WebSocket-Key");
+    char *cl = hdr(hs, "Content-Length"), *au = hdr(hs, "Authorization"), *cf = hdr(hs, "X-Kobi-Confirm"), *up = hdr(hs, "Upgrade"), *wk = hdr(hs, "Sec-WebSocket-Key"), *pv = hdr(hs, "X-Kobi-Proto");
     long clen = cl ? atol(cl) : 0;
     char *q = strchr(target, '?'); if (q) *q++ = 0;
     if (clen > KAPI_BODY_MAX) { size_t left = (size_t)clen - have; char junk[4096]; while (left) { ssize_t k = recv(fd, junk, left < sizeof junk ? left : sizeof junk, 0); if (k <= 0) break; left -= (size_t)k; }
@@ -121,20 +126,24 @@ static void *conn(void *arg)
     else if (!strcmp(target, "/__mock/code")) {
         L(); const char *c = kapi_debug_pair_code(); char o[64]; if (c) snprintf(o, sizeof o, "{\"code\":\"%s\"}", c); else snprintf(o, sizeof o, "{\"code\":null}"); U();
         respond(fd, 200, NULL, o, strlen(o), NULL);
+    } else if (!strcmp(target, "/__mock/confirm")) {   /* r4.1：测试替身按下设备确认框的「确认 / 取消」 */
+        bool yes = !(q && strstr(q, "yes=0"));
+        L(); const char *id = kapi_debug_pending_confirm(); char o[64]; snprintf(o, sizeof o, "{\"task\":%s%s%s}", id ? "\"" : "", id ? id : "null", id ? "\"" : ""); if (id) kapi_confirm(id, yes); U();
+        respond(fd, 200, NULL, o, strlen(o), NULL);
     } else if (!strcmp(method, "GET") && !strcmp(target, "/api/v1/ws")) {
         char tok[128] = ""; if (q) { char *t = strstr(q, "token="); if (t) { sscanf(t + 6, "%127[^&]", tok); } }
         L(); bool ok = kapi_token_ok(au ? au : tok); U();
         if (!ok) { const char *e = "{\"error\":{\"code\":\"unauthorized\",\"message\":\"需要配对令牌\"}}"; respond(fd, 401, NULL, e, strlen(e), NULL); }
         else if (!up || strcasecmp(up, "websocket") || !wk) { const char *e = "{\"error\":{\"code\":\"bad_value\",\"message\":\"需要 WebSocket 升级\"}}"; respond(fd, 400, NULL, e, strlen(e), NULL); }
-        else ws_loop(fd, wk);
+        else { char t2[160]; snprintf(t2, sizeof t2, "%s", au ? au : tok); ws_loop(fd, wk, t2); }
     } else {
-        kapi_req_t rq = {method, target, q, body, got, au, cf}; kapi_resp_t rs;
+        kapi_req_t rq = {method, target, q, body, got, au, cf, pv}; kapi_resp_t rs;
         L(); kapi_handle(&rq, &rs); U();
         respond(fd, rs.status, rs.ctype, rs.body, rs.len, rs.xsize); free(rs.body);
     }
     free(body);
 hdone:
-    free(cl); free(au); free(cf); free(up); free(wk);
+    free(cl); free(au); free(cf); free(up); free(wk); free(pv);
 done:
     free(buf); shutdown(fd, SHUT_RDWR); close(fd); return NULL;
 }

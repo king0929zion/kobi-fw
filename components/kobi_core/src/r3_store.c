@@ -10,6 +10,14 @@
 
 int kfs_fault_stage = -1;
 bool kfs_readonly = false;
+const char *kfs_fail_match = NULL;   /* r4.1 测试钩子：路径含该子串的写入 / 改名失败（模拟单个文件 I/O 故障） */
+static bool fail_hit(const char *p) { return kfs_fail_match && p && strstr(p, kfs_fail_match); }
+int kfs_rename(const char *from, const char *to)
+{
+    if (kfs_readonly) return -1;
+    if (fail_hit(from) || fail_hit(to)) return -1;
+    return rename(from, to);
+}
 static int s_stage;
 static bool hit(void) { s_stage++; return kfs_fault_stage >= 0 && s_stage == kfs_fault_stage; }
 
@@ -19,6 +27,7 @@ long kfs_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (long)
 kfs_err_t kfs_write(const char *path, const void *data, size_t len)
 {
     if (kfs_readonly) return KFS_READONLY;
+    if (fail_hit(path)) return KFS_IOERR;
     char tmp[160], bak[160];
     snprintf(tmp, sizeof tmp, "%s.tmp", path); snprintf(bak, sizeof bak, "%s.bak", path);
     s_stage = 0;
@@ -106,6 +115,94 @@ const char *kfs_err_text(kfs_err_t e)
     case KFS_READONLY: return "数据分区异常，已停止写入";
     default: return "读写失败";
     }
+}
+
+/* ---------------- r4.1：流式 JSON 校验（恢复时不把整份文件读进内存） ----------------
+ * 逐字节状态机，只检查语法（与 cJSON 一样不校验 UTF-8）；同时算 CRC32 和长度。返回顶层类型：0 无效 1 对象 2 数组 3 其他。 */
+enum { JV_VAL, JV_AFTER, JV_KEY, JV_KEY1, JV_COLON, JV_STR, JV_ESC, JV_HEX, JV_NUM, JV_LIT, JV_VAL1 };
+void jv_init(jv_t *v) { memset(v, 0, sizeof *v); v->st = JV_VAL; }
+static bool jv_close(jv_t *v, char c)
+{
+    if (!v->dep || v->stk[v->dep - 1] != (c == '}' ? '{' : '[')) return false;
+    v->dep--; v->st = JV_AFTER; if (!v->dep) v->done = true; return true;
+}
+static bool jv_value_start(jv_t *v, char c)
+{
+    if (!v->top) v->top = c == '{' ? 1 : c == '[' ? 2 : 3;
+    else if (v->done) return false;
+    switch (c) {
+    case '{': if (v->dep >= (int)sizeof v->stk) return false; v->stk[v->dep++] = '{'; v->st = JV_KEY1; return true;
+    case '[': if (v->dep >= (int)sizeof v->stk) return false; v->stk[v->dep++] = '['; v->st = JV_VAL1; return true;
+    case '"': v->key = false; v->st = JV_STR; return true;
+    case 't': v->lit = "true"; v->li = 1; v->st = JV_LIT; return true;
+    case 'f': v->lit = "false"; v->li = 1; v->st = JV_LIT; return true;
+    case 'n': v->lit = "null"; v->li = 1; v->st = JV_LIT; return true;
+    default:
+        if (c == '-' || (c >= '0' && c <= '9')) { v->st = JV_NUM; return true; }
+        return false;
+    }
+}
+static void jv_scalar_done(jv_t *v) { v->st = JV_AFTER; if (!v->dep) v->done = true; }
+static bool jv_ch(jv_t *v, char c)
+{
+    bool ws = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    switch (v->st) {
+    case JV_VAL: case JV_VAL1:
+        if (ws) return true;
+        if (v->st == JV_VAL1 && c == ']') return jv_close(v, c);
+        if (v->done) return false;
+        return jv_value_start(v, c);
+    case JV_KEY: case JV_KEY1:
+        if (ws) return true;
+        if (v->st == JV_KEY1 && c == '}') return jv_close(v, c);
+        if (c != '"') return false;
+        v->key = true; v->st = JV_STR; return true;
+    case JV_COLON: if (ws) return true; if (c != ':') return false; v->st = JV_VAL; return true;
+    case JV_STR:
+        if (c == '\\') { v->st = JV_ESC; return true; }
+        if (c == '"') { if (v->key) v->st = JV_COLON; else jv_scalar_done(v); return true; }
+        return true;
+    case JV_ESC:
+        if (c == 'u') { v->li = 0; v->st = JV_HEX; return true; }
+        if (strchr("\"\\/bfnrt", c) && c) { v->st = JV_STR; return true; }
+        return false;
+    case JV_HEX:
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        if (++v->li == 4) v->st = JV_STR; return true;
+    case JV_NUM:
+        if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') return true;
+        jv_scalar_done(v); return jv_ch(v, c);
+    case JV_LIT:
+        if (c != v->lit[v->li]) return false;
+        if (!v->lit[++v->li]) jv_scalar_done(v); return true;
+    case JV_AFTER:
+        if (ws) return true;
+        if (!v->dep) return false;
+        if (c == ',') { v->st = v->stk[v->dep - 1] == '{' ? JV_KEY : JV_VAL; return true; }
+        if (c == '}' || c == ']') return jv_close(v, c);
+        return false;
+    }
+    return false;
+}
+bool jv_feed(jv_t *v, const void *d, size_t n)
+{
+    const char *p = (const char *)d;
+    for (size_t i = 0; i < n && !v->bad; i++) { if (!p[i] || !jv_ch(v, p[i])) v->bad = true; }
+    return !v->bad;
+}
+int jv_finish(jv_t *v)
+{
+    if (!v->bad && v->st == JV_NUM) jv_scalar_done(v);
+    return !v->bad && v->done && v->dep == 0 && v->st == JV_AFTER ? v->top : 0;
+}
+int kfs_json_check_file(const char *path, size_t *len, uint32_t *crc)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    jv_t v; jv_init(&v); uint32_t c = 0; size_t tot = 0; char buf[1024]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) { c = crc32_buf(c, buf, n); tot += n; jv_feed(&v, buf, n); }
+    bool err = ferror(f) != 0; fclose(f);
+    if (len) *len = tot; if (crc) *crc = c;
+    return err ? -1 : jv_finish(&v);
 }
 
 /* ---------------- GET 响应预算 ---------------- */

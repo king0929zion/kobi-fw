@@ -14,6 +14,7 @@ extern "C" {
 #endif
 
 #define KAPI_PROTO 1
+#define KAPI_PROTO_MINOR 1                         /* r4.1：协议 v1.1（CHANGES-r4.1.md）；App 用请求头 X-Kobi-Proto: 1.1 声明 */
 #define KAPI_BODY_MAX (512 * 1024)
 #define KAPI_CHUNK_MAX (64 * 1024)
 
@@ -100,6 +101,11 @@ typedef struct {
     int  (*dream_generate)(void);                          /* 0 已开始；409 未配置；410 最近没聊天 */
     void (*changed)(const char *what);                     /* 数据被 App 改了：notes / calendar / alarms / stars / dreams / ai / * —— 页面重新加载 */
     void (*clients_changed)(int n);                        /* r4.0：已配对手机数变了（配对 / 解除 / 恢复出厂）—— mDNS TXT paired=0|1（API.md §1） */
+    /* ---- r4.1 ---- */
+    bool (*rng_ok)(void);                                  /* 随机源可靠（真机：射频已开启的硬件 RNG）；为空或返回 false → 拒绝配对（503 no_entropy） */
+    void (*confirm_request)(const char *task_id, const char *kind, const char *text);  /* 弹机身确认框；结果用 kapi_confirm() 回报。task_id 为 NULL = 收起 */
+    void (*pair_window_changed)(bool open);                /* 配对窗口开 / 关（mDNS TXT pw=0|1、设置页刷新） */
+    void (*memory_status)(cJSON *o);                       /* GET /memory/extract：提炼进度（running、lastOkAt、lastError、sessions） */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);
@@ -110,6 +116,7 @@ typedef struct {
     const char *body; size_t body_len;
     const char *auth;                    /* Authorization 头 */
     const char *confirm;                 /* X-Kobi-Confirm 头 */
+    const char *proto;                   /* r4.1：X-Kobi-Proto 头（"1.1" = 新客户端；空 = App 1.0.1） */
 } kapi_req_t;
 typedef struct {
     int status;
@@ -147,8 +154,27 @@ bool kapi_alarm_set_enabled(const char *id, bool on);
 bool kapi_alarm_delete(const char *id);
 bool kapi_alarm_add(const char *hhmm, const char *label, const char *repeat);
 
+/* ---------- r4.1 ---------- */
+/* 统一任务回执：机身确认结果（设备确认框按钮回调）；宿主完成异步任务（ai_test / memory_extract / dream_generate / selftest / wifi_connect） */
+void kapi_confirm(const char *task_id, bool yes);
+void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg, cJSON *result);   /* 接管 result */
+/* 配对窗口（机身「配对新手机」）：没有已配对手机时总是开着；有时需在机身打开，限时 */
+void kapi_pair_window_open(int sec);
+void kapi_pair_window_close(void);
+bool kapi_pair_window_is_open(void);
+int  kapi_pair_window_left(void);                        /* 剩余秒数（没有已配对手机时 -1 = 不限时） */
+const char *kapi_pair_client_name(void);                 /* 正在配对的手机名（配对码浮层显示），没有 NULL */
+const char *kapi_boot_id(void);                          /* 每次开机随机 8 位十六进制（事件序号回卷时 App 据此全量对账） */
+bool kapi_dreams_full_favorites(char *oldest_id, size_t cap);   /* 满 60 且全是收藏（自动生成暂停） */
+int64_t kapi_alarm_next_after(const cJSON *alarm, int64_t from); /* 按本地日历（含夏令时）算 from 之后的下次响铃；0 = 不会响 */
+/* 集合读档状态（测试与设备页用）：0 新建 1 正常 2 从备份读出 3 损坏 4 I/O 失败 */
+enum { KAPI_CL_NEW = 0, KAPI_CL_OK, KAPI_CL_BAK, KAPI_CL_CORRUPT, KAPI_CL_IO };
+int  kapi_coll_state(const char *coll);
+/* 开机：恢复中断的恢复（按日志回滚）—— kapi_init 里自动调用 */
+
 #if defined(KOBI_SIM) || defined(KAPI_TEST)
-const char *kapi_debug_pair_code(void);   /* 仅模拟器/主机测试：当前屏幕配对码 */
+const char *kapi_debug_pair_code(void);
+const char *kapi_debug_pending_confirm(void);            /* 正在等机身确认的任务 id（测试替身按下「确认」用） */   /* 仅模拟器/主机测试：当前屏幕配对码 */
 #endif
 
 /* 加密小工具（kapi_crypto.c，可单测） */
