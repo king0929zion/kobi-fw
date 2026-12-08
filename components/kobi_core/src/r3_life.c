@@ -47,7 +47,7 @@ int sch_parse(const char *json, sch_ev_t *out, int max, char **bad, int *nbad)
             ok = sscanf(da->valuestring, "%d-%d-%d", &e.y, &e.m, &e.d) == 3 && sscanf(tm->valuestring, "%d:%d", &e.hh, &e.mm) == 2;
             cJSON *r = cJSON_GetObjectItem(o, "remind"), *rp = cJSON_GetObjectItem(o, "repeat"), *f = cJSON_GetObjectItem(o, "fired");
             e.remind = cJSON_IsNumber(r) ? r->valueint : -1;
-            if (e.remind != -1 && e.remind != 0 && e.remind != 5 && e.remind != 15 && e.remind != 60) e.remind = -1;
+            if (e.remind != -1 && e.remind != 0 && e.remind != 5 && e.remind != 10 && e.remind != 15 && e.remind != 30 && e.remind != 60) e.remind = -1;   /* r4.0：与协议一致，加 10 / 30 */
             e.repeat = cJSON_IsNumber(rp) ? rp->valueint : 0;
             if (cJSON_IsNumber(f)) e.fired = (int64_t)f->valuedouble;
             else if (cJSON_IsString(f) && strlen(f->valuestring) == 8) {   /* r2 旧格式：按日 YYYYMMDD */

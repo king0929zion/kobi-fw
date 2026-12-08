@@ -78,6 +78,7 @@ static void tick_cb(lv_timer_t *t)
     k->last_ms = now;
     if (dt > .05f) dt = .05f;
     if (dt <= 0) dt = .001f;
+    { extern int kapi_anim_speed(void); dt = dt * kapi_anim_speed() / 100.f; }   /* r4.0 动画速度 75/100/125% */
     kobi_tick(k, dt);
 }
 

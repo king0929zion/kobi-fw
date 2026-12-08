@@ -11,6 +11,7 @@
 
 #include "esp_pm.h"
 #include "kobi_r3.h"
+void hal_voice_init(void);   /* r4：hal_esp.c，注册 kobi_voice 音频操作（声明见 hal_priv.h） */
 static const char *TAG = "kobi";
 void hal_esp_init(void);
 void hal_esp_post_ui(void);
@@ -83,6 +84,7 @@ void app_main(void)
     if (bsp_wifi_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi 驱动不可用");
     hal_boot_stage(BS_HAL);
     hal_esp_init();
+    hal_voice_init();
 
     hal_boot_stage(BS_UI);
     if (bsp_display_lock(UINT32_MAX)) {

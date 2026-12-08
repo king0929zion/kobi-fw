@@ -6,13 +6,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 /* ---------- KV（内存） ---------- */
-typedef struct { char k[32]; char v[256]; } ent_t;
-static ent_t E[96]; static int NE;
+typedef struct { char k[32]; char v[3300]; } ent_t;   /* r4.0：人设提示词最长 800 字；协议新增设置键 */
+static ent_t E[256]; static int NE;
 static ent_t *fnd(const char *k) { for (int i = 0; i < NE; i++) if (!strcmp(E[i].k, k)) return &E[i]; return NULL; }
 bool hal_kv_get_str(const char *k, char *o, size_t c) { ent_t *e = fnd(k); if (!e) return false; snprintf(o, c, "%s", e->v); return true; }
-void hal_kv_set_str(const char *k, const char *v) { ent_t *e = fnd(k); if (!e && NE < 96) { e = &E[NE++]; snprintf(e->k, 32, "%s", k); } if (e) snprintf(e->v, 256, "%s", v); }
+void hal_kv_set_str(const char *k, const char *v) { ent_t *e = fnd(k); if (!e && NE < 256) { e = &E[NE++]; snprintf(e->k, 32, "%s", k); } if (e) snprintf(e->v, sizeof e->v, "%s", v); }
 int32_t hal_kv_get_i32(const char *k, int32_t d) { ent_t *e = fnd(k); return e ? atoi(e->v) : d; }
 void hal_kv_set_i32(const char *k, int32_t v) { char b[16]; snprintf(b, 16, "%d", (int)v); hal_kv_set_str(k, b); }
 void hal_kv_erase_all(void) { NE = 0; }
@@ -149,5 +150,30 @@ bool hal_web_start(bool ap, int m, const char *c, hal_web_req_t h) { (void)ap; (
 void hal_web_stop(void) { s_web = false; }
 bool hal_web_running(char *a, size_t c) { if (a) snprintf(a, c, "192.168.4.1"); return s_web; }
 void hal_heap_info(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { if (a) *a = 150000; if (b) *b = 120000; if (c) *c = 7000000; if (d) *d = 6900000; }
-void hal_ui_post(void (*fn)(void *), void *arg) { lv_async_call(fn, arg); }
-const char *hal_data_dir(void) { mkdir("build-sim/data", 0755); return "build-sim/data"; }
+/* r4：语音线程（模拟器 + mock 联调时是真线程）投递到 UI 线程：加锁队列，sim 主循环每步排空（lv_async_call 不是线程安全的） */
+typedef struct { void (*fn)(void *); void *arg; } uip_t;
+static uip_t s_uiq[256]; static int s_uiq_n; static pthread_mutex_t s_uiq_mx = PTHREAD_MUTEX_INITIALIZER;
+void hal_ui_post(void (*fn)(void *), void *arg)
+{
+    pthread_mutex_lock(&s_uiq_mx);
+    if (s_uiq_n < 256) { s_uiq[s_uiq_n].fn = fn; s_uiq[s_uiq_n].arg = arg; s_uiq_n++; }
+    pthread_mutex_unlock(&s_uiq_mx);
+}
+void sim_ui_drain(void)
+{
+    uip_t q[256]; int n;
+    pthread_mutex_lock(&s_uiq_mx); n = s_uiq_n; memcpy(q, s_uiq, sizeof(uip_t) * (size_t)n); s_uiq_n = 0; pthread_mutex_unlock(&s_uiq_mx);
+    for (int i = 0; i < n; i++) q[i].fn(q[i].arg);
+}
+/* r4.0 设备管理协议：模拟器版本 */
+bool sim_http_on;
+bool hal_api_running(void) { return sim_http_on; }
+const char *hal_softap_pass(void) { return s_web ? "12345678" : ""; }
+void hal_ip_str(char *out, size_t cap) { snprintf(out, cap, "127.0.0.1"); }
+int hal_wifi_rssi(void) { return -45; }
+const char *hal_ota_push_begin(const char *b, const char *v, uint32_t s, const char *h, const char *g) { (void)b; (void)v; (void)s; (void)h; (void)g; return "模拟器不支持 OTA"; }
+const char *hal_ota_push_write(const void *d, size_t n) { (void)d; (void)n; return "模拟器不支持 OTA"; }
+const char *hal_ota_push_commit(void) { return "模拟器不支持 OTA"; }
+void hal_ota_push_abort(void) {}
+char *hal_http_get_sync(const char *url, int *st) { (void)url; *st = 0; return NULL; }
+const char *hal_data_dir(void) { const char *d = getenv("KOBI_SIM_DATA"); if (!d || !*d) d = "build-sim/data"; mkdir(d, 0755); return d; }   /* r4.0：联调模式可用独立数据目录 */

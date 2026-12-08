@@ -231,6 +231,8 @@ static void go(const kui_page_def_t *def, void *param, nav_via_t via, const lv_a
 {
     finish_pending();
     if (s_n >= MAXSTACK) return;
+    /* r4.0：页面模块状态是静态的，同一页不能叠两层（语音工具「打开页面」、App 远程跳转都可能重复打开）：已在顶层时原地重建 */
+    if (s_n && s_stack[s_n - 1].def == def) { s_stack[s_n - 1].param = param; nav_rebuild(); return; }
     entry_t *prev = s_n ? &s_stack[s_n - 1] : NULL;
     entry_t *e = &s_stack[s_n++];
     memset(e, 0, sizeof *e);

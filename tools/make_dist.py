@@ -4,8 +4,8 @@
 import os, sys, shutil, hashlib, subprocess
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B=sys.argv[1] if len(sys.argv)>1 else '/home/sandbox/kobi-build'
-R='r3'; V='r3.2'   # r3.2：对照原型修复（公平对照条件下浅色/深色全部页面 ≤18）
-D=os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
+R='r4'; V=os.environ.get('KOBI_V','r4.0')   # r4.0：合并 r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接）
+D=os.environ.get('KOBI_DIST') or os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
 parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_table/partition-table.bin','partition-table.bin'),
        (0xf000,'ota_data_initial.bin','ota_data_initial.bin'),(0x20000,'kobi_os_fw.bin',f'kobi-os-fw-{V}-app.bin')]
 for off,src,dst in parts: shutil.copy(os.path.join(B,src),os.path.join(D,dst))
@@ -35,7 +35,7 @@ CD=(0x12000,0xE000)
 blank=os.path.join(D,'coredump-blank.bin'); open(blank,'wb').write(b'\xff'*CD[1])
 up_args=f'0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin {CD[0]:#x} coredump-blank.bin 0x20000 kobi-os-fw-{V}-app.bin'
 sh=f'''#!/bin/sh
-# Kobi OS r2 / r3 / r3.1 → {V} 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
+# Kobi OS r2 / r3 / r3.1 / r3.2 → {V} 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
 # 用法：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
 # 只写 bootloader(0x2000)、分区表(0x8000)、ota_data(0xF000)、coredump(0x12000，写空白)、app(0x20000)；
 # 不碰 NVS(0x9000–0xEFFF) 和 FAT(/data，0x1420000 起)。不要先 erase_flash。
@@ -46,7 +46,7 @@ esptool.py --chip esp32c5 -p "$PORT" -b 460800 write_flash --flash_mode dio --fl
 echo "完成。按 RESET 或重新插拔 USB。"
 '''
 bat=f'''@echo off
-REM Kobi OS r2/r3/r3.1 -> {V} 升级（保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
+REM Kobi OS r2/r3/r3.1/r3.2 -> {V} 升级（保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
 REM 只写 bootloader / 分区表 / ota_data / coredump(空白) / app，不碰 NVS(0x9000) 和 FAT(/data)。不要先 erase_flash。
 if "%1"=="" (echo 用法: upgrade-to-{V}.bat COM5 & exit /b 1)
 cd /d "%~dp0"
@@ -63,7 +63,7 @@ A. 全新安装 / 从 r1 或出厂固件安装（清空全部数据）
          所以会覆盖 NVS(0x9000)：设置、Wi-Fi、蓝牙配对都会清空。/data(FAT) 不在合并镜像范围内，
          但全新安装前的 erase_flash 会把它一并擦掉。
 
-B. 从 r2、r3 或 r3.1 升级（保留设置和 /data 里的便签、日程、画作、聊天）
+B. 从 r2、r3、r3.1 或 r3.2 升级（保留设置和 /data 里的便签、日程、画作、聊天）
    macOS / Linux：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
    Windows：      upgrade-to-{V}.bat COM5
    等价命令：
@@ -92,9 +92,9 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'sdkconfig_sha256':hashlib.sha256(cfg).hexdigest(),'partitions_sha256':hashlib.sha256(pt).hexdigest(),
      'app_size':os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin')),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':'r3.2：对照 HTML 原型逐页修复（公平对照：冻结时刻、同一份模拟数据）；分区表与 r3/r3.1 相同；对照图 compare-r3.2*.png',
+     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.0：r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接，局域网 HTTP+WebSocket，令牌配对）；分区表与 r3 相同'),
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_from_r2_r3_r31':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
+     'upgrade_from_r2_r3_r31_r32':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':'开发密钥（main/ota_pub.pem），正式发布前必须替换'}
 json.dump(rel,open(os.path.join(D,f'RELEASE-{V}.json'),'w'),ensure_ascii=False,indent=1)
 # 最终校验文件：目录里除 SHA256SUMS.txt 外的全部产物（含升级脚本、源码包、发布记录、烧录包）

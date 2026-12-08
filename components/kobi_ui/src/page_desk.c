@@ -169,6 +169,7 @@ static void sched_cb(lv_timer_t *tm)
         else i++;
     }
     if (!s_enabled || !KOBI || s_pressing) return;
+    { extern int kapi_idle_life(void); if (!kapi_idle_life()) return; }   /* r4.0：关闭待机小动作 */
     if (t < s_check_at) return;
     s_check_at = t + kui_rnd(1, 2.6f);
     if (s_busy_until > t || s_nsteps) return;
@@ -334,6 +335,22 @@ static void touch_ev(lv_event_t *e)
     }
 }
 
+static lv_obj_t *s_wall;
+/* r4.0 壁纸：solid 纯色（默认，不画层）；grad 背景色 → 主题浅色的竖向渐变；art 暂以第三色渐变代替（不显示画作）。
+ * 壁纸提亮：30 = 原样；> 30 向白（深色向浅灰）混合，< 30 向表面色压暗。只调背景，不加阴影 */
+void desk_wallpaper_apply(void)
+{
+    if (!s_wall) return;
+    extern int kapi_wallpaper(void), kapi_wall_lift(void);
+    int wp = kapi_wallpaper(), lift = kapi_wall_lift();
+    if (wp == 0 && lift == 30) { lv_obj_set_style_bg_opa(s_wall, LV_OPA_TRANSP, 0); return; }
+    lv_color_t base = T.desk_bg;
+    if (lift > 30) base = lv_color_mix(T.dark ? lv_color_hex(0x3A3846) : lv_color_white(), base, (uint8_t)((lift - 30) * 255 * 6 / 700));
+    else if (lift < 30) base = lv_color_mix(T.sc_high, base, (uint8_t)((30 - lift) * 255 / 60));
+    lv_obj_set_style_bg_color(s_wall, base, 0); lv_obj_set_style_bg_opa(s_wall, LV_OPA_COVER, 0);
+    if (wp) { lv_obj_set_style_bg_grad_color(s_wall, lv_color_mix(wp == 1 ? T.primary_c : T.tertiary_c, base, 110), 0); lv_obj_set_style_bg_grad_dir(s_wall, LV_GRAD_DIR_VER, 0); }
+    else lv_obj_set_style_bg_grad_dir(s_wall, LV_GRAD_DIR_NONE, 0);
+}
 static void deco_shape(lv_obj_t *parent, const char *kind, int size, int x, int y, int rot10, lv_color_t c)
 {
     lv_obj_t *img = lv_image_create(parent);
@@ -348,6 +365,7 @@ static void create(lv_obj_t *root, void *param)
 {
     (void)param;
     s_root = root;
+    s_wall = kui_obj(root); lv_obj_set_size(s_wall, KUI_W, KUI_H); desk_wallpaper_apply();   /* r4.0 壁纸 / 壁纸提亮（默认与原来完全一样：不画） */
     /* 方案 B：四角极淡 M3E 形状点缀（远离 Kobi，不是光晕） */
     s_deco = kui_obj(root);
     lv_obj_set_size(s_deco, KUI_W, KUI_H);
@@ -364,6 +382,6 @@ static void create(lv_obj_t *root, void *param)
     if (!s_sched) s_sched = lv_timer_create(sched_cb, 50, NULL);
     if (!s_imu_t) { imu_det_init(&s_imu); s_imu_t = lv_timer_create(imu_tick, 100, NULL); } else lv_timer_resume(s_imu_t);
 }
-static void destroy(void) { pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
+static void destroy(void) { s_wall = NULL; pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
 
 const kui_page_def_t PAGE_DESKTOP = {"desktop", create, destroy, false};

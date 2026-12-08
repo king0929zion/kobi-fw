@@ -1,6 +1,6 @@
 SELFTEST 故意加入 1 个阴影对象 + 1 个聚焦描边对象 → 查出 8 处（通过）
-AUDIT light-01-desktop: 对象 11 个，阴影/描边违规 0 处
-AUDIT light-02-ai: 对象 33 个，阴影/描边违规 0 处
+AUDIT light-01-desktop: 对象 12 个，阴影/描边违规 0 处
+AUDIT light-02-ai: 对象 34 个，阴影/描边违规 0 处
 AUDIT light-03-apps: 对象 64 个，阴影/描边违规 0 处
 AUDIT light-04-control: 对象 40 个，阴影/描边违规 0 处
 AUDIT light-05-notif: 对象 14 个，阴影/描边违规 0 处
@@ -30,7 +30,7 @@ AUDIT light-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT light-29-aisvc: 对象 22 个，阴影/描边违规 0 处
 AUDIT light-30-models: 对象 18 个，阴影/描边违规 0 处
 AUDIT light-31-defmodel: 对象 17 个，阴影/描边违规 0 处
-AUDIT light-32-voicesvc: 对象 16 个，阴影/描边违规 0 处
+AUDIT light-32-voicesvc: 对象 19 个，阴影/描边违规 0 处
 AUDIT light-33-stt: 对象 34 个，阴影/描边违规 0 处
 AUDIT light-34-tts: 对象 34 个，阴影/描边违规 0 处
 AUDIT light-35-memory: 对象 16 个，阴影/描边违规 0 处
@@ -43,19 +43,31 @@ AUDIT light-41-display: 对象 34 个，阴影/描边违规 0 处
 AUDIT light-42-storage: 对象 43 个，阴影/描边违规 0 处
 AUDIT light-43-about: 对象 95 个，阴影/描边违规 0 处
 AUDIT light-44-update: 对象 14 个，阴影/描边违规 0 处
-AUDIT light-45-keyboard: 对象 96 个，阴影/描边违规 0 处
-AUDIT light-46-kbpw: 对象 96 个，阴影/描边违规 0 处
+AUDIT light-45-keyboard: 对象 97 个，阴影/描边违规 0 处
+AUDIT light-46-kbpw: 对象 97 个，阴影/描边违规 0 处
 AUDIT light-47-city: 对象 55 个，阴影/描边违规 0 处
+AUDIT light-voicechat-nocfg: 对象 64 个，阴影/描边违规 0 处
+AUDIT light-voicechat: 对象 64 个，阴影/描边违规 0 处
+AUDIT light-voicechat-rt: 对象 61 个，阴影/描边违规 0 处
+AUDIT light-ai-voice-listen: 对象 37 个，阴影/描边违规 0 处
+AUDIT light-ai-voice-think: 对象 34 个，阴影/描边违规 0 处
+AUDIT light-ai-voice-speak: 对象 34 个，阴影/描边违规 0 处
+AUDIT light-ai-voice-error: 对象 36 个，阴影/描边违规 0 处
+AUDIT light-api-paircode: 对象 12 个，阴影/描边违规 0 处
+AUDIT light-api-alarm-ring: 对象 12 个，阴影/描边违规 0 处
+AUDIT light-api-alarms: 对象 16 个，阴影/描边违规 0 处
+AUDIT light-api-clock-12h: 对象 15 个，阴影/描边违规 0 处
+AUDIT light-api-aod: 对象 12 个，阴影/描边违规 0 处
 AUDIT light-overlay-confirm: 对象 37 个，阴影/描边违规 0 处
 AUDIT light-overlay-menu: 对象 39 个，阴影/描边违规 0 处
 AUDIT light-overlay-dialog: 对象 38 个，阴影/描边违规 0 处
 AUDIT light-overlay-toast: 对象 30 个，阴影/描边违规 0 处
 AUDIT light-overlay-banner: 对象 34 个，阴影/描边违规 0 处
-AUDIT light-keyboard-open: 对象 100 个，阴影/描边违规 0 处
-AUDIT light-keyboard-pinyin: 对象 150 个，阴影/描边违规 0 处
-AUDIT light-after-home: 对象 15 个，阴影/描边违规 0 处
-AUDIT dark-01-desktop: 对象 15 个，阴影/描边违规 0 处
-AUDIT dark-02-ai: 对象 33 个，阴影/描边违规 0 处
+AUDIT light-keyboard-open: 对象 101 个，阴影/描边违规 0 处
+AUDIT light-keyboard-pinyin: 对象 151 个，阴影/描边违规 0 处
+AUDIT light-after-home: 对象 16 个，阴影/描边违规 0 处
+AUDIT dark-01-desktop: 对象 16 个，阴影/描边违规 0 处
+AUDIT dark-02-ai: 对象 36 个，阴影/描边违规 0 处
 AUDIT dark-03-apps: 对象 64 个，阴影/描边违规 0 处
 AUDIT dark-04-control: 对象 40 个，阴影/描边违规 0 处
 AUDIT dark-05-notif: 对象 17 个，阴影/描边违规 0 处
@@ -83,9 +95,9 @@ AUDIT dark-26-kname: 对象 17 个，阴影/描边违规 0 处
 AUDIT dark-27-persona: 对象 33 个，阴影/描边违规 0 处
 AUDIT dark-28-voice: 对象 35 个，阴影/描边违规 0 处
 AUDIT dark-29-aisvc: 对象 22 个，阴影/描边违规 0 处
-AUDIT dark-30-models: 对象 18 个，阴影/描边违规 0 处
-AUDIT dark-31-defmodel: 对象 17 个，阴影/描边违规 0 处
-AUDIT dark-32-voicesvc: 对象 16 个，阴影/描边违规 0 处
+AUDIT dark-30-models: 对象 21 个，阴影/描边违规 0 处
+AUDIT dark-31-defmodel: 对象 18 个，阴影/描边违规 0 处
+AUDIT dark-32-voicesvc: 对象 19 个，阴影/描边违规 0 处
 AUDIT dark-33-stt: 对象 34 个，阴影/描边违规 0 处
 AUDIT dark-34-tts: 对象 34 个，阴影/描边违规 0 处
 AUDIT dark-35-memory: 对象 16 个，阴影/描边违规 0 处
@@ -98,23 +110,35 @@ AUDIT dark-41-display: 对象 34 个，阴影/描边违规 0 处
 AUDIT dark-42-storage: 对象 43 个，阴影/描边违规 0 处
 AUDIT dark-43-about: 对象 95 个，阴影/描边违规 0 处
 AUDIT dark-44-update: 对象 14 个，阴影/描边违规 0 处
-AUDIT dark-45-keyboard: 对象 96 个，阴影/描边违规 0 处
-AUDIT dark-46-kbpw: 对象 96 个，阴影/描边违规 0 处
+AUDIT dark-45-keyboard: 对象 97 个，阴影/描边违规 0 处
+AUDIT dark-46-kbpw: 对象 97 个，阴影/描边违规 0 处
 AUDIT dark-47-city: 对象 55 个，阴影/描边违规 0 处
+AUDIT dark-voicechat-nocfg: 对象 64 个，阴影/描边违规 0 处
+AUDIT dark-voicechat: 对象 64 个，阴影/描边违规 0 处
+AUDIT dark-voicechat-rt: 对象 61 个，阴影/描边违规 0 处
+AUDIT dark-ai-voice-listen: 对象 39 个，阴影/描边违规 0 处
+AUDIT dark-ai-voice-think: 对象 36 个，阴影/描边违规 0 处
+AUDIT dark-ai-voice-speak: 对象 36 个，阴影/描边违规 0 处
+AUDIT dark-ai-voice-error: 对象 38 个，阴影/描边违规 0 处
+AUDIT dark-api-paircode: 对象 12 个，阴影/描边违规 0 处
+AUDIT dark-api-alarm-ring: 对象 12 个，阴影/描边违规 0 处
+AUDIT dark-api-alarms: 对象 16 个，阴影/描边违规 0 处
+AUDIT dark-api-clock-12h: 对象 15 个，阴影/描边违规 0 处
+AUDIT dark-api-aod: 对象 12 个，阴影/描边违规 0 处
 AUDIT dark-overlay-confirm: 对象 37 个，阴影/描边违规 0 处
 AUDIT dark-overlay-menu: 对象 39 个，阴影/描边违规 0 处
 AUDIT dark-overlay-dialog: 对象 38 个，阴影/描边违规 0 处
 AUDIT dark-overlay-toast: 对象 30 个，阴影/描边违规 0 处
 AUDIT dark-overlay-banner: 对象 34 个，阴影/描边违规 0 处
-AUDIT dark-keyboard-open: 对象 100 个，阴影/描边违规 0 处
-AUDIT dark-keyboard-pinyin: 对象 150 个，阴影/描边违规 0 处
-AUDIT dark-after-home: 对象 15 个，阴影/描边违规 0 处
-FPS desktop-idle: 1000 ms 内刷新 37 帧（LVGL 定时 37.0 fps），送屏 10887 像素/帧，主机渲染 0.60 ms/帧
-FPS desk-to-apps: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 75671 像素/帧，主机渲染 0.99 ms/帧
-FPS sub-transition-in: 600 ms 内刷新 20 帧（LVGL 定时 33.3 fps），送屏 76800 像素/帧，主机渲染 0.94 ms/帧
-FPS sub-transition-back: 600 ms 内刷新 29 帧（LVGL 定时 48.3 fps），送屏 55315 像素/帧，主机渲染 0.98 ms/帧
-FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52711 像素/帧，主机渲染 1.31 ms/帧
-FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 1.12 ms/帧
-FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.38 ms/帧
-FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.47 ms/帧
-FPS desk-to-ai: 600 ms 内刷新 28 帧（LVGL 定时 46.7 fps），送屏 55886 像素/帧，主机渲染 0.67 ms/帧
+AUDIT dark-keyboard-open: 对象 101 个，阴影/描边违规 0 处
+AUDIT dark-keyboard-pinyin: 对象 151 个，阴影/描边违规 0 处
+AUDIT dark-after-home: 对象 16 个，阴影/描边违规 0 处
+FPS desktop-idle: 1000 ms 内刷新 37 帧（LVGL 定时 37.0 fps），送屏 10771 像素/帧，主机渲染 0.50 ms/帧
+FPS desk-to-apps: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 75671 像素/帧，主机渲染 0.87 ms/帧
+FPS sub-transition-in: 600 ms 内刷新 20 帧（LVGL 定时 33.3 fps），送屏 76800 像素/帧，主机渲染 0.81 ms/帧
+FPS sub-transition-back: 600 ms 内刷新 29 帧（LVGL 定时 48.3 fps），送屏 55354 像素/帧，主机渲染 0.83 ms/帧
+FPS keyboard-slide-in: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 52760 像素/帧，主机渲染 1.11 ms/帧
+FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 0.97 ms/帧
+FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.36 ms/帧
+FPS timer-running: 1000 ms 内刷新 33 帧（LVGL 定时 33.0 fps），送屏 24336 像素/帧，主机渲染 0.44 ms/帧
+FPS desk-to-ai: 600 ms 内刷新 28 帧（LVGL 定时 46.7 fps），送屏 55869 像素/帧，主机渲染 0.68 ms/帧

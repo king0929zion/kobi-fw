@@ -587,3 +587,20 @@ static void pset_create(lv_obj_t *root, void *p)
     kui_place_baseline(nt, nx + 16, 234);
 }
 const kui_page_def_t PAGE_POMOSET = {"pomoSet", pset_create, NULL, false};
+
+/* r4：语音函数调用 timer_control。kind 0 番茄钟 1 倒计时；返回状态文字（英文，给模型） */
+const char *tools_voice_cmd(int kind, bool start, int minutes)
+{
+    if (kind == 1) {
+        if (start) {
+            if (minutes > 0) { TS.dur = minutes * 60; TS.remain_ms = TS.dur * 1000; }
+            else if (TS.st == T_IDLE) TS.remain_ms = TS.dur * 1000;
+            if (TS.st != T_RUN) { TS.end_at = now_ms() + TS.remain_ms; TS.st = T_RUN; }
+        } else { TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000; }
+    } else {
+        if (start) { if (PS.st != T_RUN) { PS.end_at = now_ms() + PS.remain_ms; PS.st = T_RUN; } }
+        else { PS.st = T_IDLE; PS.remain_ms = pomo_len_ms(); }
+    }
+    persist();
+    return start ? "running" : "stopped";
+}

@@ -1,0 +1,4807 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Kobi 设备管理协议",
+  "version": "1",
+  "description": "见 API.md；设置字段由 spec.py 生成"
+ },
+ "servers": [
+  {
+   "url": "http://kobi.local"
+  },
+  {
+   "url": "http://127.0.0.1:8787"
+  }
+ ],
+ "security": [
+  {
+   "bearer": []
+  }
+ ],
+ "components": {
+  "securitySchemes": {
+   "bearer": {
+    "type": "http",
+    "scheme": "bearer"
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string"
+       },
+       "message": {
+        "type": "string"
+       },
+       "field": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "code"
+      ]
+     }
+    }
+   },
+   "Sealed": {
+    "type": "object",
+    "properties": {
+     "alg": {
+      "type": "string",
+      "enum": [
+       "ks1"
+      ]
+     },
+     "n": {
+      "type": "string"
+     },
+     "c": {
+      "type": "string"
+     },
+     "t": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "alg",
+     "n",
+     "c",
+     "t"
+    ]
+   },
+   "Alarm": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "time": {
+      "type": "string",
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 20
+     },
+     "repeat": {
+      "type": "string",
+      "enum": [
+       "once",
+       "daily",
+       "wd",
+       "we",
+       "custom"
+      ]
+     },
+     "days": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 6
+      }
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "ver": {
+      "type": "integer",
+      "readOnly": true
+     },
+     "nextAt": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "readOnly": true
+     }
+    },
+    "required": [
+     "time"
+    ]
+   },
+   "Star": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "integer"
+     },
+     "happenedAt": {
+      "type": "integer"
+     },
+     "what": {
+      "type": "string",
+      "maxLength": 40
+     },
+     "summary": {
+      "type": "string",
+      "maxLength": 80
+     },
+     "funBit": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "importance": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+     },
+     "sourceTitle": {
+      "type": "string"
+     },
+     "sourceChatId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "fromDreamId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "kept"
+      ]
+     },
+     "userEdited": {
+      "type": "boolean"
+     },
+     "ver": {
+      "type": "integer"
+     }
+    }
+   },
+   "Dream": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 16
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 400
+     },
+     "inspiredBy": {
+      "type": "string"
+     },
+     "sourceChatIds": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "favorite": {
+      "type": "boolean"
+     },
+     "starId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "mood": {
+      "type": "string",
+      "enum": [
+       "calm",
+       "happy",
+       "curious",
+       "sleepy",
+       "shy"
+      ]
+     },
+     "ver": {
+      "type": "integer"
+     }
+    }
+   },
+   "Note": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 40
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 2000
+     },
+     "blocks": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+       "type": "object",
+       "properties": {
+        "t": {
+         "type": "string",
+         "enum": [
+          "text",
+          "check"
+         ]
+        },
+        "v": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "c": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "pinned": {
+      "type": "boolean"
+     },
+     "ts": {
+      "type": "integer"
+     },
+     "ver": {
+      "type": "integer"
+     }
+    }
+   },
+   "CalEvent": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+     },
+     "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+     },
+     "time": {
+      "type": "string",
+      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+     },
+     "remind": {
+      "type": "integer",
+      "enum": [
+       -1,
+       0,
+       5,
+       10,
+       15,
+       30,
+       60
+      ]
+     },
+     "repeat": {
+      "type": "string",
+      "enum": [
+       "none",
+       "daily",
+       "weekly",
+       "monthly"
+      ]
+     },
+     "ver": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "title",
+     "date",
+     "time"
+    ]
+   },
+   "Settings": {
+    "type": "object",
+    "properties": {
+     "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 12,
+        "default": "Kobi",
+        "description": "Kobi 的名字（设备桌面、AI 人设里用）"
+       },
+       "uiLang": {
+        "type": "string",
+        "enum": [
+         "zh",
+         "en"
+        ],
+        "default": "zh",
+        "description": "设备界面语言"
+       },
+       "replyLang": {
+        "type": "string",
+        "enum": [
+         "zh",
+         "en",
+         "auto"
+        ],
+        "default": "zh",
+        "description": "AI 回复语言"
+       },
+       "bt": {
+        "type": "boolean",
+        "default": false,
+        "description": "蓝牙开关"
+       },
+       "btAutoReconnect": {
+        "type": "boolean",
+        "default": true,
+        "description": "开机后自动重连已配对设备"
+       }
+      }
+     },
+     "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "brightness": {
+        "type": "integer",
+        "minimum": 8,
+        "maximum": 100,
+        "default": 100,
+        "description": "屏幕亮度 %（最低 8，防止全黑）"
+       },
+       "volume": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 60,
+        "description": "音量 %"
+       },
+       "theme": {
+        "type": "string",
+        "enum": [
+         "light",
+         "dark"
+        ],
+        "default": "light",
+        "description": "深浅色，手动选择，不随昼夜自动切换（总纲 2.1）"
+       },
+       "screenOffSec": {
+        "type": "integer",
+        "enum": [
+         30,
+         60,
+         120,
+         300,
+         0
+        ],
+        "default": 120,
+        "description": "闲置自动息屏秒数，0 = 从不"
+       },
+       "wallpaper": {
+        "type": "string",
+        "enum": [
+         "solid",
+         "grad",
+         "art"
+        ],
+        "default": "solid",
+        "description": "桌面背景：纯色 / 渐变 / 最近一幅画板作品"
+       },
+       "wallLift": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 30,
+        "description": "壁纸提亮 %（向背景色混合，只调背景，不加阴影）"
+       },
+       "fontSize": {
+        "type": "string",
+        "enum": [
+         "s",
+         "m",
+         "l",
+         "xl"
+        ],
+        "default": "m",
+        "description": "正文字号（便签、AI 对话正文）"
+       },
+       "keepOnTimer": {
+        "type": "boolean",
+        "default": false,
+        "description": "计时器/番茄钟运行时保持亮屏"
+       }
+      }
+     },
+     "kobi": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "personality": {
+        "type": "string",
+        "enum": [
+         "gentle",
+         "lively",
+         "quiet",
+         "cheeky"
+        ],
+        "default": "lively",
+        "description": "性格：温柔 / 活泼 / 平静 / 调皮"
+       },
+       "expression": {
+        "type": "string",
+        "enum": [
+         "calm",
+         "happy",
+         "curious",
+         "sleepy",
+         "shy"
+        ],
+        "default": "calm",
+        "description": "桌面默认表情"
+       },
+       "animSpeed": {
+        "type": "integer",
+        "enum": [
+         75,
+         100,
+         125
+        ],
+        "default": 100,
+        "description": "动画速度 %"
+       },
+       "idleLife": {
+        "type": "boolean",
+        "default": true,
+        "description": "待机小动作（眨眼、张望、游动）"
+       },
+       "deco": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9,
+        "default": 0,
+        "description": "角色装饰，0 无，1..9 见 capabilities.decos"
+       },
+       "shape": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 0,
+        "description": "身体形状（设备本地设置，App 可不显示）"
+       },
+       "sleepIdleMin": {
+        "type": "integer",
+        "enum": [
+         5,
+         10,
+         30,
+         0
+        ],
+        "default": 10,
+        "description": "桌面闲置多少分钟后 Kobi 打盹，0 = 从不"
+       },
+       "nightSleep": {
+        "type": "boolean",
+        "default": false,
+        "description": "夜间休眠：时段内自动息屏（设备行为，不改变 Kobi 白天/夜晚的性格和活跃度）"
+       },
+       "nightFrom": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "23:00",
+        "description": "夜间休眠开始"
+       },
+       "nightTo": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "07:00",
+        "description": "夜间休眠结束（可跨零点）"
+       }
+      }
+     },
+     "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "face": {
+        "type": "string",
+        "enum": [
+         "digital"
+        ],
+        "default": "digital",
+        "description": "表盘。设备只有数字时钟（用户 12-06 决定）；以 capabilities.clockFaces 为准"
+       },
+       "hourFormat": {
+        "type": "string",
+        "enum": [
+         "24",
+         "12"
+        ],
+        "default": "24",
+        "description": "12/24 小时制"
+       },
+       "showSeconds": {
+        "type": "boolean",
+        "default": false,
+        "description": "显示秒"
+       },
+       "showDate": {
+        "type": "boolean",
+        "default": true,
+        "description": "显示日期"
+       },
+       "showWeekday": {
+        "type": "boolean",
+        "default": true,
+        "description": "显示星期"
+       },
+       "ntp": {
+        "type": "boolean",
+        "default": true,
+        "description": "联网自动校时（SNTP）；关掉后只用 RTC"
+       },
+       "tz": {
+        "type": "string",
+        "enum": [
+         "Asia/Shanghai",
+         "Asia/Tokyo",
+         "Asia/Seoul",
+         "Asia/Bangkok",
+         "Asia/Kolkata",
+         "Europe/London",
+         "Europe/Paris",
+         "America/New_York",
+         "America/Los_Angeles",
+         "UTC"
+        ],
+        "default": "Asia/Shanghai",
+        "description": "时区（含夏令时规则）"
+       },
+       "aod": {
+        "type": "boolean",
+        "default": false,
+        "description": "息屏时钟：息屏时显示低亮度时钟而不是全黑"
+       }
+      }
+     },
+     "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "provider": {
+        "type": "string",
+        "enum": [
+         "qwen",
+         "deepseek",
+         "custom",
+         "openai",
+         "moonshot",
+         ""
+        ],
+        "default": "",
+        "description": "默认对话服务商；\"\" = 未配置。只能选已保存的服务商"
+       },
+       "persona": {
+        "type": "string",
+        "minLength": 0,
+        "maxLength": 800,
+        "default": "",
+        "description": "人设提示词，\"\" = 用内置人设"
+       },
+       "ctxBudget": {
+        "type": "integer",
+        "enum": [
+         2000,
+         6000,
+         12000,
+         24000
+        ],
+        "default": 6000,
+        "description": "上下文预算（字）"
+       },
+       "maxTokens": {
+        "type": "integer",
+        "enum": [
+         0,
+         256,
+         512,
+         1024
+        ],
+        "default": 0,
+        "description": "单次回复上限，0 = 不限"
+       },
+       "useMemory": {
+        "type": "boolean",
+        "default": true,
+        "description": "对话时带上长期记忆（已保留的星星）"
+       }
+      }
+     },
+     "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "mode": {
+        "type": "string",
+        "enum": [
+         "pipeline",
+         "realtime"
+        ],
+        "default": "pipeline",
+        "description": "三段式（识别→对话→合成）或实时模式（Qwen-Omni Realtime）"
+       },
+       "sttModel": {
+        "type": "string",
+        "enum": [
+         "paraformer-realtime-v2"
+        ],
+        "default": "paraformer-realtime-v2",
+        "description": "语音识别模型（DashScope）"
+       },
+       "ttsModel": {
+        "type": "string",
+        "enum": [
+         "cosyvoice-v3-flash"
+        ],
+        "default": "cosyvoice-v3-flash",
+        "description": "语音合成模型（DashScope）"
+       },
+       "ttsVoice": {
+        "type": "string",
+        "enum": [
+         "longxiaochun_v3",
+         "longanhuan_v3",
+         "longhuhu_v3",
+         "longanyun_v3",
+         "longwan_v3",
+         "longanlang_v3"
+        ],
+        "default": "longxiaochun_v3",
+        "description": "合成音色"
+       },
+       "ttsSpeed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 50,
+        "description": "语速：0 → 0.5 倍，50 → 1 倍，100 → 2 倍"
+       },
+       "rtModel": {
+        "type": "string",
+        "enum": [
+         "qwen3.5-omni-flash-realtime",
+         "qwen3.5-omni-plus-realtime"
+        ],
+        "default": "qwen3.5-omni-flash-realtime",
+        "description": "实时模式模型"
+       },
+       "rtVoice": {
+        "type": "string",
+        "enum": [
+         "Tina",
+         "Serena",
+         "Momo",
+         "Maia",
+         "Raymond",
+         "Evan"
+        ],
+        "default": "Tina",
+        "description": "实时模式音色"
+       },
+       "wake": {
+        "type": "boolean",
+        "default": false,
+        "description": "唤醒词开关"
+       },
+       "wakeWord": {
+        "type": "string",
+        "enum": [
+         "xiaozhi"
+        ],
+        "default": "xiaozhi",
+        "description": "唤醒词。ESP32-C5 只支持现成的「你好小智」（不能自定义 Kobi）"
+       },
+       "continuous": {
+        "type": "boolean",
+        "default": true,
+        "description": "连续对话：回答完自动再听一轮，6 秒没说话回到空闲"
+       }
+      }
+     },
+     "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "autoExtract": {
+        "type": "boolean",
+        "default": true,
+        "description": "自动从对话里提炼星星（进入待审核）"
+       },
+       "extractFreq": {
+        "type": "string",
+        "enum": [
+         "after_chat",
+         "daily",
+         "weekly"
+        ],
+        "default": "after_chat",
+        "description": "提炼频率"
+       },
+       "daydreamFreq": {
+        "type": "string",
+        "enum": [
+         "off",
+         "some",
+         "often"
+        ],
+        "default": "some",
+        "description": "白日梦频率：关 / 偶尔（2~3 天最多 1 段）/ 经常（每天最多 1 段）"
+       }
+      }
+     },
+     "notify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "forward": {
+        "type": "boolean",
+        "default": true,
+        "description": "接收手机转发的通知"
+       },
+       "forwardApps": {
+        "type": "object",
+        "properties": {
+         "wechat": {
+          "type": "boolean"
+         },
+         "qq": {
+          "type": "boolean"
+         },
+         "sms": {
+          "type": "boolean"
+         },
+         "phone": {
+          "type": "boolean"
+         },
+         "dingtalk": {
+          "type": "boolean"
+         },
+         "cal": {
+          "type": "boolean"
+         },
+         "mail": {
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false,
+        "default": {
+         "wechat": true,
+         "qq": false,
+         "sms": true,
+         "phone": true,
+         "dingtalk": false,
+         "cal": true,
+         "mail": false
+        },
+        "description": "转发哪些应用（App 端过滤用，设备保存并同步）"
+       },
+       "dnd": {
+        "type": "boolean",
+        "default": false,
+        "description": "勿扰（手动，控制中心同一开关）"
+       },
+       "dndScheduled": {
+        "type": "boolean",
+        "default": false,
+        "description": "定时勿扰"
+       },
+       "dndFrom": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "22:30",
+        "description": "定时勿扰开始"
+       },
+       "dndTo": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "07:30",
+        "description": "定时勿扰结束（可跨零点）"
+       },
+       "dndAllowAlarm": {
+        "type": "boolean",
+        "default": true,
+        "description": "勿扰时闹钟/计时/日程提醒仍响"
+       }
+      }
+     },
+     "sched": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "remindLead": {
+        "type": "integer",
+        "enum": [
+         0,
+         5,
+         10,
+         15,
+         30,
+         60
+        ],
+        "default": 10,
+        "description": "新建日程打开提醒时的默认提前分钟"
+       },
+       "remindWay": {
+        "type": "string",
+        "enum": [
+         "both",
+         "face",
+         "sound"
+        ],
+        "default": "both",
+        "description": "到点提醒方式：表情+提示音 / 只表情 / 只提示音"
+       },
+       "phoneCal": {
+        "type": "boolean",
+        "default": false,
+        "description": "同步手机日历（由 App 读取手机日历后写入 /calendar，设备只保存开关）"
+       }
+      }
+     },
+     "weather": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "openmeteo"
+        ],
+        "default": "openmeteo",
+        "description": "天气来源；以 capabilities.weatherSources 为准"
+       },
+       "city": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 24
+         },
+         "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         }
+        },
+        "required": [
+         "name",
+         "lat",
+         "lon"
+        ],
+        "default": {
+         "name": "上海",
+         "lat": 31.2222,
+         "lon": 121.4581
+        },
+        "description": "城市（不自动定位）：name ≤ 24 字，lat -90..90，lon -180..180"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "c",
+         "f"
+        ],
+        "default": "c",
+        "description": "温度单位"
+       }
+      }
+     }
+    }
+   },
+   "SettingsPatch": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 12,
+        "default": "Kobi",
+        "description": "Kobi 的名字（设备桌面、AI 人设里用）"
+       },
+       "uiLang": {
+        "type": "string",
+        "enum": [
+         "zh",
+         "en"
+        ],
+        "default": "zh",
+        "description": "设备界面语言"
+       },
+       "replyLang": {
+        "type": "string",
+        "enum": [
+         "zh",
+         "en",
+         "auto"
+        ],
+        "default": "zh",
+        "description": "AI 回复语言"
+       },
+       "bt": {
+        "type": "boolean",
+        "default": false,
+        "description": "蓝牙开关"
+       },
+       "btAutoReconnect": {
+        "type": "boolean",
+        "default": true,
+        "description": "开机后自动重连已配对设备"
+       }
+      },
+      "required": []
+     },
+     "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "brightness": {
+        "type": "integer",
+        "minimum": 8,
+        "maximum": 100,
+        "default": 100,
+        "description": "屏幕亮度 %（最低 8，防止全黑）"
+       },
+       "volume": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 60,
+        "description": "音量 %"
+       },
+       "theme": {
+        "type": "string",
+        "enum": [
+         "light",
+         "dark"
+        ],
+        "default": "light",
+        "description": "深浅色，手动选择，不随昼夜自动切换（总纲 2.1）"
+       },
+       "screenOffSec": {
+        "type": "integer",
+        "enum": [
+         30,
+         60,
+         120,
+         300,
+         0
+        ],
+        "default": 120,
+        "description": "闲置自动息屏秒数，0 = 从不"
+       },
+       "wallpaper": {
+        "type": "string",
+        "enum": [
+         "solid",
+         "grad",
+         "art"
+        ],
+        "default": "solid",
+        "description": "桌面背景：纯色 / 渐变 / 最近一幅画板作品"
+       },
+       "wallLift": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 30,
+        "description": "壁纸提亮 %（向背景色混合，只调背景，不加阴影）"
+       },
+       "fontSize": {
+        "type": "string",
+        "enum": [
+         "s",
+         "m",
+         "l",
+         "xl"
+        ],
+        "default": "m",
+        "description": "正文字号（便签、AI 对话正文）"
+       },
+       "keepOnTimer": {
+        "type": "boolean",
+        "default": false,
+        "description": "计时器/番茄钟运行时保持亮屏"
+       }
+      },
+      "required": []
+     },
+     "kobi": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "personality": {
+        "type": "string",
+        "enum": [
+         "gentle",
+         "lively",
+         "quiet",
+         "cheeky"
+        ],
+        "default": "lively",
+        "description": "性格：温柔 / 活泼 / 平静 / 调皮"
+       },
+       "expression": {
+        "type": "string",
+        "enum": [
+         "calm",
+         "happy",
+         "curious",
+         "sleepy",
+         "shy"
+        ],
+        "default": "calm",
+        "description": "桌面默认表情"
+       },
+       "animSpeed": {
+        "type": "integer",
+        "enum": [
+         75,
+         100,
+         125
+        ],
+        "default": 100,
+        "description": "动画速度 %"
+       },
+       "idleLife": {
+        "type": "boolean",
+        "default": true,
+        "description": "待机小动作（眨眼、张望、游动）"
+       },
+       "deco": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9,
+        "default": 0,
+        "description": "角色装饰，0 无，1..9 见 capabilities.decos"
+       },
+       "shape": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 0,
+        "description": "身体形状（设备本地设置，App 可不显示）"
+       },
+       "sleepIdleMin": {
+        "type": "integer",
+        "enum": [
+         5,
+         10,
+         30,
+         0
+        ],
+        "default": 10,
+        "description": "桌面闲置多少分钟后 Kobi 打盹，0 = 从不"
+       },
+       "nightSleep": {
+        "type": "boolean",
+        "default": false,
+        "description": "夜间休眠：时段内自动息屏（设备行为，不改变 Kobi 白天/夜晚的性格和活跃度）"
+       },
+       "nightFrom": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "23:00",
+        "description": "夜间休眠开始"
+       },
+       "nightTo": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "07:00",
+        "description": "夜间休眠结束（可跨零点）"
+       }
+      },
+      "required": []
+     },
+     "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "face": {
+        "type": "string",
+        "enum": [
+         "digital"
+        ],
+        "default": "digital",
+        "description": "表盘。设备只有数字时钟（用户 12-06 决定）；以 capabilities.clockFaces 为准"
+       },
+       "hourFormat": {
+        "type": "string",
+        "enum": [
+         "24",
+         "12"
+        ],
+        "default": "24",
+        "description": "12/24 小时制"
+       },
+       "showSeconds": {
+        "type": "boolean",
+        "default": false,
+        "description": "显示秒"
+       },
+       "showDate": {
+        "type": "boolean",
+        "default": true,
+        "description": "显示日期"
+       },
+       "showWeekday": {
+        "type": "boolean",
+        "default": true,
+        "description": "显示星期"
+       },
+       "ntp": {
+        "type": "boolean",
+        "default": true,
+        "description": "联网自动校时（SNTP）；关掉后只用 RTC"
+       },
+       "tz": {
+        "type": "string",
+        "enum": [
+         "Asia/Shanghai",
+         "Asia/Tokyo",
+         "Asia/Seoul",
+         "Asia/Bangkok",
+         "Asia/Kolkata",
+         "Europe/London",
+         "Europe/Paris",
+         "America/New_York",
+         "America/Los_Angeles",
+         "UTC"
+        ],
+        "default": "Asia/Shanghai",
+        "description": "时区（含夏令时规则）"
+       },
+       "aod": {
+        "type": "boolean",
+        "default": false,
+        "description": "息屏时钟：息屏时显示低亮度时钟而不是全黑"
+       }
+      },
+      "required": []
+     },
+     "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "provider": {
+        "type": "string",
+        "enum": [
+         "qwen",
+         "deepseek",
+         "custom",
+         "openai",
+         "moonshot",
+         ""
+        ],
+        "default": "",
+        "description": "默认对话服务商；\"\" = 未配置。只能选已保存的服务商"
+       },
+       "persona": {
+        "type": "string",
+        "minLength": 0,
+        "maxLength": 800,
+        "default": "",
+        "description": "人设提示词，\"\" = 用内置人设"
+       },
+       "ctxBudget": {
+        "type": "integer",
+        "enum": [
+         2000,
+         6000,
+         12000,
+         24000
+        ],
+        "default": 6000,
+        "description": "上下文预算（字）"
+       },
+       "maxTokens": {
+        "type": "integer",
+        "enum": [
+         0,
+         256,
+         512,
+         1024
+        ],
+        "default": 0,
+        "description": "单次回复上限，0 = 不限"
+       },
+       "useMemory": {
+        "type": "boolean",
+        "default": true,
+        "description": "对话时带上长期记忆（已保留的星星）"
+       }
+      },
+      "required": []
+     },
+     "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "mode": {
+        "type": "string",
+        "enum": [
+         "pipeline",
+         "realtime"
+        ],
+        "default": "pipeline",
+        "description": "三段式（识别→对话→合成）或实时模式（Qwen-Omni Realtime）"
+       },
+       "sttModel": {
+        "type": "string",
+        "enum": [
+         "paraformer-realtime-v2"
+        ],
+        "default": "paraformer-realtime-v2",
+        "description": "语音识别模型（DashScope）"
+       },
+       "ttsModel": {
+        "type": "string",
+        "enum": [
+         "cosyvoice-v3-flash"
+        ],
+        "default": "cosyvoice-v3-flash",
+        "description": "语音合成模型（DashScope）"
+       },
+       "ttsVoice": {
+        "type": "string",
+        "enum": [
+         "longxiaochun_v3",
+         "longanhuan_v3",
+         "longhuhu_v3",
+         "longanyun_v3",
+         "longwan_v3",
+         "longanlang_v3"
+        ],
+        "default": "longxiaochun_v3",
+        "description": "合成音色"
+       },
+       "ttsSpeed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 50,
+        "description": "语速：0 → 0.5 倍，50 → 1 倍，100 → 2 倍"
+       },
+       "rtModel": {
+        "type": "string",
+        "enum": [
+         "qwen3.5-omni-flash-realtime",
+         "qwen3.5-omni-plus-realtime"
+        ],
+        "default": "qwen3.5-omni-flash-realtime",
+        "description": "实时模式模型"
+       },
+       "rtVoice": {
+        "type": "string",
+        "enum": [
+         "Tina",
+         "Serena",
+         "Momo",
+         "Maia",
+         "Raymond",
+         "Evan"
+        ],
+        "default": "Tina",
+        "description": "实时模式音色"
+       },
+       "wake": {
+        "type": "boolean",
+        "default": false,
+        "description": "唤醒词开关"
+       },
+       "wakeWord": {
+        "type": "string",
+        "enum": [
+         "xiaozhi"
+        ],
+        "default": "xiaozhi",
+        "description": "唤醒词。ESP32-C5 只支持现成的「你好小智」（不能自定义 Kobi）"
+       },
+       "continuous": {
+        "type": "boolean",
+        "default": true,
+        "description": "连续对话：回答完自动再听一轮，6 秒没说话回到空闲"
+       }
+      },
+      "required": []
+     },
+     "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "autoExtract": {
+        "type": "boolean",
+        "default": true,
+        "description": "自动从对话里提炼星星（进入待审核）"
+       },
+       "extractFreq": {
+        "type": "string",
+        "enum": [
+         "after_chat",
+         "daily",
+         "weekly"
+        ],
+        "default": "after_chat",
+        "description": "提炼频率"
+       },
+       "daydreamFreq": {
+        "type": "string",
+        "enum": [
+         "off",
+         "some",
+         "often"
+        ],
+        "default": "some",
+        "description": "白日梦频率：关 / 偶尔（2~3 天最多 1 段）/ 经常（每天最多 1 段）"
+       }
+      },
+      "required": []
+     },
+     "notify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "forward": {
+        "type": "boolean",
+        "default": true,
+        "description": "接收手机转发的通知"
+       },
+       "forwardApps": {
+        "type": "object",
+        "properties": {
+         "wechat": {
+          "type": "boolean"
+         },
+         "qq": {
+          "type": "boolean"
+         },
+         "sms": {
+          "type": "boolean"
+         },
+         "phone": {
+          "type": "boolean"
+         },
+         "dingtalk": {
+          "type": "boolean"
+         },
+         "cal": {
+          "type": "boolean"
+         },
+         "mail": {
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false,
+        "default": {
+         "wechat": true,
+         "qq": false,
+         "sms": true,
+         "phone": true,
+         "dingtalk": false,
+         "cal": true,
+         "mail": false
+        },
+        "description": "转发哪些应用（App 端过滤用，设备保存并同步）"
+       },
+       "dnd": {
+        "type": "boolean",
+        "default": false,
+        "description": "勿扰（手动，控制中心同一开关）"
+       },
+       "dndScheduled": {
+        "type": "boolean",
+        "default": false,
+        "description": "定时勿扰"
+       },
+       "dndFrom": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "22:30",
+        "description": "定时勿扰开始"
+       },
+       "dndTo": {
+        "type": "string",
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "default": "07:30",
+        "description": "定时勿扰结束（可跨零点）"
+       },
+       "dndAllowAlarm": {
+        "type": "boolean",
+        "default": true,
+        "description": "勿扰时闹钟/计时/日程提醒仍响"
+       }
+      },
+      "required": []
+     },
+     "sched": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "remindLead": {
+        "type": "integer",
+        "enum": [
+         0,
+         5,
+         10,
+         15,
+         30,
+         60
+        ],
+        "default": 10,
+        "description": "新建日程打开提醒时的默认提前分钟"
+       },
+       "remindWay": {
+        "type": "string",
+        "enum": [
+         "both",
+         "face",
+         "sound"
+        ],
+        "default": "both",
+        "description": "到点提醒方式：表情+提示音 / 只表情 / 只提示音"
+       },
+       "phoneCal": {
+        "type": "boolean",
+        "default": false,
+        "description": "同步手机日历（由 App 读取手机日历后写入 /calendar，设备只保存开关）"
+       }
+      },
+      "required": []
+     },
+     "weather": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "openmeteo"
+        ],
+        "default": "openmeteo",
+        "description": "天气来源；以 capabilities.weatherSources 为准"
+       },
+       "city": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 24
+         },
+         "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         }
+        },
+        "required": [
+         "name",
+         "lat",
+         "lon"
+        ],
+        "default": {
+         "name": "上海",
+         "lat": 31.2222,
+         "lon": 121.4581
+        },
+        "description": "城市（不自动定位）：name ≤ 24 字，lat -90..90，lon -180..180"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "c",
+         "f"
+        ],
+        "default": "c",
+        "description": "温度单位"
+       }
+      },
+      "required": []
+     }
+    }
+   },
+   "SettingsResp": {
+    "type": "object",
+    "properties": {
+     "rev": {
+      "type": "integer"
+     },
+     "settings": {
+      "$ref": "#/components/schemas/Settings"
+     }
+    }
+   }
+  }
+ },
+ "paths": {
+  "/api/v1/hello": {
+   "get": {
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/pair/start": {
+   "post": {
+    "security": [],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "clientId": {
+          "type": "string"
+         },
+         "clientName": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "clientId"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "nonce": {
+           "type": "string"
+          },
+          "expiresIn": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/pair/finish": {
+   "post": {
+    "security": [],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "clientId": {
+          "type": "string"
+         },
+         "proof": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "clientId",
+         "proof"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "sealed": {
+           "$ref": "#/components/schemas/Sealed"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/pair": {
+   "delete": {
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/clients": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/clients/{clientId}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "clientId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/info": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/status": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/capabilities": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/settings": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SettingsResp"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SettingsPatch"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SettingsResp"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/settings/{group}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "group",
+     "required": true,
+     "schema": {
+      "type": "string",
+      "enum": [
+       "device",
+       "display",
+       "kobi",
+       "clock",
+       "ai",
+       "voice",
+       "memory",
+       "notify",
+       "sched",
+       "weather"
+      ]
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/settings/reset": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "groups": {
+          "type": "array",
+          "items": {
+           "type": "string",
+           "enum": [
+            "device",
+            "display",
+            "kobi",
+            "clock",
+            "ai",
+            "voice",
+            "memory",
+            "notify",
+            "sched",
+            "weather"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SettingsResp"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/wifi": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "on": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/wifi/scan": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/wifi/connect": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "ssid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+         },
+         "pass": {
+          "oneOf": [
+           {
+            "$ref": "#/components/schemas/Sealed"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "required": [
+         "ssid"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/wifi/saved/{ssid}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "ssid",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/bt": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/bt/bonded/{addr}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "addr",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/kobi/emote": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "expr": {
+          "type": "string",
+          "enum": [
+           "calm",
+           "happy",
+           "curious",
+           "confused",
+           "aggrieved",
+           "surprised",
+           "sleepy",
+           "shy"
+          ]
+         },
+         "ms": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 10000
+         }
+        },
+        "required": [
+         "expr"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/kobi/preview": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "deco": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+         }
+        },
+        "required": [
+         "deco"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/alarms/stop": {
+   "post": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ai": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ai/providers/{preset}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "preset",
+     "required": true,
+     "schema": {
+      "type": "string",
+      "enum": [
+       "qwen",
+       "deepseek",
+       "custom",
+       "openai",
+       "moonshot"
+      ]
+     }
+    }
+   ],
+   "put": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "baseUrl": {
+          "type": "string"
+         },
+         "model": {
+          "type": "string"
+         },
+         "key": {
+          "oneOf": [
+           {
+            "$ref": "#/components/schemas/Sealed"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ai/test": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "target": {
+          "type": "string",
+          "enum": [
+           "chat",
+           "voice"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/stars/{id}/keep": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Star"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/memory/extract": {
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dreams/{id}/star": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Star"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dreams/generate": {
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notify": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "app": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string",
+          "maxLength": 40
+         },
+         "text": {
+          "type": "string",
+          "maxLength": 120
+         }
+        },
+        "required": [
+         "app",
+         "title"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/weather": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/weather/refresh": {
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/weather/search": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "q",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/events": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ws": {
+   "get": {
+    "description": "WebSocket 升级",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "token",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "101": {
+      "description": "Switching Protocols"
+     }
+    }
+   }
+  },
+  "/api/v1/backup": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/backup/files/{name}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "len",
+      "schema": {
+       "type": "integer",
+       "maximum": 65536
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "bytes",
+      "content": {
+       "application/octet-stream": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/restore/begin": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/restore/files/{name}": {
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "offset",
+      "required": true,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {}
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/restore/commit": {
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/restore/abort": {
+   "post": {
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/storage": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/storage/clean": {
+   "post": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/selftest": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/coredump": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/reboot": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "delayMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 5000
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/factory-reset": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "confirm": {
+          "type": "string",
+          "enum": [
+           "factory-reset"
+          ]
+         }
+        },
+        "required": [
+         "confirm"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ota": {
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ota/begin": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "board": {
+          "type": "string"
+         },
+         "version": {
+          "type": "string"
+         },
+         "size": {
+          "type": "integer"
+         },
+         "sha256": {
+          "type": "string"
+         },
+         "sig": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "board",
+         "version",
+         "size",
+         "sha256",
+         "sig"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ota/chunk": {
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "offset",
+      "required": true,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {}
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ota/commit": {
+   "post": {
+    "responses": {
+     "202": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/ota/abort": {
+   "post": {
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/alarms": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rev": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Alarm"
+           }
+          },
+          "deleted": {
+           "type": "array"
+          },
+          "full": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Alarm"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Alarm"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/alarms/{id}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Alarm"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Alarm"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Alarm"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Alarm"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Alarm"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notes": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rev": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Note"
+           }
+          },
+          "deleted": {
+           "type": "array"
+          },
+          "full": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Note"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Note"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/notes/{id}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "id",
+     "required": true,
+     "schema": {
+      "type": "integer"
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Note"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Note"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Note"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Note"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Note"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/calendar": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rev": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/CalEvent"
+           }
+          },
+          "deleted": {
+           "type": "array"
+          },
+          "full": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CalEvent"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CalEvent"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/calendar/{id}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "id",
+     "required": true,
+     "schema": {
+      "type": "integer"
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CalEvent"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CalEvent"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CalEvent"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CalEvent"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CalEvent"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/stars": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rev": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Star"
+           }
+          },
+          "deleted": {
+           "type": "array"
+          },
+          "full": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-Kobi-Confirm",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "clear-all"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/stars/{id}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Star"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Star"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Star"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Star"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Star"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dreams": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "since",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "rev": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Dream"
+           }
+          },
+          "deleted": {
+           "type": "array"
+          },
+          "full": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dreams/{id}": {
+   "parameters": [
+    {
+     "in": "path",
+     "name": "id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "get": {
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Dream"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Dream"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Dream"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Dream"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Dream"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "ver",
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "force",
+      "schema": {
+       "type": "integer",
+       "enum": [
+        0,
+        1
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK"
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -142,7 +142,17 @@ void hal_web_stop(void);
 bool hal_web_running(char *addr, size_t cap);
 /* r3：自检用 */
 void hal_heap_info(uint32_t *int_free, uint32_t *int_min, uint32_t *psram_free, uint32_t *psram_min);
-const char *hal_data_dir(void);   /* 用户数据目录（真机 /data FAT 分区） */
+const char *hal_data_dir(void);
+/* r4.0 设备管理协议 v1 */
+bool hal_api_running(void);                 /* /api/v1 服务在跑 */
+const char *hal_softap_pass(void);          /* 配网热点 WPA2 密码（屏幕显示），未开热点为空 */
+void hal_ip_str(char *out, size_t cap);
+int  hal_wifi_rssi(void);
+const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size, const char *sha256_hex, const char *sig_b64);
+const char *hal_ota_push_write(const void *d, size_t n);
+const char *hal_ota_push_commit(void);
+void hal_ota_push_abort(void);
+char *hal_http_get_sync(const char *url, int *status);   /* 只在 HTTP 任务里用；模拟器返回 NULL */   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */
 void hal_ui_post(void (*fn)(void *), void *arg);

@@ -8,7 +8,9 @@
 /* 21：设置只写变更项并批量提交（与上次保存的副本比较） */
 static const kv_backend_t KV = {hal_kv_get_str, hal_kv_set_str_nc, hal_kv_get_i32, hal_kv_set_i32_nc, hal_kv_erase, hal_kv_commit};
 static kobi_settings_t s_saved;
-void kui_settings_save(void) { kobi_settings_save_diff(&s_saved, &g_set, &KV); s_saved = g_set; }
+#include "kapi.h"
+extern kapi_ext_t g_ext;
+void kui_settings_save(void) { kobi_settings_save_diff(&s_saved, &g_set, &KV); s_saved = g_set; kapi_sync("device"); }   /* r4.0：设备侧保存 → 推 settings.changed */
 const kv_backend_t *kui_kv(void) { return &KV; }
 
 static lv_obj_t *s_off;          /* 熄屏黑幕 */
@@ -61,6 +63,23 @@ void boot_start(void (*done)(void))
     lv_timer_create(boot_step, 200, NULL);
 }
 
+/* ---------------- r4.0 息屏时钟 ---------------- */
+static lv_obj_t *s_aod;
+bool kapi_dev_aod_on(void) { return s_aod != NULL; }
+static void aod_draw(void)
+{
+    if (!s_aod) return;
+    struct tm tm; hal_time_now(&tm); char b[16];
+    int h = tm.tm_hour; if (g_ext.hour12) { h %= 12; if (!h) h = 12; }
+    snprintf(b, sizeof b, g_ext.hour12 ? "%d:%02d" : "%02d:%02d", h, tm.tm_min);
+    lv_label_set_text(s_aod, b);
+    lv_obj_align(s_aod, LV_ALIGN_CENTER, (tm.tm_min % 5) * 6 - 12, (tm.tm_min % 3) * 8 - 8);   /* 每分钟轻微移位，防烧屏 */
+}
+static void aod_show(bool on)
+{
+    if (on && !s_aod) { s_aod = kui_label(s_off, "", &kobi_font_d46, lv_color_hex(0x8A8A96)); aod_draw(); hal_backlight_set(8); }
+    else if (!on && s_aod) { lv_obj_delete(s_aod); s_aod = NULL; }
+}
 /* ---------------- 熄屏 / 唤醒 ---------------- */
 bool kui_screen_is_off(void) { return s_screen_off; }
 extern void kui_anim_visibility(bool screen_on);
@@ -72,14 +91,15 @@ void kui_screen_off(bool off)
         if (!strcmp(nav_top_id(), "desktop")) kobi_set_base(KOBI, "closed");   /* 在桌面时先闭眼再熄屏 */
         lv_obj_set_style_opa(s_off, LV_OPA_COVER, 0);
         lv_obj_add_flag(s_off, LV_OBJ_FLAG_CLICKABLE);
-        hal_backlight_set(0);
+        if (g_ext.aod) aod_show(true); else hal_backlight_set(0);   /* r4.0 息屏时钟：低亮度显示时间 */
         if (KOBI) kobi_set_running(KOBI, false);
         kui_anim_visibility(false);
     } else {
+        aod_show(false);
         lv_obj_set_style_opa(s_off, LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(s_off, LV_OBJ_FLAG_CLICKABLE);
         hal_backlight_set(g_set.brightness);
-        if (KOBI) { kobi_set_running(KOBI, true); kobi_set_base(KOBI, "calm"); }
+        if (KOBI) { kobi_set_running(KOBI, true); kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]); }
         kui_user_activity();
         kui_anim_visibility(true);
     }
@@ -89,9 +109,17 @@ static void idle_check(lv_timer_t *t)
 {
     (void)t;
     extern bool tools_timer_running(void);
-    if (s_screen_off || s_boot || !g_set.idle_off_s) return;
+    if (s_screen_off) { aod_draw(); return; }
+    if (s_boot) return;
+    uint32_t idle = lv_tick_get() - s_last_act;
+    /* r4.0：桌面闲置 N 分钟 Kobi 打盹（不改变活跃度设定，只是换成困倦表情）；有操作恢复默认表情 */
+    static bool napping;
+    bool nap = g_ext.sleep_idle_min && idle > (uint32_t)g_ext.sleep_idle_min * 60000u && !strcmp(nav_top_id(), "desktop");
+    if (KOBI && nap != napping) { napping = nap; kobi_set_base(KOBI, nap ? "sleepy" : KAPI_EXPR5[g_ext.expression]); }
     if (g_set.keep_on_timer && tools_timer_running()) return;   /* 计时常亮（可选） */
-    if (lv_tick_get() - s_last_act > (uint32_t)g_set.idle_off_s * 1000u) kui_screen_off(true);
+    if (kapi_night_now() && idle > 60000u) { kui_screen_off(true); return; }   /* r4.0 夜间休眠时段：闲置 1 分钟息屏 */
+    if (!g_set.idle_off_s) return;
+    if (idle > (uint32_t)g_set.idle_off_s * 1000u) kui_screen_off(true);
 }
 static void any_input(lv_event_t *e) { (void)e; kui_user_activity(); }
 
@@ -145,7 +173,7 @@ static void banner_next(void)
 }
 void kui_notify(int kind, const char *icon, const char *title, const char *text, const char *page, int param)
 {
-    np_t p = notif_policy(g_set.dnd, g_set.dnd_alarm, (nk_kind_t)kind, s_screen_off);
+    np_t p = notif_policy(kapi_dnd_now(), g_set.dnd_alarm, (nk_kind_t)kind, s_screen_off);   /* r4.0：含定时勿扰 */
     if (p.list) notif_add2(icon, title, text, page, param);
     if (p.wake && s_screen_off) kui_screen_off(false);
     if (p.banner) {
@@ -184,6 +212,8 @@ void kui_start(void)
     s_saved = g_set;
     hal_time_set_tz(g_set.tz);
     kui_ai_load();       /* 多服务商配置（/data/ai.json），同步默认服务商到 g_set */
+    { extern void kvui_init(void); kvui_init(); }   /* r4 语音对话 */
+    { extern void kapi_dev_init(void); kapi_dev_init(); }   /* r4.0 设备管理协议（App 对接） */
     kui_noshadow_install();
     kui_theme_apply(g_set.theme == 1);
     lv_obj_t *scr = lv_screen_active();
@@ -203,6 +233,7 @@ void kui_start(void)
     hal_backlight_set(g_set.brightness);
     hal_volume_set(g_set.volume);
     nav_go(&PAGE_DESKTOP, NULL, VIA_SUB);
+    kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]);
     kui_user_activity();
     lv_timer_create(idle_check, 1000, NULL);
     extern void tools_service_start(void); extern void calendar_service_start(void);

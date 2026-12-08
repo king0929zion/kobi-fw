@@ -1,8 +1,12 @@
 /* Kobi OS 无头模拟器：与固件同一份 UI 代码，虚拟时钟驱动，按脚本截图（PPM）并统计刷新数据量。
  * 用法：kobi_sim <script.txt> <outdir> */
+#include "kobi_voice.h"
 #include "lvgl.h"
 #include "kui.h"
+#include "kapi.h"
 #include <stdio.h>
+#include <unistd.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -35,6 +39,7 @@ static void step(int ms)
 {
     for (int t = 0; t < ms; t += 4) {
         vt += 4;
+        { extern void sim_ui_drain(void); sim_ui_drain(); }
         clock_t c0 = clock();
         lv_timer_handler();
         cpu_ms += (clock() - c0) * 1000.0 / CLOCKS_PER_SEC;
@@ -60,9 +65,53 @@ static void shot(const char *dir, const char *name)
 
 static const kui_page_def_t *page_by_id(const char *id) { return kui_page_find(id); }
 
+/* ---------------- r4.0 HTTP 联调模式：实时驱动 LVGL，/api/v1 交给 kapi（与固件同一份 C 实现） ---------------- */
+#include <pthread.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
+static void mx_lock(void) { pthread_mutex_lock(&s_mx); }
+static void mx_unlock(void) { pthread_mutex_unlock(&s_mx); }
+static const char *s_shot_dir;
+/* 模拟器专用调试接口（kapi_http.c 调用）：/__sim/shot?name=x 截图，/__sim/page?id=clock 打开页面 */
+bool sim_http_debug(const char *path, const char *query, char *out, size_t cap)
+{
+    char v[96] = ""; if (query) { const char *p = strchr(query, '='); if (p) snprintf(v, sizeof v, "%s", p + 1); }
+    if (!strcmp(path, "/__sim/shot")) { mkdir(s_shot_dir, 0755); step(400); shot(s_shot_dir, v[0] ? v : "shot"); snprintf(out, cap, "{\"ok\":true,\"file\":\"%s/%s.ppm\"}", s_shot_dir, v); return true; }
+    if (!strcmp(path, "/__sim/state")) {
+        extern int sim_brightness; extern bool kapi_dev_aod_on(void); extern kapi_ext_t g_ext;
+        const char *tz = getenv("TZ");
+        snprintf(out, cap, "{\"backlight\":%d,\"dark\":%s,\"top\":\"%s\",\"screenOff\":%s,\"aod\":%s,\"deco\":%d,\"shape\":%d,\"tz\":\"%s\",\"tzMin\":%d,\"volume\":%d,\"name\":\"%s\",\"animSpeed\":%d,\"idleOff\":%d,\"dnd\":%s}",
+                 sim_brightness, T.dark ? "true" : "false", nav_top_id(), kui_screen_is_off() ? "true" : "false", kapi_dev_aod_on() ? "true" : "false", g_set.deco, g_set.shape, tz ? tz : "", g_set.tz, g_set.volume, g_set.kobi_name, g_ext.anim_speed, g_set.idle_off_s, kapi_dnd_now() ? "true" : "false");
+        return true;
+    }
+    if (!strcmp(path, "/__sim/time")) { extern int sim_hour, sim_min; sscanf(v, "%d:%d", &sim_hour, &sim_min); step(1200); snprintf(out, cap, "{\"ok\":true}"); return true; }
+    if (!strcmp(path, "/__sim/theme")) { kui_set_theme(!strcmp(v, "dark")); step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }   /* 模拟在设备上切换深浅色 */
+    if (!strcmp(path, "/__sim/bright")) { g_set.brightness = atoi(v); hal_backlight_set(g_set.brightness); kui_settings_save(); snprintf(out, cap, "{\"ok\":true}"); return true; }   /* 模拟设备控制中心拖亮度 */
+    if (!strcmp(path, "/__sim/screenoff")) { kui_screen_off(!strcmp(v, "1")); step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }
+    if (!strcmp(path, "/__sim/tap")) { int x = 160, y = 30; sscanf(v, "%d,%d", &x, &y); ptr.x = x; ptr.y = y; ptr_down = true; step(80); ptr_down = false; step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }
+    if (!strcmp(path, "/__sim/shootmode")) { kui_shoot_mode = atoi(v) != 0; snprintf(out, cap, "{\"ok\":true}"); return true; }
+    if (!strcmp(path, "/__sim/page")) { const kui_page_def_t *pg = page_by_id(v); if (pg) { nav_home(); step(400); if (strcmp(v, "desktop")) { nav_go(pg, NULL, VIA_SUB); step(600); } } snprintf(out, cap, "{\"ok\":%s}", pg ? "true" : "false"); return true; }
+    return false;
+}
+static int http_main(int port, const char *dir)
+{
+    extern bool kapi_http_start(int port, void (*lock)(void), void (*unlock)(void)); extern bool sim_http_on;
+    s_shot_dir = dir; sim_http_on = true;
+    mx_lock(); step(100); mx_unlock();
+    if (!kapi_http_start(port, mx_lock, mx_unlock)) return 1;
+    struct timeval t0; gettimeofday(&t0, NULL);
+    for (;;) {
+        mx_lock(); step(8); mx_unlock();
+        usleep(8000);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 3) { printf("用法: kobi_sim script outdir\n"); return 1; }
+    bool http = argc >= 3 && !strcmp(argv[1], "--http");   /* r4.0：sim --http 8787 [截图目录] —— App 直接联调模拟器 */
+    if (argc < 3) { printf("用法: kobi_sim script outdir | kobi_sim --http <端口> [截图目录]\n"); return 1; }
     srand(7);
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -77,10 +126,12 @@ int main(int argc, char **argv)
     { extern const char *hal_data_dir(void); char fp[256]; snprintf(fp, sizeof fp, "%s/bt_paired.json", hal_data_dir()); FILE *bf = fopen(fp, "r");
       if (!bf) { bf = fopen(fp, "w"); if (bf) fputs("[{\"n\":\"Kobi Buds\",\"a\":\"A4:C1:38:11:22:33\",\"t\":0}]", bf); }   /* r3.2 公平对照：原型初始已配对 Kobi Buds */
       if (bf) fclose(bf); }
+    { extern void kv_sim_port_init(void); kv_sim_port_init(); }   /* r4 语音：无网络无音频的端口 */
     kui_start();
     g_set.bt_on = true;   /* r3.2 公平对照：原型初始状态蓝牙为开（只影响模拟器输入，固件默认值不变） */
     /* r3.2 公平对照：存储页注入与原型相同的示意容量（原型 storage 页：系统 9.6 MB、应用 3.2 MB、便签 0.6 KB、画作 0、聊天与记忆 0.2 KB、临时缓存 1.8 MB + 天气缓存） */
     { extern void storage_inject(const uint64_t v[6]); static const uint64_t V[6] = {10066330, 3355443, 614, 0, 205, 1887437 + 2500}; storage_inject(V); }
+    if (http) return http_main(atoi(argv[2]), argc > 3 ? argv[3] : "build-sim/http-shots");
     FILE *sc = fopen(argv[1], "r");
     if (!sc) { printf("无脚本\n"); return 1; }
     char line[256];
@@ -92,9 +143,62 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "wait")) { sscanf(line, "%*s %d", &x); step(x); }
         else if (!strcmp(cmd, "time")) { extern int sim_hour, sim_min; sscanf(line, "%*s %d:%d", &sim_hour, &sim_min); }   /* r3.2：冻结时间与原型参考截图的拍摄时刻一致 */
         else if (!strcmp(cmd, "shootmode")) { sscanf(line, "%*s %d", &x); kui_shoot_mode = x != 0; }   /* r3.2：等同原型 ?shoot=1 */
+        else if (!strcmp(cmd, "kapi")) { extern void kapi_dev_debug(const char *w); sscanf(line, "%*s %127s", a); kapi_dev_debug(a); step(200); }   /* r4.0 新界面状态 */
         else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }
         else if (!strcmp(cmd, "theme")) { sscanf(line, "%*s %127s", a); kui_set_theme(!strcmp(a, "dark")); step(50); }
         else if (!strcmp(cmd, "home")) { nav_home(); step(50); }
+        else if (!strcmp(cmd, "voicecfg")) {   /* r4：加一个通义千问服务商（示例 Key，界面只显示「已配置」） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            kui_ai_apply_prov("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "sk-sim-demo-0000", NULL); step(20);
+        }
+        else if (!strcmp(cmd, "prov")) {      /* prov <base> <model>：加一个服务商（示例 Key，界面只显示「已配置」） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            char base[128] = {0}, model[64] = {0}; sscanf(line, "%*s %127s %63s", base, model);
+            kui_ai_apply_prov(base, model, "sk-sim-demo-0000", NULL); step(20);
+        }
+        else if (!strcmp(cmd, "vmock")) {     /* r4 联调：服务商与 DashScope 主机都指向本地 mock（测试 Key 只给 mock 选场景，不是真 Key） */
+            extern bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model);
+            extern kv_settings_t g_kvset; extern void kvui_settings_save(void);
+            char key[32] = "sk-ok"; sscanf(line, "%*s %d %31s", &x, key);
+            char base[96]; snprintf(base, sizeof base, "http://127.0.0.1:%d/dashscope/v1", x);
+            kui_ai_apply_prov(base, "deepseek-chat", key, NULL);
+            snprintf(g_kvset.ds_host, sizeof g_kvset.ds_host, "ws://127.0.0.1:%d", x);
+            g_kvset.continuous = false; kvui_settings_save(); step(20);
+        }
+        else if (!strcmp(cmd, "vstart")) {    /* 与唤醒词命中同一路径：免提开始一轮（本地 VAD 判断说完） */
+            extern kv_err_t kvui_start(bool ptt); int r = kvui_start(false); printf("VSTART err=%d\n", r); step(8);
+        }
+        else if (!strcmp(cmd, "vwait")) {     /* vwait <状态字母 ICLTSE> <最长真实毫秒>：真实时间推进 UI，直到语音进入该状态 */
+            extern int ai_voice_debug_state(void); static const char C[] = "ICLTSE";
+            char want = 'I'; sscanf(line, "%*s %c %d", &want, &x);
+            struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); int el = 0, last = -1; char seq[64] = {0}; int ns = 0;
+            for (;;) {
+                step(4); usleep(4000);
+                int st = ai_voice_debug_state();
+                if (st != last && ns < 62) { seq[ns++] = C[st]; last = st; }
+                clock_gettime(CLOCK_MONOTONIC, &t1); el = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+                if (C[st] == want && el > 30) break;
+                if (el > x) break;
+            }
+            printf("VWAIT %c: %s，经过 %d ms，状态序列 %s\n", want, C[ai_voice_debug_state()] == want ? "到达" : "超时", el, seq);
+        }
+        else if (!strcmp(cmd, "vmic")) {      /* 模拟麦克风回到开头（0.5 秒静音后说 1.5 秒）；vmic <播放加速倍数> */
+            extern volatile int g_mic_pos, g_speed; x = 20; sscanf(line, "%*s %d", &x); g_mic_pos = 0; g_speed = x > 0 ? x : 1;
+        }
+        else if (!strcmp(cmd, "vdump")) {
+            extern int ai_voice_debug_dump(char *out, size_t cap); static char b[4096]; int n = ai_voice_debug_dump(b, sizeof b);
+            printf("VDUMP %d 条\n%s", n, b);
+        }
+        else if (!strcmp(cmd, "vlogchk")) {   /* 端口日志里不能出现 Key / Bearer */
+            extern char g_log[]; printf("VLOGCHK key_in_log=%d bearer_in_log=%d loglen=%d\n", strstr(g_log, "sk-") != NULL, strstr(g_log, "Bearer") != NULL, (int)strlen(g_log));
+        }
+        else if (!strcmp(cmd, "vmode")) { extern kv_settings_t g_kvset; extern void kvui_settings_save(void); sscanf(line, "%*s %d", &x); g_kvset.mode = x; kvui_settings_save(); step(20); }
+        else if (!strcmp(cmd, "vev")) {        /* r4：注入语音事件（界面截图用）：vev <type> <state> <text> */
+            extern void ai_voice_event(const kv_event_t *e);
+            char t2[200] = {0}; int ty = 0, st = 0; sscanf(line, "%*s %d %d %199[^\n]", &ty, &st, t2);
+            kv_event_t ev = {.type = (kv_ev_type_t)ty, .state = (kv_state_t)st, .text = t2[0] ? t2 : NULL, .err = (kv_err_t)st};
+            ai_voice_event(&ev); step(30);
+        }
         else if (!strcmp(cmd, "go")) {
             sscanf(line, "%*s %127s", a);
             if (!strcmp(a, "ai") || !strcmp(a, "apps") || !strcmp(a, "control")) {

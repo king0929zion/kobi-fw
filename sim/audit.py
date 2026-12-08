@@ -8,6 +8,17 @@ for theme in ('light','dark'):
     lines.append(f'theme {theme}')
     for name,cmd in PAGES:
         lines+=['home','wait 80',cmd,'wait 900',f'audit {theme}-{name}']
+    # r4 语音：语音对话设置页（三段式 / 实时、未配置 / 已配置）与 AI 页语音状态（聆听 / 思考 / 说话 / 错误）
+    lines+=['home','wait 80','go voicechat','wait 900',f'audit {theme}-voicechat-nocfg','voicecfg',
+            'home','wait 80','go voicechat','wait 900',f'audit {theme}-voicechat','vmode 1','home','wait 80','go voicechat','wait 900',f'audit {theme}-voicechat-rt','vmode 0',
+            'home','wait 80','go ai','wait 900','vev 1 2','wait 300',f'audit {theme}-ai-voice-listen','vev 1 3','wait 300',f'audit {theme}-ai-voice-think',
+            'vev 1 4','wait 300',f'audit {theme}-ai-voice-speak','vev 1 5','vev 8 3','wait 300',f'audit {theme}-ai-voice-error','vev 1 0','wait 300']
+    # r4.0：配对码浮层、闹钟响铃、闹钟页、12 小时制+秒的时钟、息屏时钟
+    lines+=['home','wait 80','kapi pair','wait 300',f'audit {theme}-api-paircode','kapi unpair',
+            'home','wait 80','kapi ring','wait 400',f'audit {theme}-api-alarm-ring','kapi ringstop',
+            'home','wait 80','go alarms','wait 900',f'audit {theme}-api-alarms',
+            'kapi clockfmt','home','wait 80','go clock','wait 900',f'audit {theme}-api-clock-12h','kapi clockdef',
+            'home','wait 80','kapi aod','wait 300',f'audit {theme}-api-aod','kapi aodoff','wait 200']
     for ov in ('confirm','menu','dialog','toast','banner'):
         lines+=['home','wait 80','go settings','wait 600',f'overlay {ov}','wait 600',f'audit {theme}-overlay-{ov}']
     lines+=['home','wait 80','go keyboard','wait 600',f'audit {theme}-keyboard-open','kbtype nihao','wait 100',f'audit {theme}-keyboard-pinyin','home','wait 300',f'audit {theme}-after-home']

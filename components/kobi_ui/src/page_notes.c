@@ -32,7 +32,7 @@ lv_obj_t *kui_fab(lv_obj_t *page, const char *icon, lv_event_cb_t cb, void *ud)
 /* ---------------- 数据 ---------------- */
 #define MAXB 24
 typedef struct { bool check, c; char *v; } blk_t;
-typedef struct { int id; char title[64]; blk_t b[MAXB]; int nb; bool pinned; time_t ts; } note_t;
+typedef struct { int id; char title[124]; blk_t b[MAXB]; int nb; bool pinned; time_t ts; } note_t;
 static note_t *N; static int NN, NCAP;
 static bool s_loaded;
 static time_t now_t(void) { struct tm tm; hal_time_now(&tm); return mktime(&tm); }
@@ -62,6 +62,7 @@ static void notes_save(void)
 {
     if (s_corrupt) { kui_toast("便签文件损坏，已停止保存以保护原档"); return; }
     char *s = notes_json(); kui_save_file("notes.json", s); free(s);
+    { extern void kapi_touch(const char *c); kapi_touch("notes"); }   /* r4.0：设备上改了便签 → 推给 App */
 }
 static note_t *add_note(void)
 {

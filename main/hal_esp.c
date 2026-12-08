@@ -645,7 +645,9 @@ extern void kui_screen_off(bool off);
 extern bool kui_screen_is_off(void);
 extern void kui_boot_hold(float progress);   /* <0 隐藏 */
 static void hold_ui(void *p) { kui_boot_hold((float)(intptr_t)p / 1000.f); }
-static void tog_ui(void *p) { (void)p; kui_screen_off(!kui_screen_is_off()); }
+extern bool ai_voice_key(void);
+/* r4：亮屏时短按先交给语音（会话中 = 打断，AI 页 = 开始说话），否则熄屏/亮屏 */
+static void tog_ui(void *p) { (void)p; if (!kui_screen_is_off() && ai_voice_key()) return; kui_screen_off(!kui_screen_is_off()); }
 static void boot_key(void *arg)
 {
     (void)arg;
@@ -675,6 +677,24 @@ static void health_cb(void *a)
     hal_boot_healthy();
     if (hal_ota_pending_verify()) { hal_ota_mark_valid(); ESP_LOGW(TAG, "新固件运行 90 秒无异常，已确认（取消回滚）"); }
 }
+/* ================= r4 语音对话：给 kobi_voice 的音频操作（同一个 ES8311、同一把音频互斥量） ================= */
+#include "kv_port_esp.h"
+static bool kva_acq(int t)
+{
+    if (!g_audio_mx || xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(t)) != pdTRUE) return false;
+    if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); return false; }
+    return true;
+}
+static void kva_rel(void) { xSemaphoreGive(g_audio_mx); }
+static int kva_read(int16_t *b, int n, int t) { (void)t; return esp_codec_dev_read(s_codec, b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
+static int kva_write(const int16_t *b, int n) { return esp_codec_dev_write(s_codec, (void *)b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
+static void kva_pow(bool on) { bsp_board_pa_set(on); }
+void hal_voice_init(void)
+{
+    static const kv_audio_ops_t ops = {.acquire = kva_acq, .release = kva_rel, .mic_read = kva_read, .spk_write = kva_write, .spk_power = kva_pow};
+    kv_port_esp_init(&ops);
+}
+
 void hal_esp_init(void)
 {
     g_audio_mx = xSemaphoreCreateMutex();

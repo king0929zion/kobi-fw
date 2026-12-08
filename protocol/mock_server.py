@@ -1,0 +1,958 @@
+#!/usr/bin/env python3
+"""Kobi 设备管理协议 v1 的模拟设备（纯 Python 标准库，带状态）。严格按 API.md 实现，供 App 联调与一致性测试。
+
+  python3 mock_server.py --port 8787 [--code 123456] [--state mock_state.json] [--seed] [--fast]
+
+模拟专用接口（真设备没有，路径以 /__mock 开头，不需要令牌）：
+  GET  /__mock/code          当前配对码（真设备只显示在屏幕上）
+  POST /__mock/device        {"settings":{...}} 模拟在设备上改设置（推 settings.changed，source=device）
+  POST /__mock/seed          注入示例星星和白日梦（标题带 [mock]）
+  POST /__mock/ring          {"id":...} 模拟闹钟响
+"""
+import argparse, base64, copy, hashlib, json, os, random, re, secrets, select, socket, struct, threading, time, zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit, parse_qs, unquote
+import spec, ks1
+
+FW = "r4.0"; BOARD = "esp32c5-touch-lcd-2.8"
+L = spec.LIMITS
+
+class ApiError(Exception):
+    def __init__(self, status, code, message="", field=None, extra=None):
+        self.status, self.code, self.message, self.field, self.extra = status, code, message, field, extra
+
+def now(): return int(time.time())
+
+# ---------------------------------------------------------------- 状态
+class Device:
+    def __init__(self, args):
+        self.args = args
+        self.lock = threading.RLock()
+        self.settings = spec.default_settings(); self.rev = 1
+        self.clients = {}            # clientId -> {name, th, seal, pairedAt, lastSeen}
+        self.pairing = None          # {clientId, name, code, nonce, exp, fails}
+        self.last_pair_start = 0
+        self.events = []; self.seq = 0
+        self.colls = {n: {"rev": 1, "items": {}, "deleted": []} for n in ("alarms", "notes", "calendar", "stars", "dreams")}
+        self.next_int = {"notes": 1, "calendar": 1}
+        self.ai = {}                 # preset -> {baseUrl, model, key}
+        self.ai_test = {"running": False, "target": None, "ok": None, "steps": []}
+        self.wifi = {"on": True, "current": {"state": "connected", "ssid": "Zion-Home", "rssi": -52, "ip": "192.168.31.42"}, "saved": ["Zion-Home"]}
+        self.wifi_pw = {}
+        self.scan = {"scanning": False, "ts": None, "items": []}
+        self.bt_bonded = []
+        self.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": ""}
+        self.ota_buf = None; self.ota_meta = None
+        self.restore = None
+        self.selftest = {"running": False, "ts": None, "items": []}
+        self.status_extra = {"expression": "calm", "screen": "on", "page": "desk", "voice": "idle", "alarmRinging": None}
+        self.fw = FW
+        self.load()
+
+    # ---- 持久化（--state）
+    def load(self):
+        p = self.args.state
+        if p and os.path.exists(p):
+            d = json.load(open(p))
+            for k in ("settings", "rev", "clients", "colls", "next_int", "ai", "fw"):
+                if k in d: setattr(self, k, d[k])
+            for c in self.clients.values(): c["seal"] = bytes.fromhex(c["seal"]) if isinstance(c["seal"], str) else c["seal"]
+            for c in self.colls.values(): c["deleted"] = [tuple(x) for x in c["deleted"]]
+    def save(self):
+        p = self.args.state
+        if not p: return
+        cl = {k: {**v, "seal": v["seal"].hex()} for k, v in self.clients.items()}
+        json.dump({"settings": self.settings, "rev": self.rev, "clients": cl, "colls": self.colls, "next_int": self.next_int, "ai": self.ai, "fw": self.fw}, open(p, "w"), ensure_ascii=False)
+
+    def emit(self, typ, data):
+        self.seq += 1
+        self.events.append({"seq": self.seq, "ts": now(), "type": typ, "data": data})
+        del self.events[:-L["eventsBuffer"]]
+
+D = None
+
+# ---------------------------------------------------------------- 工具
+def body_json(b, required=True):
+    if not b:
+        if required: raise ApiError(400, "bad_json", "需要 JSON 请求体")
+        return {}
+    try: v = json.loads(b)
+    except Exception: raise ApiError(400, "bad_json", "不是合法 JSON")
+    if not isinstance(v, dict): raise ApiError(400, "bad_json", "需要 JSON 对象")
+    return v
+
+def need(cond, field, msg):
+    if not cond: raise ApiError(400, "bad_value", msg, field)
+
+def strlen_ok(s, lo, hi): return isinstance(s, str) and lo <= len(s) <= hi
+
+TIME = re.compile(spec.TIME_RE)
+
+def ver_cmp(a, b):
+    na = [int(x) for x in re.findall(r"\d+", a or "")]; nb = [int(x) for x in re.findall(r"\d+", b or "")]
+    return (na > nb) - (na < nb)
+
+# ---------------------------------------------------------------- 设置
+def settings_resp():
+    return {"rev": D.rev, "settings": D.settings}
+
+def apply_settings(patch, source="app"):
+    if not isinstance(patch, dict): raise ApiError(400, "bad_json", "需要对象")
+    staged = {}
+    for g, kv in patch.items():
+        if g not in spec.S: raise ApiError(400, "unknown_field", "没有这个设置组", g)
+        if not isinstance(kv, dict): raise ApiError(400, "bad_json", "需要对象", g)
+        for k, v in kv.items():
+            f = spec.field(g, k)
+            if not f: raise ApiError(400, "unknown_field", "没有这个设置", f"{g}.{k}")
+            if v in spec.KNOWN_UNSUPPORTED.get(f"{g}.{k}", []): raise ApiError(400, "unsupported", "设备不支持这个取值", f"{g}.{k}")
+            ok, nv, msg = spec.check(g, k, v)
+            if not ok: raise ApiError(400, "bad_value", msg, f"{g}.{k}")
+            if g == "ai" and k == "provider" and nv and nv not in D.ai:
+                raise ApiError(400, "bad_value", "这个服务商还没保存", "ai.provider")
+            if g == "notify" and k == "forwardApps": nv = {**D.settings[g][k], **nv}
+            staged.setdefault(g, {})[k] = nv
+    changes = {}
+    for g, kv in staged.items():
+        for k, v in kv.items():
+            if D.settings[g][k] != v:
+                D.settings[g][k] = v; changes.setdefault(g, {})[k] = v
+    if changes:
+        D.rev += 1
+        D.emit("settings.changed", {"rev": D.rev, "source": source, "changes": changes})
+        D.save()
+    return changes
+
+# ---------------------------------------------------------------- 集合
+WD = {"once": [], "daily": [0, 1, 2, 3, 4, 5, 6], "wd": [1, 2, 3, 4, 5], "we": [0, 6]}
+
+def next_alarm(a):
+    if not a["enabled"]: return None
+    hh, mm = map(int, a["time"].split(":")); t = time.localtime(); base = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hh, mm, 0, 0, 0, -1))
+    for d in range(0, 8):
+        ts = base + d * 86400
+        if ts <= time.time(): continue
+        wd = (time.localtime(ts).tm_wday + 1) % 7
+        if a["repeat"] == "once" or wd in a["days"]: return int(ts)
+    return None
+
+def v_alarm(o, cur=None, partial=False):
+    r = dict(cur) if cur else {"label": "", "repeat": "once", "days": [], "enabled": True}
+    if not partial or "time" in o:
+        need(isinstance(o.get("time"), str) and TIME.match(o["time"]), "time", "格式 HH:MM"); r["time"] = o["time"]
+    if "label" in o: need(isinstance(o["label"], str) and len(o["label"].strip()) <= L["alarmLabel"], "label", "0..20 字"); r["label"] = o["label"].strip()
+    if "repeat" in o: need(o["repeat"] in ("once", "daily", "wd", "we", "custom"), "repeat", "once|daily|wd|we|custom"); r["repeat"] = o["repeat"]
+    if "enabled" in o: need(isinstance(o["enabled"], bool), "enabled", "true/false"); r["enabled"] = o["enabled"]
+    if r["repeat"] == "custom":
+        days = o.get("days", r.get("days"))
+        need(isinstance(days, list) and days and all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 6 for x in days), "days", "custom 需要 0..6 的非空数组")
+        r["days"] = sorted(set(days))
+    else: r["days"] = WD[r["repeat"]]
+    return r
+
+def note_text(n): return "\n".join([n["title"]] + [b["v"] for b in n["blocks"]]).strip()
+
+def v_note(o, cur=None, partial=False):
+    r = dict(cur) if cur else {"title": "", "blocks": [], "pinned": False}
+    if "text" in o and "title" not in o and "blocks" not in o:
+        need(strlen_ok(o["text"], 0, L["noteText"]), "text", "0..2000 字")
+        lines = o["text"].split("\n"); r["title"] = lines[0].strip()[:40]
+        rest = "\n".join(lines[1:]).strip(); r["blocks"] = [{"t": "text", "v": rest[:500]}] if rest else []
+    if "title" in o: need(strlen_ok(o["title"], 0, 40), "title", "0..40 字"); r["title"] = o["title"]
+    if "blocks" in o:
+        b = o["blocks"]; need(isinstance(b, list) and len(b) <= 24, "blocks", "≤ 24 块")
+        nb = []
+        for x in b:
+            need(isinstance(x, dict) and x.get("t") in ("text", "check") and strlen_ok(x.get("v", ""), 0, 500), "blocks", "块格式 {t,v,c}")
+            nb.append({"t": x["t"], "v": x.get("v", ""), **({"c": bool(x.get("c", False))} if x["t"] == "check" else {})})
+        r["blocks"] = nb
+    if "pinned" in o: need(isinstance(o["pinned"], bool), "pinned", "true/false"); r["pinned"] = o["pinned"]
+    need(r["title"] or r["blocks"], "text", "便签不能为空")
+    r["ts"] = now(); r["text"] = note_text(r)
+    need(len(r["text"]) <= L["noteText"], "text", "≤ 2000 字")
+    return r
+
+def v_cal(o, cur=None, partial=False):
+    r = dict(cur) if cur else {"remind": -1, "repeat": "none"}
+    for k in ("title", "date", "time"):
+        if not partial or k in o:
+            v = o.get(k)
+            if k == "title": need(isinstance(v, str) and 1 <= len(v.strip()) <= 40, "title", "1..40 字"); v = v.strip()
+            if k == "date":
+                ok = isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", v)
+                if ok:
+                    try: y = time.strptime(v, "%Y-%m-%d").tm_year; cy = time.localtime().tm_year; ok = cy - 1 <= y <= cy + 8
+                    except Exception: ok = False
+                need(ok, "date", "YYYY-MM-DD，当前年 -1..+8")
+            if k == "time": need(isinstance(v, str) and TIME.match(v), "time", "HH:MM")
+            r[k] = v
+    if "remind" in o: need(o["remind"] in (-1, 0, 5, 10, 15, 30, 60) and not isinstance(o["remind"], bool), "remind", "-1|0|5|10|15|30|60"); r["remind"] = o["remind"]
+    if "repeat" in o: need(o["repeat"] in ("none", "daily", "weekly", "monthly"), "repeat", "none|daily|weekly|monthly"); r["repeat"] = o["repeat"]
+    return r
+
+def v_star(o, cur, partial=True):
+    r = dict(cur)
+    if "summary" in o:
+        need(isinstance(o["summary"], str) and 1 <= len(o["summary"].strip()) <= L["starSummary"], "summary", "1..80 字")
+        r["summary"] = o["summary"].strip(); r["userEdited"] = True
+    if "importance" in o: need(o["importance"] in (1, 2, 3) and not isinstance(o["importance"], bool), "importance", "1..3"); r["importance"] = o["importance"]
+    if "status" in o: need(o["status"] == "kept", "status", "只能改成 kept"); r["status"] = "kept"
+    return r
+
+def v_dream(o, cur, partial=True):
+    r = dict(cur)
+    if "favorite" in o: need(isinstance(o["favorite"], bool), "favorite", "true/false"); r["favorite"] = o["favorite"]
+    return r
+
+VALID = {"alarms": v_alarm, "notes": v_note, "calendar": v_cal, "stars": v_star, "dreams": v_dream}
+
+def out_item(name, o):
+    if name == "alarms": return {**o, "nextAt": next_alarm(o)}
+    return o
+
+def sorted_items(name, items):
+    L_ = list(items)
+    if name == "alarms": L_.sort(key=lambda a: a["time"])
+    elif name == "notes": L_.sort(key=lambda n: (not n["pinned"], -n["ts"]))
+    elif name == "calendar": L_.sort(key=lambda e: (e["date"], e["time"]))
+    else: L_.sort(key=lambda s: -s["createdAt"])
+    return L_
+
+def coll_touch(name, ids=(), deleted=()):
+    c = D.colls[name]; c["rev"] += 1
+    for i in deleted: c["deleted"].append((c["rev"], i))
+    c["deleted"] = c["deleted"][-64:]
+    D.emit(f"{name}.changed", {"rev": c["rev"], "ids": list(ids), "deleted": list(deleted)})
+    D.save()
+
+def find(name, sid):
+    c = D.colls[name]
+    key = sid if name in ("alarms", "stars", "dreams") else (int(sid) if sid.isdigit() else None)
+    k = str(key)
+    if key is None or k not in c["items"]: raise ApiError(404, "not_found", "没有这一项")
+    return k, c["items"][k]
+
+def coll_list(name, q):
+    c = D.colls[name]; items = list(c["items"].values())
+    since = q.get("since")
+    resp = {"rev": c["rev"]}
+    if name == "stars" and q.get("status") in ("kept", "pending"): items = [s for s in items if s["status"] == q["status"]]
+    if since is not None:
+        try: since = int(since)
+        except ValueError: raise ApiError(400, "bad_value", "since 需要整数", "since")
+        oldest = c["deleted"][0][0] if c["deleted"] else 0
+        if len(c["deleted"]) >= 64 and since < oldest: resp["full"] = True
+        else:
+            items = [o for o in items if o.get("_rev", 0) > since]
+            resp["deleted"] = [i for r, i in c["deleted"] if r > since]
+    resp["items"] = [out_item(name, {k: v for k, v in o.items() if k != "_rev"}) for o in sorted_items(name, items)]
+    return resp
+
+def clean(name, o): return out_item(name, {k: v for k, v in o.items() if k != "_rev"})
+
+def coll_create(name, b):
+    c = D.colls[name]
+    if len(c["items"]) >= L[name]: raise ApiError(409, "full", f"最多 {L[name]} 项")
+    o = VALID[name](b)
+    if name in ("notes", "calendar"):
+        o["id"] = D.next_int[name]; D.next_int[name] += 1
+    else: o["id"] = name[0] + secrets.token_hex(4)
+    o["ver"] = 1; o["_rev"] = c["rev"] + 1
+    c["items"][str(o["id"])] = o
+    coll_touch(name, [o["id"]])
+    return clean(name, o)
+
+def check_ver(name, cur, q, b):
+    force = q.get("force") == "1"
+    v = b.get("ver") if isinstance(b, dict) and "ver" in b else q.get("ver")
+    if v is None or force: return
+    try: v = int(v)
+    except (TypeError, ValueError): raise ApiError(400, "bad_value", "ver 需要整数", "ver")
+    if v != cur["ver"]: raise ApiError(409, "conflict", "设备上的版本更新", "ver", {"current": clean(name, cur)})
+
+def coll_write(name, sid, b, q, partial):
+    k, cur = find(name, sid)
+    check_ver(name, cur, q, b)
+    o = VALID[name](b, cur if partial else None, partial) if name not in ("stars", "dreams") else VALID[name](b, cur)
+    if name in ("stars", "dreams") and not partial: raise ApiError(405, "method_not_allowed", "用 PATCH")
+    o["id"] = cur["id"]; o["ver"] = cur["ver"] + 1; o["_rev"] = D.colls[name]["rev"] + 1
+    for keep in ("createdAt",):
+        if keep in cur: o[keep] = cur[keep]
+    D.colls[name]["items"][k] = o
+    coll_touch(name, [o["id"]])
+    return clean(name, o)
+
+def coll_delete(name, sid, q):
+    k, cur = find(name, sid)
+    check_ver(name, cur, q, None)
+    del D.colls[name]["items"][k]
+    if name == "dreams":
+        pass
+    coll_touch(name, deleted=[cur["id"]])
+    return {"ok": True}
+
+# ---------------------------------------------------------------- 其他
+def caps():
+    enums = {}
+    for g, fs in spec.S.items():
+        for k, t, c, d, _ in fs:
+            if t in ("enum",) or (t == "int" and isinstance(c, list)): enums[f"{g}.{k}"] = c
+    return {"proto": spec.PROTO, "enums": enums,
+            "labels": {"voice.ttsVoice": dict(zip(spec.TTS_VOICES, ["龙小淳", "龙安欢", "龙呼呼", "龙安昀", "龙婉", "龙安朗"])),
+                       "voice.rtVoice": dict(zip(spec.RT_VOICES, ["甜甜", "苏瑶", "茉兔", "四月", "林川野", "江晨"])),
+                       "voice.wakeWord": {"xiaozhi": "你好小智"},
+                       "clock.tz": {z: ("UTC" + ("+" if m >= 0 else "−") + f"{abs(m)//60}" + (f":{abs(m)%60:02d}" if m % 60 else "")) for z, m, _ in spec.TZS},
+                       "kobi.deco": spec.DECOS,
+                       "ai.presets": {"qwen": {"name": "通义千问", "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus"},
+                                      "deepseek": {"name": "DeepSeek", "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat"},
+                                      "custom": {"name": "自定义", "baseUrl": "", "model": ""},
+                                      "openai": {"name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
+                                      "moonshot": {"name": "Moonshot", "baseUrl": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k"}},
+                       "ai.models": {"qwen": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen3-235b-a22b"], "deepseek": ["deepseek-chat", "deepseek-reasoner"]}},
+            "features": {"wake": True, "realtime": True, "ota": True, "sd": False, "bt": True, "battery": False, "mdns": True, "mock": True},
+            "limits": {k: L[k] for k in ("alarms", "notes", "calendar", "stars", "dreams", "bodyMax", "chunkMax")}}
+
+PRESET_DEF = caps()["labels"]["ai.presets"]
+
+def ai_view():
+    provs = []
+    for p in spec.AI_PRESETS:
+        if p in D.ai:
+            a = D.ai[p]; ready = bool(a["key"] and a["model"] and re.match(r"^https?://\S+$", a["baseUrl"] or ""))
+            provs.append({"preset": p, "name": PRESET_DEF[p]["name"], "baseUrl": a["baseUrl"], "model": a["model"], "hasKey": bool(a["key"]), "ready": ready})
+    vr = bool(D.ai.get("qwen", {}).get("key"))
+    return {"provider": D.settings["ai"]["provider"], "providers": provs, "voiceReady": vr, "voiceMissing": None if vr else "DashScope Key"}
+
+def ai_ready():
+    p = D.settings["ai"]["provider"]
+    return bool(p and p in D.ai and D.ai[p]["key"] and D.ai[p]["model"])
+
+def status():
+    w = D.wifi["current"]
+    return {"online": True, "battery": {"pct": None, "charging": None}, "conn": {"wifi": w["state"], "ssid": w.get("ssid"), "rssi": w.get("rssi"), "ip": w.get("ip")}, **D.status_extra, "time": now()}
+
+def backup_files():
+    S = {g: v for g, v in D.settings.items()}
+    files = {"notes.json": [clean("notes", o) for o in D.colls["notes"]["items"].values()],
+             "events.json": [clean("calendar", o) for o in D.colls["calendar"]["items"].values()],
+             "alarms.json": [clean("alarms", o) for o in D.colls["alarms"]["items"].values()],
+             "stars.json": [clean("stars", o) for o in D.colls["stars"]["items"].values()],
+             "dreams.json": [clean("dreams", o) for o in D.colls["dreams"]["items"].values()],
+             "settings.json": S, "arts.json": [], "ltm.json": [], "chats/index.json": []}
+    return {k: json.dumps(v, ensure_ascii=False).encode() for k, v in files.items()}
+
+def manifest():
+    F = backup_files()
+    return {"ver": D.fw, "ts": now(), "files": [{"name": n, "size": len(b), "crc32": zlib.crc32(b), "count": len(json.loads(b)) if n != "settings.json" else 1} for n, b in F.items()]}
+
+def run_later(sec, fn):
+    def w():
+        time.sleep(sec)
+        with D.lock: fn()
+    threading.Thread(target=w, daemon=True).start()
+
+# ---------------------------------------------------------------- 路由
+R = []
+def route(method, pattern, auth=True):
+    def deco(fn): R.append((method, re.compile("^" + pattern + "$"), auth, fn)); return fn
+    return deco
+
+@route("GET", "/api/v1/hello", auth=False)
+def h_hello(m, q, b, ctx):
+    return 200, {"proto": spec.PROTO, "fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "paired": bool(D.clients), "pairing": bool(D.pairing and D.pairing["exp"] > time.time())}
+
+@route("POST", "/api/v1/pair/start", auth=False)
+def h_pair_start(m, q, b, ctx):
+    o = body_json(b)
+    cid = o.get("clientId")
+    need(isinstance(cid, str) and re.match(r"^[A-Za-z0-9_-]{8,64}$", cid), "clientId", "8..64 位 [A-Za-z0-9_-]")
+    name = o.get("clientName", "") if isinstance(o.get("clientName", ""), str) else ""
+    if not D.args.fast and time.time() - D.last_pair_start < 10: raise ApiError(429, "rate_limited", "请稍后再试")
+    D.last_pair_start = time.time()
+    code = D.args.code or f"{random.randint(0, 999999):06d}"
+    nonce = os.urandom(16)
+    D.pairing = {"clientId": cid, "name": name[:32], "code": code, "nonce": nonce, "exp": time.time() + 120, "fails": 0}
+    print(f"[mock] 屏幕配对码：{code}", flush=True)
+    return 200, {"nonce": base64.b64encode(nonce).decode(), "expiresIn": 120}
+
+@route("POST", "/api/v1/pair/finish", auth=False)
+def h_pair_finish(m, q, b, ctx):
+    o = body_json(b); P = D.pairing
+    if not P or P["exp"] < time.time(): raise ApiError(404, "not_found", "没有进行中的配对")
+    if P["fails"] >= 5: raise ApiError(423, "locked", "错误次数过多，请重新开始")
+    if o.get("clientId") != P["clientId"]: raise ApiError(400, "bad_value", "clientId 与 start 不一致", "clientId")
+    K = ks1.pair_key(P["code"], P["nonce"])
+    if not isinstance(o.get("proof"), str) or not secrets.compare_digest(o["proof"], ks1.pair_proof(K, P["clientId"])):
+        P["fails"] += 1
+        if P["fails"] >= 5: raise ApiError(423, "locked", "错误次数过多，请重新开始")
+        raise ApiError(401, "bad_code", "配对码不正确")
+    token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="); seal = os.urandom(32)
+    if len(D.clients) >= L["clients"] and P["clientId"] not in D.clients:
+        old = min(D.clients, key=lambda k: D.clients[k]["lastSeen"]); del D.clients[old]
+    D.clients[P["clientId"]] = {"name": P["name"], "th": hashlib.sha256(token.encode()).hexdigest(), "seal": seal, "pairedAt": now(), "lastSeen": now()}
+    D.pairing = None
+    D.emit("pair", {"clientId": o["clientId"], "clientName": D.clients[o["clientId"]]["name"], "action": "paired"}); D.save()
+    return 200, {"sealed": ks1.seal(K, json.dumps({"token": token, "sealKey": base64.b64encode(seal).decode(), "deviceId": "KB-MOCK01"}))}
+
+@route("DELETE", "/api/v1/pair")
+def h_unpair(m, q, b, ctx):
+    D.clients.pop(ctx["cid"], None); D.emit("pair", {"clientId": ctx["cid"], "clientName": "", "action": "removed"}); D.save()
+    return 200, {"ok": True}
+
+@route("GET", "/api/v1/clients")
+def h_clients(m, q, b, ctx):
+    return 200, {"items": [{"clientId": k, "clientName": v["name"], "pairedAt": v["pairedAt"], "lastSeen": v["lastSeen"], "current": k == ctx["cid"]} for k, v in D.clients.items()]}
+
+@route("DELETE", "/api/v1/clients/(?P<id>[^/]+)")
+def h_client_del(m, q, b, ctx):
+    cid = unquote(m["id"])
+    if cid not in D.clients: raise ApiError(404, "not_found", "没有这台手机")
+    del D.clients[cid]; D.emit("pair", {"clientId": cid, "clientName": "", "action": "removed"}); D.save()
+    return 200, {"ok": True}
+
+@route("GET", "/api/v1/info")
+def h_info(m, q, b, ctx):
+    return 200, {"fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "idf": "5.5.4", "uptime": int(time.time() - START),
+                 "bootReason": "poweron", "safeMode": False, "heap": {"internalFree": None, "psramFree": None},
+                 "storage": {"total": 12451840, "used": 1048576, "free": 11403264}, "wifi": D.wifi["current"], "bt": {"on": D.settings["device"]["bt"]}, "app": {"partition": 10485760, "size": None}}
+
+@route("GET", "/api/v1/status")
+def h_status(m, q, b, ctx): return 200, status()
+
+@route("GET", "/api/v1/capabilities")
+def h_caps(m, q, b, ctx): return 200, caps()
+
+@route("GET", "/api/v1/settings")
+def h_set_get(m, q, b, ctx): return 200, settings_resp()
+
+@route("PATCH", "/api/v1/settings")
+def h_set_patch(m, q, b, ctx): apply_settings(body_json(b)); return 200, settings_resp()
+
+@route("POST", "/api/v1/settings/reset")
+def h_set_reset(m, q, b, ctx):
+    o = body_json(b); gs = o.get("groups")
+    need(isinstance(gs, list) and all(g in spec.S for g in gs), "groups", "设置组名数组")
+    dflt = spec.default_settings(); patch = {}
+    for g in gs:
+        patch[g] = {k: v for k, v in dflt[g].items() if not (g == "device" and k == "name") and not (g == "ai" and k == "provider")}
+    apply_settings(patch); return 200, settings_resp()
+
+@route("GET", "/api/v1/settings/(?P<g>[a-z]+)")
+def h_setg_get(m, q, b, ctx):
+    if m["g"] not in spec.S: raise ApiError(404, "not_found", "没有这个设置组")
+    return 200, {"rev": D.rev, "group": m["g"], "values": D.settings[m["g"]]}
+
+@route("PATCH", "/api/v1/settings/(?P<g>[a-z]+)")
+def h_setg_patch(m, q, b, ctx):
+    if m["g"] not in spec.S: raise ApiError(404, "not_found", "没有这个设置组")
+    apply_settings({m["g"]: body_json(b)}); return 200, {"rev": D.rev, "group": m["g"], "values": D.settings[m["g"]]}
+
+# Wi-Fi / 蓝牙
+@route("GET", "/api/v1/wifi")
+def h_wifi(m, q, b, ctx): return 200, D.wifi
+
+@route("PATCH", "/api/v1/wifi")
+def h_wifi_patch(m, q, b, ctx):
+    o = body_json(b); need(set(o) <= {"on"} and isinstance(o.get("on"), bool), "on", "true/false")
+    D.wifi["on"] = o["on"]; D.wifi["current"]["state"] = "connected" if o["on"] else "off"
+    D.emit("wifi.changed", D.wifi["current"]); return 200, D.wifi
+
+@route("POST", "/api/v1/wifi/scan")
+def h_scan(m, q, b, ctx):
+    D.scan["scanning"] = True
+    def done():
+        D.scan.update(scanning=False, ts=now(), items=[{"ssid": "Zion-Home", "rssi": -52, "secure": True}, {"ssid": "Zion-5G", "rssi": -60, "secure": True}, {"ssid": "CMCC-Guest", "rssi": -78, "secure": False}])
+        D.emit("wifi.scan", D.scan)
+    run_later(0.8, done); return 202, {"scanning": True}
+
+@route("GET", "/api/v1/wifi/scan")
+def h_scan_get(m, q, b, ctx): return 200, D.scan
+
+@route("POST", "/api/v1/wifi/connect")
+def h_wconn(m, q, b, ctx):
+    o = body_json(b); ssid = o.get("ssid")
+    need(isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32, "ssid", "1..32 字节")
+    pw = None
+    if o.get("pass") is not None:
+        pw = ks1.unseal(D.clients[ctx["cid"]]["seal"], o["pass"])
+        need(pw is not None, "pass", "解密失败（ks1）")
+        need(8 <= len(pw.encode()) <= 64, "pass", "8..64 字节")
+    D.wifi["current"] = {"state": "connecting", "ssid": ssid, "rssi": None, "ip": None}
+    def done():
+        D.wifi["current"] = {"state": "connected", "ssid": ssid, "rssi": -55, "ip": "192.168.31.42"}
+        if ssid not in D.wifi["saved"]: D.wifi["saved"].insert(0, ssid)
+        D.wifi["saved"] = D.wifi["saved"][:5]; D.emit("wifi.changed", D.wifi["current"])
+    run_later(1.0, done); return 202, {"connecting": True}
+
+@route("DELETE", "/api/v1/wifi/saved/(?P<s>.+)")
+def h_wforget(m, q, b, ctx):
+    s = unquote(m["s"])
+    if s not in D.wifi["saved"]: raise ApiError(404, "not_found", "没有这个网络")
+    D.wifi["saved"].remove(s); return 200, {"ok": True}
+
+@route("GET", "/api/v1/bt")
+def h_bt(m, q, b, ctx): return 200, {"on": D.settings["device"]["bt"], "bonded": D.bt_bonded}
+
+@route("DELETE", "/api/v1/bt/bonded/(?P<a>[^/]+)")
+def h_bt_del(m, q, b, ctx):
+    a = unquote(m["a"]); n = len(D.bt_bonded); D.bt_bonded = [x for x in D.bt_bonded if x["addr"] != a]
+    if len(D.bt_bonded) == n: raise ApiError(404, "not_found", "没有这个绑定")
+    return 200, {"ok": True}
+
+# Kobi
+@route("POST", "/api/v1/kobi/emote")
+def h_emote(m, q, b, ctx):
+    o = body_json(b); need(o.get("expr") in spec.EXPRS, "expr", "表情 id")
+    ms = o.get("ms", 1600); need(isinstance(ms, int) and not isinstance(ms, bool) and 300 <= ms <= 10000, "ms", "300..10000")
+    D.status_extra["expression"] = o["expr"]; D.emit("status", {"expression": o["expr"]})
+    def back(): D.status_extra["expression"] = D.settings["kobi"]["expression"]; D.emit("status", {"expression": D.status_extra["expression"]})
+    run_later(ms / 1000, back); return 200, {"ok": True}
+
+@route("POST", "/api/v1/kobi/preview")
+def h_preview(m, q, b, ctx):
+    o = body_json(b); need(isinstance(o.get("deco"), int) and not isinstance(o.get("deco"), bool) and 0 <= o["deco"] <= 9, "deco", "0..9")
+    return 200, {"ok": True}
+
+# 集合
+for _n in ("alarms", "notes", "calendar", "stars", "dreams"):
+    def _mk(name):
+        @route("GET", f"/api/v1/{name}")
+        def _l(m, q, b, ctx): return 200, coll_list(name, q)
+        if name in ("alarms", "notes", "calendar"):
+            @route("POST", f"/api/v1/{name}")
+            def _c(m, q, b, ctx): return 201, coll_create(name, body_json(b))
+            @route("PUT", f"/api/v1/{name}/(?P<id>[^/]+)")
+            def _p(m, q, b, ctx): return 200, coll_write(name, m["id"], body_json(b), q, False)
+        @route("GET", f"/api/v1/{name}/(?P<id>[^/]+)")
+        def _g(m, q, b, ctx): return 200, clean(name, find(name, m["id"])[1])
+        @route("PATCH", f"/api/v1/{name}/(?P<id>[^/]+)")
+        def _pa(m, q, b, ctx): return 200, coll_write(name, m["id"], body_json(b), q, True)
+        @route("DELETE", f"/api/v1/{name}/(?P<id>[^/]+)")
+        def _d(m, q, b, ctx): return 200, coll_delete(name, m["id"], q)
+    _mk(_n)
+
+@route("POST", "/api/v1/alarms/stop")
+def h_alarm_stop(m, q, b, ctx):
+    r = D.status_extra["alarmRinging"]
+    if r: D.status_extra["alarmRinging"] = None; D.emit("alarm.stop", {"id": r})
+    return 200, {"stopped": bool(r)}
+
+@route("POST", "/api/v1/stars/(?P<id>[^/]+)/keep")
+def h_keep(m, q, b, ctx): return 200, coll_write("stars", m["id"], {"status": "kept"}, {}, True)
+
+@route("DELETE", "/api/v1/stars")
+def h_clear_stars(m, q, b, ctx):
+    if ctx["headers"].get("X-Kobi-Confirm") != "clear-all": raise ApiError(400, "bad_value", "需要 X-Kobi-Confirm: clear-all", "X-Kobi-Confirm")
+    ids = [o["id"] for o in D.colls["stars"]["items"].values()]; D.colls["stars"]["items"] = {}
+    for d in D.colls["dreams"]["items"].values(): d["starId"] = None
+    coll_touch("stars", deleted=ids); return 200, {"deleted": len(ids)}
+
+def mk_star(**kw):
+    s = {"id": "s" + secrets.token_hex(4), "createdAt": now(), "happenedAt": now(), "what": "", "summary": "", "funBit": None, "importance": 1,
+         "sourceTitle": "", "sourceChatId": None, "fromDreamId": None, "status": "pending", "userEdited": False, "ver": 1, "_rev": D.colls["stars"]["rev"] + 1}
+    s.update(kw); return s
+
+@route("POST", "/api/v1/memory/extract")
+def h_extract(m, q, b, ctx):
+    if not ai_ready(): raise ApiError(409, "not_configured", "未配置")
+    def done():
+        if len(D.colls["stars"]["items"]) >= L["stars"]: return
+        s = mk_star(what="[mock] 你和 Kobi 聊了开发板", summary="[mock] 我们一起点亮了屏幕", importance=2, sourceTitle="[mock] 对话")
+        D.colls["stars"]["items"][s["id"]] = s; coll_touch("stars", [s["id"]])
+    run_later(0.5, done); return 202, {"started": True}
+
+@route("POST", "/api/v1/dreams/(?P<id>[^/]+)/star")
+def h_dream_star(m, q, b, ctx):
+    k, d = find("dreams", m["id"])
+    if d.get("starId") and d["starId"] in D.colls["stars"]["items"]: raise ApiError(409, "conflict", "已经存成星星了", extra={"current": clean("stars", D.colls["stars"]["items"][d["starId"]])})
+    if len(D.colls["stars"]["items"]) >= L["stars"]: raise ApiError(409, "full", "星星已满")
+    s = mk_star(what=d["title"], summary=d["title"][:80], funBit=d["body"], importance=1, sourceTitle="来自白日梦", fromDreamId=d["id"], status="kept")
+    D.colls["stars"]["items"][s["id"]] = s; d["starId"] = s["id"]; d["ver"] += 1; d["_rev"] = D.colls["dreams"]["rev"] + 1
+    coll_touch("stars", [s["id"]]); coll_touch("dreams", [d["id"]])
+    return 201, clean("stars", s)
+
+def mk_dream(**kw):
+    d = {"id": "d" + secrets.token_hex(4), "createdAt": now(), "title": "", "body": "", "inspiredBy": "", "sourceChatIds": [], "favorite": False, "starId": None, "mood": "happy", "ver": 1, "_rev": D.colls["dreams"]["rev"] + 1}
+    d.update(kw); return d
+
+@route("POST", "/api/v1/dreams/generate")
+def h_dream_gen(m, q, b, ctx):
+    if not ai_ready(): raise ApiError(409, "not_configured", "未配置")
+    def done():
+        if len(D.colls["dreams"]["items"]) >= L["dreams"]:
+            oldest = min(D.colls["dreams"]["items"].values(), key=lambda x: x["createdAt"]); del D.colls["dreams"]["items"][str(oldest["id"])]
+        d = mk_dream(title="[mock] 电子元件王国", body="[mock] 这是模拟服务器生成的占位白日梦，真设备会用你配置的模型生成。", inspiredBy="开发板")
+        D.colls["dreams"]["items"][d["id"]] = d; coll_touch("dreams", [d["id"]]); D.emit("dream.new", {"id": d["id"], "title": d["title"]})
+    run_later(0.5, done); return 202, {"started": True}
+
+# AI
+@route("GET", "/api/v1/ai")
+def h_ai(m, q, b, ctx): return 200, ai_view()
+
+@route("PUT", "/api/v1/ai/providers/(?P<p>[a-z]+)")
+def h_ai_put(m, q, b, ctx):
+    p = m["p"]
+    if p not in spec.AI_PRESETS: raise ApiError(404, "not_found", "没有这个服务商预设")
+    o = body_json(b); cur = dict(D.ai.get(p) or {"baseUrl": PRESET_DEF[p]["baseUrl"], "model": PRESET_DEF[p]["model"], "key": ""})
+    if "baseUrl" in o:
+        need(isinstance(o["baseUrl"], str) and re.match(r"^https?://\S+$", o["baseUrl"]) and len(o["baseUrl"]) <= 159, "baseUrl", "http(s):// 开头，≤ 159")
+        cur["baseUrl"] = o["baseUrl"].rstrip("/")
+    if "model" in o: need(isinstance(o["model"], str) and 1 <= len(o["model"]) <= 63, "model", "1..63"); cur["model"] = o["model"]
+    if "key" in o:
+        if o["key"] is None: cur["key"] = ""
+        else:
+            k = ks1.unseal(D.clients[ctx["cid"]]["seal"], o["key"]); need(k is not None, "key", "解密失败（ks1）")
+            need(1 <= len(k) <= 199 and not re.search(r"\s", k), "key", "1..199 字符，无空白"); cur["key"] = k
+    need(p != "custom" or cur["baseUrl"], "baseUrl", "自定义服务商必须填 baseUrl")
+    D.ai[p] = cur
+    if not D.settings["ai"]["provider"]: apply_settings({"ai": {"provider": p}})
+    D.save(); return 200, ai_view()
+
+@route("DELETE", "/api/v1/ai/providers/(?P<p>[a-z]+)")
+def h_ai_del(m, q, b, ctx):
+    p = m["p"]
+    if p not in D.ai: raise ApiError(404, "not_found", "没有保存这个服务商")
+    del D.ai[p]
+    if D.settings["ai"]["provider"] == p:
+        nxt = next((x for x in spec.AI_PRESETS if x in D.ai), "")
+        D.settings["ai"]["provider"] = nxt; D.rev += 1; D.emit("settings.changed", {"rev": D.rev, "source": "app", "changes": {"ai": {"provider": nxt}}})
+    D.save(); return 200, ai_view()
+
+@route("POST", "/api/v1/ai/test")
+def h_ai_test(m, q, b, ctx):
+    o = body_json(b, required=False); tg = o.get("target", "chat"); need(tg in ("chat", "voice"), "target", "chat|voice")
+    if tg == "chat" and not ai_ready(): raise ApiError(409, "not_configured", "未配置")
+    if tg == "voice" and not D.ai.get("qwen", {}).get("key"): raise ApiError(409, "not_configured", "未配置 DashScope Key")
+    if D.ai_test["running"]: raise ApiError(409, "busy", "正在测试")
+    names = ["联网", "服务鉴权", "模型存在"] if tg == "chat" else ["联网", "语音识别", "语音合成"]
+    D.ai_test = {"running": True, "target": tg, "ok": None, "steps": [{"n": n, "s": "run" if i == 0 else "wait", "d": ""} for i, n in enumerate(names)]}
+    def done():
+        D.ai_test = {"running": False, "target": tg, "ok": True, "steps": [{"n": n, "s": "pass", "d": "mock：未真正联网"} for n in names]}
+        D.emit("ai.test", D.ai_test)
+    run_later(1.0, done); return 202, D.ai_test
+
+@route("GET", "/api/v1/ai/test")
+def h_ai_test_get(m, q, b, ctx): return 200, D.ai_test
+
+# 通知 / 天气
+@route("POST", "/api/v1/notify")
+def h_notify(m, q, b, ctx):
+    o = body_json(b)
+    need(o.get("app") in spec.FWD_APPS + ["other"], "app", "应用 id")
+    need(isinstance(o.get("title"), str) and 1 <= len(o["title"]) <= 40, "title", "1..40 字")
+    need(isinstance(o.get("text", ""), str) and len(o.get("text", "")) <= 120, "text", "≤ 120 字")
+    N = D.settings["notify"]
+    if not N["forward"]: return 200, {"shown": False, "reason": "forward_off"}
+    if o["app"] != "other" and not N["forwardApps"].get(o["app"], False): return 200, {"shown": False, "reason": "app_off"}
+    if N["dnd"] or (N["dndScheduled"] and in_window(N["dndFrom"], N["dndTo"])): return 200, {"shown": False, "reason": "dnd"}
+    return 200, {"shown": True, "reason": None}
+
+def in_window(a, b):
+    t = time.localtime(); cur = t.tm_hour * 60 + t.tm_min
+    f = lambda s: int(s[:2]) * 60 + int(s[3:])
+    x, y = f(a), f(b)
+    return x <= cur < y if x <= y else (cur >= x or cur < y)
+
+@route("GET", "/api/v1/weather")
+def h_wx(m, q, b, ctx): return 200, {"city": D.settings["weather"]["city"], "fetchedAt": None}
+
+@route("POST", "/api/v1/weather/refresh")
+def h_wx_ref(m, q, b, ctx): return 202, {"refreshing": True}
+
+@route("GET", "/api/v1/weather/search")
+def h_wx_search(m, q, b, ctx):
+    s = (q.get("q") or "").strip(); need(1 <= len(s) <= 24, "q", "1..24 字")
+    C = [("上海", "上海", "中国", 31.2222, 121.4581), ("北京", "北京", "中国", 39.9075, 116.3972), ("杭州", "浙江", "中国", 30.2936, 120.1614), ("东京", "东京都", "日本", 35.6895, 139.6917)]
+    return 200, {"items": [{"name": n, "admin": a, "country": c, "lat": la, "lon": lo} for n, a, c, la, lo in C if s in n]}
+
+# 事件
+@route("GET", "/api/v1/events")
+def h_events(m, q, b, ctx):
+    try: since = int(q.get("since", "0"))
+    except ValueError: raise ApiError(400, "bad_value", "since 需要整数", "since")
+    ev = [e for e in D.events if e["seq"] > since]
+    dropped = bool(D.events) and since < D.events[0]["seq"] - 1 and since < D.seq
+    return 200, {"seq": D.seq, "events": ev, "dropped": dropped}
+
+# 备份 / 恢复
+@route("GET", "/api/v1/backup")
+def h_backup(m, q, b, ctx): return 200, manifest()
+
+@route("GET", "/api/v1/backup/files/(?P<n>.+)")
+def h_bfile(m, q, b, ctx):
+    n = unquote(m["n"]); F = backup_files()
+    if n not in F: raise ApiError(404, "not_found", "没有这个文件")
+    try: off = int(q.get("offset", "0")); ln = int(q.get("len", str(L["chunkMax"])))
+    except ValueError: raise ApiError(400, "bad_value", "offset/len 需要整数")
+    need(0 <= off <= len(F[n]) and 1 <= ln <= L["chunkMax"], "len", "offset 合法、len 1..65536")
+    return 200, ("bytes", F[n][off:off + ln], {"X-Kobi-Size": str(len(F[n]))})
+
+RESTORABLE = {"notes.json", "events.json", "alarms.json", "stars.json", "dreams.json", "settings.json", "arts.json", "ltm.json"}
+
+@route("POST", "/api/v1/restore/begin")
+def h_rbegin(m, q, b, ctx):
+    if D.restore or D.ota["state"] == "receiving": raise ApiError(409, "busy", "设备忙")
+    o = body_json(b); mf = o.get("manifest")
+    need(isinstance(mf, dict) and isinstance(mf.get("files"), list), "manifest", "需要清单")
+    files = {}
+    for f in mf["files"]:
+        need(isinstance(f, dict) and isinstance(f.get("name"), str) and ".." not in f["name"] and isinstance(f.get("size"), int) and isinstance(f.get("crc32"), int), "manifest", "文件条目 {name,size,crc32}")
+        files[f["name"]] = {"size": f["size"], "crc": f["crc32"], "buf": b""}
+    D.restore = {"session": secrets.token_hex(6), "files": files, "t": time.time()}
+    return 200, {"session": D.restore["session"], "chunkMax": L["chunkMax"]}
+
+@route("PUT", "/api/v1/restore/files/(?P<n>.+)")
+def h_rput(m, q, b, ctx):
+    if not D.restore: raise ApiError(404, "not_found", "没有进行中的恢复")
+    n = unquote(m["n"]); f = D.restore["files"].get(n)
+    if not f: raise ApiError(404, "not_found", "清单里没有这个文件")
+    if len(b) > L["chunkMax"]: raise ApiError(413, "too_large", "每块 ≤ 64 KiB")
+    try: off = int(q.get("offset", "-1"))
+    except ValueError: off = -1
+    need(off == len(f["buf"]), "offset", f"需要按顺序上传，下一个 offset={len(f['buf'])}")
+    need(off + len(b) <= f["size"], "offset", "超出清单大小")
+    f["buf"] += b; D.restore["t"] = time.time()
+    return 200, {"received": len(f["buf"]), "size": f["size"]}
+
+@route("POST", "/api/v1/restore/commit")
+def h_rcommit(m, q, b, ctx):
+    if not D.restore: raise ApiError(404, "not_found", "没有进行中的恢复")
+    R_ = D.restore; parsed = {}
+    for n, f in R_["files"].items():
+        if len(f["buf"]) != f["size"] or zlib.crc32(f["buf"]) != f["crc"]:
+            D.restore = None; D.emit("restore", {"state": "failed", "msg": f"{n} 校验失败"}); raise ApiError(400, "bad_value", f"{n} 大小或 crc32 不符", n)
+        if n in RESTORABLE:
+            try: parsed[n] = json.loads(f["buf"])
+            except Exception:
+                D.restore = None; raise ApiError(400, "bad_value", f"{n} 不是 JSON", n)
+    for n, v in parsed.items():
+        cn = {"notes.json": "notes", "events.json": "calendar", "alarms.json": "alarms", "stars.json": "stars", "dreams.json": "dreams"}.get(n)
+        if cn and isinstance(v, list):
+            D.colls[cn]["items"] = {str(o["id"]): {**o, "_rev": D.colls[cn]["rev"] + 1} for o in v if isinstance(o, dict) and "id" in o}
+            if cn in D.next_int: D.next_int[cn] = max([int(o["id"]) for o in v if isinstance(o, dict) and str(o.get("id", "")).isdigit()] + [0]) + 1
+            coll_touch(cn, [o["id"] for o in v if isinstance(o, dict) and "id" in o])
+        if n == "settings.json" and isinstance(v, dict):
+            patch = {g: {k: x for k, x in kv.items() if spec.field(g, k) and spec.check(g, k, x)[0] and not (g == "ai" and k == "provider")} for g, kv in v.items() if g in spec.S and isinstance(kv, dict)}
+            apply_settings(patch, "app")
+    D.restore = None; D.emit("restore", {"state": "done", "msg": f"已恢复 {len(parsed)} 个文件"})
+    return 202, {"state": "done", "files": len(parsed)}
+
+@route("POST", "/api/v1/restore/abort")
+def h_rabort(m, q, b, ctx): D.restore = None; return 200, {"ok": True}
+
+# 存储 / 自检 / 维护
+@route("GET", "/api/v1/storage")
+def h_storage(m, q, b, ctx):
+    F = backup_files(); used = sum(len(x) for x in F.values()) + 1048576
+    return 200, {"total": 12451840, "used": used, "free": 12451840 - used, "readonly": False,
+                 "parts": {"notes": len(F["notes.json"]), "chats": 0, "arts": 0, "memory": len(F["stars.json"]) + len(F["dreams.json"]), "other": used - len(F["notes.json"]) - len(F["stars.json"]) - len(F["dreams.json"])}}
+
+@route("POST", "/api/v1/storage/clean")
+def h_clean(m, q, b, ctx): return 200, {"freed": 0}
+
+ST_IDS = ["screen", "touch", "mic", "spk", "wifi", "bt", "imu", "env", "rtc", "sd", "storage"]
+@route("POST", "/api/v1/selftest")
+def h_st(m, q, b, ctx):
+    if D.selftest["running"]: raise ApiError(409, "busy", "正在自检")
+    D.selftest = {"running": True, "ts": None, "items": [{"id": i, "s": "wait", "d": ""} for i in ST_IDS]}
+    def done():
+        D.selftest = {"running": False, "ts": now(), "items": [{"id": i, "s": "skip" if i == "sd" else "pass", "d": "mock" if i != "sd" else "未插卡"} for i in ST_IDS]}
+        D.emit("selftest", D.selftest)
+    run_later(1.2, done); return 202, D.selftest
+
+@route("GET", "/api/v1/selftest")
+def h_st_get(m, q, b, ctx): return 200, D.selftest
+
+@route("GET", "/api/v1/coredump")
+def h_core(m, q, b, ctx): return 200, {"present": False}
+
+@route("POST", "/api/v1/reboot")
+def h_reboot(m, q, b, ctx):
+    o = body_json(b, required=False); d = o.get("delayMs", 500)
+    need(isinstance(d, int) and not isinstance(d, bool) and 500 <= d <= 5000, "delayMs", "500..5000")
+    return 202, {"rebooting": True}
+
+@route("POST", "/api/v1/factory-reset")
+def h_factory(m, q, b, ctx):
+    o = body_json(b); need(o.get("confirm") == "factory-reset", "confirm", "需要 confirm=factory-reset")
+    fw = D.fw; args = D.args
+    def reset():
+        global D
+        if args.state and os.path.exists(args.state): os.remove(args.state)
+        nd = Device(args); nd.fw = fw; nd.events, nd.seq = D.events, D.seq; D = nd
+    run_later(0.3, reset); return 202, {"resetting": True}
+
+# OTA
+@route("GET", "/api/v1/ota")
+def h_ota(m, q, b, ctx): return 200, D.ota
+
+@route("POST", "/api/v1/ota/begin")
+def h_ota_begin(m, q, b, ctx):
+    if D.restore or D.ota["state"] in ("receiving", "verifying", "rebooting"): raise ApiError(409, "busy", "设备忙")
+    o = body_json(b)
+    need(o.get("board") == BOARD, "board", "板型不符")
+    need(isinstance(o.get("version"), str) and ver_cmp(o["version"], D.fw) > 0, "version", "不是更新的版本")
+    need(isinstance(o.get("size"), int) and 0 < o["size"] <= 10485760, "size", "大小不合理")
+    need(isinstance(o.get("sha256"), str) and re.match(r"^[0-9a-f]{64}$", o["sha256"]), "sha256", "64 位十六进制")
+    need(isinstance(o.get("sig"), str) and len(o["sig"]) >= 16, "sig", "签名格式不完整")
+    D.ota = {"state": "receiving", "received": 0, "size": o["size"], "version": o["version"], "msg": ""}; D.ota_meta = o; D.ota_buf = bytearray()
+    D.emit("ota", D.ota); return 200, {"chunkMax": L["chunkMax"]}
+
+@route("PUT", "/api/v1/ota/chunk")
+def h_ota_chunk(m, q, b, ctx):
+    if D.ota["state"] != "receiving": raise ApiError(404, "not_found", "没有进行中的 OTA")
+    if len(b) > L["chunkMax"]: raise ApiError(413, "too_large", "每块 ≤ 64 KiB")
+    try: off = int(q.get("offset", "-1"))
+    except ValueError: off = -1
+    need(off == len(D.ota_buf), "offset", f"需要按顺序，下一个 offset={len(D.ota_buf)}")
+    need(off + len(b) <= D.ota["size"], "offset", "超出大小")
+    D.ota_buf += b; D.ota["received"] = len(D.ota_buf); D.emit("ota", D.ota)
+    return 200, {"received": len(D.ota_buf)}
+
+@route("POST", "/api/v1/ota/commit")
+def h_ota_commit(m, q, b, ctx):
+    if D.ota["state"] != "receiving": raise ApiError(404, "not_found", "没有进行中的 OTA")
+    if len(D.ota_buf) != D.ota["size"] or hashlib.sha256(D.ota_buf).hexdigest() != D.ota_meta["sha256"]:
+        D.ota.update(state="failed", msg="哈希不符"); D.emit("ota", D.ota); raise ApiError(400, "bad_value", "大小或 sha256 不符", "sha256")
+    D.ota.update(state="rebooting", msg=""); D.emit("ota", D.ota)
+    v = D.ota["version"]
+    def reboot(): D.fw = v; D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已更新"}; D.save()
+    run_later(1.0, reboot); return 202, D.ota
+
+@route("POST", "/api/v1/ota/abort")
+def h_ota_abort(m, q, b, ctx):
+    D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已取消"}; D.ota_buf = None; return 200, {"ok": True}
+
+# 模拟专用
+@route("GET", "/__mock/code", auth=False)
+def m_code(m, q, b, ctx): return 200, {"code": D.pairing["code"] if D.pairing else None}
+
+@route("POST", "/__mock/device", auth=False)
+def m_device(m, q, b, ctx): apply_settings(body_json(b).get("settings", {}), "device"); return 200, settings_resp()
+
+@route("POST", "/__mock/seed", auth=False)
+def m_seed(m, q, b, ctx):
+    for i, (w, s, imp, st) in enumerate([("[mock] 第一次叫你 Kobi", "[mock] 那天我有了名字", 3, "kept"), ("[mock] 一起熬夜调屏幕", "[mock] 屏幕亮的那一刻你笑了", 2, "kept"), ("[mock] 你说明天去看海", "[mock] 记得带上我", 2, "pending")]):
+        x = mk_star(what=w, summary=s, importance=imp, status=st, sourceTitle="[mock] 对话", happenedAt=now() - 86400 * (i + 1)); D.colls["stars"]["items"][x["id"]] = x
+    d = mk_dream(title="[mock] 电子元件王国", body="[mock] 示例白日梦正文。", inspiredBy="开发板"); D.colls["dreams"]["items"][d["id"]] = d
+    coll_touch("stars"); coll_touch("dreams"); return 200, {"ok": True}
+
+@route("POST", "/__mock/ring", auth=False)
+def m_ring(m, q, b, ctx):
+    o = body_json(b); a = D.colls["alarms"]["items"].get(o.get("id", ""))
+    if not a: raise ApiError(404, "not_found", "没有这个闹钟")
+    D.status_extra["alarmRinging"] = a["id"]; D.emit("alarm.ring", {"id": a["id"], "label": a["label"], "time": a["time"]}); return 200, {"ok": True}
+
+# ---------------------------------------------------------------- HTTP
+def auth(headers, q):
+    h = headers.get("Authorization", "")
+    tok = h[7:] if h.startswith("Bearer ") else q.get("token")
+    if not tok: return None
+    th = hashlib.sha256(tok.encode()).hexdigest()
+    for cid, c in D.clients.items():
+        if secrets.compare_digest(c["th"], th): c["lastSeen"] = now(); return cid
+    return None
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "KobiMock/1"
+    def log_message(self, fmt, *a):
+        if D.args.verbose: super().log_message(fmt, *a)
+    def _send(self, st, obj, extra_headers=None):
+        if isinstance(obj, tuple) and obj[0] == "bytes":
+            data, ctype, extra_headers = obj[1], "application/octet-stream", obj[2]
+        else:
+            data, ctype = (json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""), "application/json; charset=utf-8"
+        self.send_response(st); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra_headers or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(data)
+    def _handle(self, method):
+        u = urlsplit(self.path); path = u.path; q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > L["bodyMax"]:
+            self.close_connection = True
+            return self._send(413, {"error": {"code": "too_large", "message": "请求体超过 512 KiB"}})
+        body = self.rfile.read(n) if n else b""
+        if method == "GET" and path == "/api/v1/ws": return self._ws(q)
+        try:
+            with D.lock:
+                matched = [r for r in R if r[1].match(path)]
+                if not matched: raise ApiError(404, "not_found", "没有这个接口")
+                hit = next((r for r in matched if r[0] == method), None)
+                if not hit: raise ApiError(405, "method_not_allowed", "方法不对")
+                _, rx, need_auth, fn = hit
+                ctx = {"headers": self.headers, "cid": None}
+                if need_auth:
+                    ctx["cid"] = auth(self.headers, q)
+                    if not ctx["cid"]: raise ApiError(401, "unauthorized", "需要配对令牌")
+                if method in ("GET", "DELETE") or isinstance(body, bytes) and path.startswith(("/api/v1/restore/files", "/api/v1/ota/chunk")):
+                    b = body
+                else:
+                    b = body.decode("utf-8", "replace") if body else ""
+                st, obj = fn(rx.match(path).groupdict(), q, b if not path.startswith(("/api/v1/restore/files", "/api/v1/ota/chunk")) else body, ctx)
+            self._send(st, obj)
+        except ApiError as e:
+            err = {"error": {"code": e.code, "message": e.message, **({"field": e.field} if e.field else {})}}
+            if e.extra: err.update(e.extra)
+            self._send(e.status, err)
+    def do_GET(self): self._handle("GET")
+    def do_POST(self): self._handle("POST")
+    def do_PUT(self): self._handle("PUT")
+    def do_PATCH(self): self._handle("PATCH")
+    def do_DELETE(self): self._handle("DELETE")
+
+    # ---- 最小 WebSocket（RFC 6455，只发文本帧）
+    def _ws(self, q):
+        with D.lock:
+            cid = auth(self.headers, q)
+        if not cid: return self._send(401, {"error": {"code": "unauthorized", "message": "需要配对令牌"}})
+        key = self.headers.get("Sec-WebSocket-Key")
+        if not key or self.headers.get("Upgrade", "").lower() != "websocket":
+            return self._send(400, {"error": {"code": "bad_value", "message": "需要 WebSocket 升级"}})
+        acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101); self.send_header("Upgrade", "websocket"); self.send_header("Connection", "Upgrade"); self.send_header("Sec-WebSocket-Accept", acc); self.end_headers()
+        sock = self.connection
+        def send(obj):
+            p = json.dumps(obj, ensure_ascii=False).encode(); n = len(p)
+            hdr = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + struct.pack(">H", n) if n < 65536 else bytes([0x81, 127]) + struct.pack(">Q", n)
+            sock.sendall(hdr + p)
+        with D.lock: last = D.seq
+        send({"type": "hello", "seq": last})
+        try:
+            while True:
+                r, _, _ = select.select([sock], [], [], 0.2)
+                if r:
+                    h = sock.recv(2)
+                    if len(h) < 2: break
+                    op = h[0] & 0x0F; ln = h[1] & 0x7F
+                    if ln == 126: ln = struct.unpack(">H", sock.recv(2))[0]
+                    elif ln == 127: ln = struct.unpack(">Q", sock.recv(8))[0]
+                    mask = sock.recv(4) if h[1] & 0x80 else b""; data = sock.recv(ln) if ln else b""
+                    if op == 8: sock.sendall(bytes([0x88, 0])); break
+                    if op == 9:
+                        if mask: data = bytes(c ^ mask[i % 4] for i, c in enumerate(data))
+                        sock.sendall(bytes([0x8A, len(data)]) + data)
+                with D.lock: ev = [e for e in D.events if e["seq"] > last]
+                for e in ev: send(e); last = e["seq"]
+        except OSError:
+            pass
+        self.close_connection = True
+
+START = time.time()
+
+def main():
+    global D
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8787); ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--code", help="固定配对码（测试用）"); ap.add_argument("--state", help="状态持久化文件")
+    ap.add_argument("--seed", action="store_true", help="启动时注入示例星星/白日梦"); ap.add_argument("--fast", action="store_true", help="关闭配对 10 秒限频")
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args()
+    D = Device(args)
+    if args.seed: m_seed(None, {}, "", {})
+    srv = ThreadingHTTPServer((args.host, args.port), H); srv.daemon_threads = True
+    print(f"Kobi mock 设备：http://{args.host}:{args.port}/api/v1/hello  （协议 v{spec.PROTO}，固件 {FW}）", flush=True)
+    srv.serve_forever()
+
+if __name__ == "__main__":
+    main()

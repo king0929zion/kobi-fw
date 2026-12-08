@@ -1,6 +1,7 @@
 /* r3 新页面：硬件自检、备份与恢复、手机配网、网页管理、语音备忘、启动与诊断、高级设置、已保存的网络。
  * 风格沿用原型 M3E：大圆角容器、色块按钮、无阴影无光晕。 */
 #include "kui.h"
+#include "kapi.h"
 #include "cJSON.h"
 #include <string.h>
 #include <stdio.h>
@@ -44,6 +45,7 @@ static st_item_t SI[ST_N] = {
 static lv_obj_t *s_stb, *s_full; static lv_timer_t *s_stt; static int s_step = -1, s_sub, s_corner_mask;
 static void st_draw(void);
 static void st_next(void);
+void selftest_api_get(cJSON *o);
 static void st_set(int i, st_res_t r, const char *d) { SI[i].r = r; snprintf(SI[i].detail, sizeof SI[i].detail, "%s", d ? d : ""); }
 static void full_close(void) { if (s_full) { lv_obj_delete(s_full); s_full = NULL; } }
 static void ask_cb(int i, void *ud) { int it = (int)(intptr_t)ud; st_set(it, i == 1 ? ST_PASS : ST_FAIL, i == 1 ? "用户确认正常" : "用户判定异常"); st_next(); }
@@ -68,7 +70,10 @@ static void touch_timeout(lv_timer_t *t)
     (void)t; s_stt = NULL; full_close();
     char d[48]; snprintf(d, sizeof d, "超时，点中 %d/4 个角", __builtin_popcount(s_corner_mask)); st_set(ST_TOUCH, ST_FAIL, d); st_next();
 }
-static void spk_done(bool ok, const char *m, void *ud) { (void)m; (void)ud; if (!ok) { st_set(ST_SPK, ST_FAIL, "无法播放"); st_next(); return; } ask(ST_SPK, "刚才听到了自己的录音回放吗？（只响提示音不算）"); }
+static bool s_st_api;   /* r4.0：App 远程发起（设备上没人看）时，需要人眼/人耳确认的项记为跳过 */
+static void spk_done(bool ok, const char *m, void *ud) { (void)m; (void)ud; if (!ok) { st_set(ST_SPK, ST_FAIL, "无法播放"); st_next(); return; }
+    if (s_st_api && !s_stb) { st_set(ST_SPK, ST_SKIP, "已播放回放，是否听到需在设备上确认"); st_next(); return; }
+    ask(ST_SPK, "刚才听到了自己的录音回放吗？（只响提示音不算）"); }
 static void mic_stop(lv_timer_t *t)
 {
     (void)t; s_stt = NULL; full_close();
@@ -98,6 +103,7 @@ static lv_obj_t *fullscreen(uint32_t col)
 static void st_run(int i)
 {
     s_step = i; st_draw();
+    if (s_st_api && !s_stb && (i == ST_LCD || i == ST_TOUCH)) { st_set(i, ST_SKIP, "需在设备上操作"); st_next(); return; }
     char d[80]; float a, b, c;
     switch (i) {
     case ST_LCD: s_sub = 0; fullscreen(0xFF0000); lv_obj_add_event_cb(s_full, lcd_tap, LV_EVENT_CLICKED, NULL);
@@ -142,8 +148,20 @@ static void st_run(int i)
     }
     st_next();
 }
-static void st_next(void) { if (s_step + 1 < ST_N) st_run(s_step + 1); else { s_step = -1; st_draw(); } }
+static void st_next(void) { if (s_step + 1 < ST_N) st_run(s_step + 1); else { s_step = -1; st_draw(); if (s_st_api) { s_st_api = false; cJSON *o = cJSON_CreateObject(); selftest_api_get(o); kapi_emit("selftest", o); } } }
 static void st_start(lv_event_t *e) { (void)e; for (int i = 0; i < ST_N; i++) st_set(i, ST_PENDING, ""); s_step = -1; st_next(); }
+/* r4.0 App 远程自检：同一套步骤；需要人看的项（屏幕四色、触摸四角）在没打开自检页时记为跳过 */
+static int64_t s_st_ts;
+int selftest_api_start(void) { if (s_step >= 0) return 409; s_st_ts = 0; s_st_api = true; st_start(NULL); return 0; }
+void selftest_api_get(cJSON *o)
+{
+    static const char *const ID[ST_N] = {"screen", "touch", "mic", "spk", "imu", "env", "rtc", "wifi", "bt", "sd", "storage"};
+    static const char *const RS[] = {"wait", "pass", "fail", "skip"};
+    bool run = s_step >= 0; if (!run && !s_st_ts) s_st_ts = (int64_t)time(NULL);
+    cJSON_AddBoolToObject(o, "running", run); cJSON_AddNumberToObject(o, "ts", (double)s_st_ts);
+    cJSON *a = cJSON_AddArrayToObject(o, "items");
+    for (int i = 0; i < ST_N; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", ID[i]); cJSON_AddStringToObject(x, "s", i == s_step ? "run" : RS[SI[i].r]); cJSON_AddStringToObject(x, "d", SI[i].detail); cJSON_AddItemToArray(a, x); }
+}
 static void st_export(lv_event_t *e)
 {
     (void)e;
@@ -345,7 +363,7 @@ static void pv_draw(void)
         kui_btn(c, "phone", "开始配网", BTN_FILLED, pv_start, NULL);
     } else {
         uint8_t m[6] = {0}; hal_devinfo_t di; hal_device_info(&di); unsigned v[6] = {0}; sscanf(di.mac, "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]); (void)m;
-        snprintf(t, sizeof t, "1  手机连接 Wi-Fi「Kobi-%02X%02X」\n2  浏览器打开 http://%s\n3  输入配对码", v[4], v[5], addr[0] ? addr : "192.168.4.1");
+        snprintf(t, sizeof t, "1  手机连接 Wi-Fi「Kobi-%02X%02X」\n    密码 %s\n2  浏览器打开 http://%s\n3  输入配对码", v[4], v[5], hal_softap_pass(), addr[0] ? addr : "192.168.4.1");   /* r4.0：WPA2 热点 */
         lv_obj_t *l = kui_label(c, t, F_BODY_M, T.on_surface); lv_obj_set_style_text_line_space(l, 4, 0);
         kui_label(c, s_code, &kobi_font_d24, T.primary);
         kui_btn(c, "close", "结束配网", BTN_TONAL, pv_stop, NULL);
@@ -621,7 +639,12 @@ static const char *const TZL[] = {"UTC+8 北京", "UTC+9 东京", "UTC+7 曼谷"
 static const int CBV[] = {2000, 6000, 12000, 24000}; static const char *const CBL[] = {"短（2000 字）", "默认（6000 字）", "长（12000 字）", "很长（24000 字）"};
 static const int MTV[] = {0, 256, 512, 1024}; static const char *const MTL[] = {"不限", "256", "512", "1024"};
 static void m_ui(int k, void *ud) { (void)ud; g_set.ui_lang = k; kui_settings_save(); kui_toast(k ? "Interface language: key labels only for now" : "界面语言：简体中文"); ad_draw(); }
-static void m_tz(int k, void *ud) { (void)ud; g_set.tz = TZV[k]; kui_settings_save(); hal_time_set_tz(g_set.tz); ad_draw(); }
+static void m_tz(int k, void *ud)
+{
+    (void)ud; extern kapi_ext_t g_ext; extern void kapi_apply_tz(void);
+    for (int i = 0; i < KAPI_TZ_N; i++) if (KAPI_TZ_MIN[i] == TZV[k]) { g_ext.tz_idx = i; break; }   /* r4.0：与协议 clock.tz 同步（含夏令时规则） */
+    kapi_ext_save(&g_ext, kui_kv()); g_set.tz = TZV[k]; kui_settings_save(); kapi_apply_tz(); ad_draw();
+}
 static void m_cb(int k, void *ud) { (void)ud; g_set.ctx_budget = CBV[k]; kui_settings_save(); ad_draw(); }
 static void m_mt(int k, void *ud) { (void)ud; g_set.max_tokens = MTV[k]; kui_settings_save(); ad_draw(); }
 static void r_ui(lv_event_t *e) { (void)e; int x, y; kui_tap_point(&x, &y); kui_menu(x, y, UL, NULL, 2, -1, m_ui, NULL); }

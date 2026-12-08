@@ -347,6 +347,8 @@ static void destroy(void) { s_tint = NULL; if (s_tint_px) { lv_image_cache_drop(
 const kui_page_def_t PAGE_WEATHER = {"weather", create, destroy, false};
 
 /* 模拟器 / 测试注入数据 */
+bool weather_snapshot(wx_data_t *w, time_t *fetched) { if (!s_fetched && !cache_read()) { *fetched = 0; return false; } *w = s_wx; *fetched = s_fetched; return true; }
+void weather_refresh_now(void) { fetch(true); }
 void weather_inject(const wx_data_t *w, time_t at) { s_wx = *w; s_fetched = at; snprintf(s_wx_city, sizeof s_wx_city, "%s", g_set.city); }
 
 /* ======================= 城市选择 ======================= */

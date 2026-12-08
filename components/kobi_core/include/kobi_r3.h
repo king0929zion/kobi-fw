@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define KOBI_FW_VERSION "r3.2"
+#define KOBI_FW_VERSION "r4.0"
 #define KOBI_BOARD_ID   "esp32c5-touch-lcd-2.8"
 
 /* ===================== 原子文件（01） =====================
@@ -92,7 +92,7 @@ typedef struct { char name[32]; char addr[18]; uint8_t type; } bt_entry_t;
 int bt_reconcile(bt_entry_t *list, int n, int max, const char (*bonds)[18], int nb);
 
 /* ===================== 日程（17、18、第 3 节日历） ===================== */
-typedef struct { int id; char title[64]; int y, m, d, hh, mm; int remind; int repeat; int64_t fired; } sch_ev_t;   /* repeat 0 不重复 1 每天 2 每周 3 每月；fired=已提醒的发生时刻（本地分钟） */
+typedef struct { int id; char title[124]; int y, m, d, hh, mm; int remind; int repeat; int64_t fired; } sch_ev_t;   /* repeat 0 不重复 1 每天 2 每周 3 每月；fired=已提醒的发生时刻（本地分钟） */
 #define SCH_MAX 64
 int  sch_dim(int y, int m);
 int  sch_wday(int y, int m, int d);

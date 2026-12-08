@@ -258,6 +258,8 @@ void kui_data_path(char *out, size_t cap, const char *name);
 /* r3：演示数据（仅在用户打开「演示数据」时加载） */
 bool kui_demo_on(void);
 /* r3 新页面 */
+extern const kui_page_def_t PAGE_VOICECHAT;   /* r4 语音对话 */
+extern const kui_page_def_t PAGE_ALARMS;      /* r4.0 闹钟 */
 extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED, PAGE_DECO;
 /* r3：跨页数据接口（网页管理 / 语音备忘 / 备份恢复后重载） */
 char *notes_export_json(void);

@@ -1,0 +1,152 @@
+/* Kobi 设备管理协议 v1（kobi-protocol/API.md）的设备端实现：纯逻辑、无 LVGL / ESP-IDF 依赖。
+ * 固件（main/hal_esp_net.c 的 httpd）与模拟器（sim/sim_http.c）都把 /api/v1 下的请求转到 UI 线程调用 kapi_handle()；
+ * 设备动作（亮度、Wi-Fi、OTA……）通过 kapi_host_t 回调交给宿主。主机测试：tests/test_api.c。
+ * 秘密（Key、Wi-Fi 密码、令牌）不进日志、事件、错误文本和备份。 */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <time.h>
+#include "kobi_core.h"
+#include "cJSON.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define KAPI_PROTO 1
+#define KAPI_BODY_MAX (512 * 1024)
+#define KAPI_CHUNK_MAX (64 * 1024)
+
+/* ---------- 新增设置（r4.0，NVS 键前缀 x_） ---------- */
+#define KAPI_FWD_N 7
+typedef struct {
+    bool bt_auto;
+    int  wallpaper, wall_lift, font_size;          /* wallpaper 0 solid 1 grad 2 art；font 0 s 1 m 2 l 3 xl */
+    int  expression, anim_speed; bool idle_life;   /* expression 0 calm 1 happy 2 curious 3 sleepy 4 shy；anim 75/100/125 */
+    int  sleep_idle_min; bool night_sleep; char night_from[6], night_to[6];
+    int  face, hour12; bool show_sec, show_date, show_week, ntp, aod; int tz_idx;
+    char persona[3204];
+    int  v_mode; char v_stt[40], v_tts[40], v_voice[40], v_rtm[48], v_rtv[24]; int tts_speed; bool v_wake; int wake_word; bool v_cont;
+    bool mem_auto; int mem_freq, dd_freq;
+    bool fwd; bool fwd_apps[KAPI_FWD_N]; bool dnd_sched; char dnd_from[6], dnd_to[6];
+    int  remind_lead, remind_way; bool phone_cal;
+    int  wx_src, unit;
+} kapi_ext_t;
+void kapi_ext_defaults(kapi_ext_t *x);
+void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv);
+void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv);
+extern const char *const KAPI_TZ_ID[]; extern const char *const KAPI_TZ_POSIX[]; extern const int KAPI_TZ_MIN[]; extern const int KAPI_TZ_N;
+extern const char *const KAPI_FWD_APPS[KAPI_FWD_N];
+extern const char *const KAPI_EXPR5[5];
+bool kapi_hhmm(const char *s, int *minutes);      /* "HH:MM" → 分钟 */
+bool kapi_in_window(const char *from, const char *to, int now_min);
+
+/* ---------- 宿主回调（全部在 UI 线程调用；不需要的可留空） ---------- */
+typedef struct {
+    int64_t (*now)(void);                                  /* Unix 秒 */
+    void (*localtime)(struct tm *out);
+    void (*random)(uint8_t *buf, size_t n);
+    const kv_backend_t *kv;
+    const char *(*data_dir)(void);
+    kobi_settings_t *set;                                  /* g_set */
+    kapi_ext_t *ext;                                       /* g_ext */
+    void (*apply)(const char *group);                      /* App 改了某组设置：立即生效（亮度、主题、时区、语音……） */
+    void (*show_pair_code)(const char *code);              /* NULL = 收起 */
+    void (*paired)(const char *client_name);
+    void (*info)(cJSON *o);
+    void (*status)(cJSON *o);
+    void (*storage)(cJSON *o);
+    void (*wifi_get)(cJSON *o);
+    void (*wifi_set_on)(bool on);
+    void (*wifi_scan_start)(void);
+    void (*wifi_scan_get)(cJSON *o);
+    void (*wifi_connect)(const char *ssid, const char *pass);
+    bool (*wifi_forget)(const char *ssid);
+    void (*bt_get)(cJSON *o);
+    bool (*bt_unbond)(const char *addr);
+    void (*emote)(const char *expr, int ms);
+    void (*preview_deco)(int deco);
+    void (*alarm_ring)(const char *id, const char *label, const char *hhmm);
+    bool (*alarm_stop)(void);
+    int  (*ai_test_start)(const char *target);             /* 0 已开始；409 忙 */
+    void (*ai_test_get)(cJSON *o);
+    bool (*notify)(const char *app, const char *title, const char *text, bool banner);
+    void (*weather_get)(cJSON *o);
+    void (*weather_refresh)(void);
+    void (*weather_search)(const char *q, cJSON *items);   /* 设备上在 HTTP 任务里同步完成；模拟器返回空 */
+    int  (*selftest_start)(void);
+    void (*selftest_get)(cJSON *o);
+    void (*coredump)(cJSON *o);
+    void (*reboot)(int delay_ms);
+    void (*factory_reset)(void);
+    /* OTA：begin 校验元数据并擦写分区，返回 NULL 或错误文本 */
+    const char *(*ota_begin)(const char *board, const char *version, uint32_t size, const char *sha256_hex, const char *sig_b64);
+    const char *(*ota_write)(const void *d, size_t n);
+    const char *(*ota_commit)(void);                       /* 成功后宿主自行延时重启 */
+    void (*ota_abort)(void);
+    int  (*memory_extract)(void);                          /* 0 已开始；409 未配置/忙 */
+    int  (*dream_generate)(void);                          /* 0 已开始；409 未配置；410 最近没聊天 */
+    void (*changed)(const char *what);                     /* 数据被 App 改了：notes / calendar / alarms / stars / dreams / ai / * —— 页面重新加载 */
+} kapi_host_t;
+
+void kapi_init(const kapi_host_t *h);
+
+typedef struct {
+    const char *method, *path, *query;   /* path 不含 ?；query 不含 ?（可为 NULL） */
+    const char *body; size_t body_len;
+    const char *auth;                    /* Authorization 头 */
+    const char *confirm;                 /* X-Kobi-Confirm 头 */
+} kapi_req_t;
+typedef struct {
+    int status;
+    char *body; size_t len;              /* malloc，调用者 free */
+    const char *ctype;                   /* 默认 application/json */
+    char xsize[24];                      /* 非空时加 X-Kobi-Size 头 */
+} kapi_resp_t;
+void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs);
+bool kapi_token_ok(const char *auth_or_token);           /* WebSocket 鉴权（?token=） */
+/* 需要在 HTTP 任务里（不在 UI 线程）处理的路径（目前只有天气搜索） */
+bool kapi_path_offthread(const char *path);
+
+/* 事件 */
+uint32_t kapi_seq(void);
+char *kapi_events_json(uint32_t since);                  /* {"seq","events":[…],"dropped"}，调用者 free */
+const char *kapi_event_at(uint32_t seq);                 /* 单条事件 JSON（WebSocket 推送用），不存在 NULL */
+void kapi_emit(const char *type, cJSON *data);           /* 接管 data */
+/* 设备侧任何设置保存后调用（kui_settings_save 等）：与上次快照比较，推 settings.changed（source=device|voice） */
+void kapi_sync(const char *source);
+/* 设备侧改了某集合（便签、日程页保存）：重新扫描并推 *.changed */
+void kapi_touch(const char *coll);
+/* 每秒调用：闹钟到点、定时勿扰 */
+void kapi_tick(void);
+bool kapi_dnd_now(void);                                 /* 手动勿扰或定时勿扰时段内 */
+bool kapi_night_now(void);                               /* 夜间休眠时段内 */
+
+/* 记忆：设备端 AI 生成后写入 */
+bool kapi_star_add(const char *what, const char *summary, const char *fun, int importance, const char *src_title, const char *src_chat, const char *status);
+bool kapi_dream_add(const char *title, const char *body, const char *inspired, const char *mood, const char *src_chat);
+cJSON *kapi_stars_kept(void);                            /* 已保留星星数组（对话时带入记忆），调用者 cJSON_Delete */
+int64_t kapi_last_dream_ts(void);
+int kapi_alarm_count(void);
+cJSON *kapi_alarms_list(void);                           /* 设备时钟页用 */
+bool kapi_alarm_set_enabled(const char *id, bool on);
+bool kapi_alarm_delete(const char *id);
+bool kapi_alarm_add(const char *hhmm, const char *label, const char *repeat);
+
+#if defined(KOBI_SIM) || defined(KAPI_TEST)
+const char *kapi_debug_pair_code(void);   /* 仅模拟器/主机测试：当前屏幕配对码 */
+#endif
+
+/* 加密小工具（kapi_crypto.c，可单测） */
+void kc_sha256(const void *d, size_t n, uint8_t out[32]);
+void kc_hmac(const uint8_t *key, size_t kn, const void *d, size_t n, uint8_t out[32]);
+void kc_pbkdf2(const char *pw, const uint8_t *salt, size_t sn, int iters, uint8_t out[32]);
+int  kc_b64enc(const uint8_t *in, size_t n, char *out, size_t cap, bool url);
+int  kc_b64dec(const char *in, uint8_t *out, size_t cap);   /* 标准与 url 两种都认；失败 -1 */
+cJSON *kc_seal(const uint8_t key[32], const char *text);
+char *kc_unseal(const uint8_t key[32], const cJSON *sealed);  /* 失败 NULL；调用者 free */
+uint32_t kc_crc32(uint32_t crc, const void *d, size_t n);
+
+#ifdef __cplusplus
+}
+#endif

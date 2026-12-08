@@ -12,8 +12,8 @@ static const struct { int m, d; const char *n; } FEST[] = {
     {1, 1, "元旦"}, {2, 14, "情人节"}, {3, 8, "妇女节"}, {3, 12, "植树节"}, {4, 1, "愚人节"}, {5, 1, "劳动节"}, {5, 4, "青年节"},
     {6, 1, "儿童节"}, {7, 1, "建党节"}, {8, 1, "建军节"}, {9, 10, "教师节"}, {10, 1, "国庆节"}, {12, 24, "平安夜"}, {12, 25, "圣诞节"}};
 static const char *fest(int m, int d) { for (unsigned i = 0; i < sizeof FEST / sizeof FEST[0]; i++) if (FEST[i].m == m && FEST[i].d == d) return FEST[i].n; return NULL; }
-static const int REM_V[] = {-1, 0, 5, 15, 60};
-static const char *REM_L[] = {"不提醒", "准时", "提前 5 分钟", "提前 15 分钟", "提前 1 小时"};
+static const int REM_V[] = {-1, 0, 5, 10, 15, 30, 60};
+static const char *REM_L[] = {"不提醒", "准时", "提前 5 分钟", "提前 10 分钟", "提前 15 分钟", "提前 30 分钟", "提前 1 小时"};
 static const char *REP_L[] = {"不重复", "每天", "每周", "每月"};
 static const char *WD[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
 
@@ -23,6 +23,7 @@ static void ev_save(void)
 {
     if (s_corrupt) { kui_toast("日程文件损坏，已停止保存以保护原档"); return; }
     char *s = sch_to_json(E, NE, s_bad); kui_save_file("events.json", s); free(s);
+    { extern void kapi_touch(const char *c); kapi_touch("calendar"); }   /* r4.0：设备上改了日程 → 推给 App */
 }
 static void ev_load(void)
 {
@@ -250,7 +251,7 @@ static void f_date(lv_event_t *e) { (void)e; open_dlg(0); }
 static void f_time(lv_event_t *e) { (void)e; open_dlg(1); }
 static void rem_pick(int k, void *ud) { (void)ud; s_ev.remind = REM_V[k]; ed_draw(); }
 static void rep_pick(int k, void *ud) { (void)ud; s_ev.repeat = k; ed_draw(); }
-static void f_rem(lv_event_t *e) { (void)e; kui_menu(170, 120, REM_L, NULL, 5, -1, rem_pick, NULL); }
+static void f_rem(lv_event_t *e) { (void)e; kui_menu(170, 12, REM_L, NULL, 7, -1, rem_pick, NULL); }
 static void f_rep(lv_event_t *e) { (void)e; kui_menu(170, 120, REP_L, NULL, 4, -1, rep_pick, NULL); }
 static void save_cb(lv_event_t *e)
 {
@@ -300,7 +301,7 @@ static void ed_draw(void)
     lv_obj_t *fd = field(row, "cal", "日期", b, false, f_date); lv_obj_set_flex_grow(fd, 6);
     snprintf(b, sizeof b, "%02d:%02d", s_ev.hh, s_ev.mm);
     lv_obj_t *ft = field(row, "clock", "时间", b, false, f_time); lv_obj_set_flex_grow(ft, 5);
-    int ri = 0; for (int i = 0; i < 5; i++) if (REM_V[i] == s_ev.remind) ri = i;
+    int ri = 0; for (int i = 0; i < 7; i++) if (REM_V[i] == s_ev.remind) ri = i;
     lv_obj_t *r1 = kui_row(s_eb, "bell", "提醒", REM_L[ri], false, f_rem, NULL); lv_obj_set_style_radius(r1, 16, 0);
     lv_obj_t *r2 = kui_row(s_eb, "refresh", "重复", REP_L[s_ev.repeat], false, f_rep, NULL); lv_obj_set_style_radius(r2, 16, 0);
     lv_obj_set_style_margin_top(r2, -4, 0);   /* 原型：提醒/重复两行间距 2px */
