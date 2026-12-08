@@ -103,6 +103,24 @@ bool sim_http_debug(const char *path, const char *query, char *out, size_t cap)
         const kui_page_def_t *pg = page_by_id(v); if (pg) { nav_home(); step(400); if (strcmp(v, "desktop")) { nav_go(pg, (void *)prm, VIA_SUB); step(600); } }
         snprintf(out, cap, "{\"ok\":%s}", pg ? "true" : "false"); return true;
     }
+    if (!strcmp(path, "/__sim/labels")) {   /* 当前屏幕（含浮层）上所有可见文字标签，JSON 数组 —— 端到端断言「设备上显示的是什么」 */
+        cJSON *a = cJSON_CreateArray(); lv_obj_t *roots[2] = {lv_screen_active(), lv_layer_top()};
+        for (int r = 0; r < 2; r++) { lv_obj_t *st[512]; int n = 0; st[n++] = roots[r];
+            while (n) { lv_obj_t *o = st[--n]; if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
+                if (lv_obj_check_type(o, &lv_label_class)) cJSON_AddItemToArray(a, cJSON_CreateString(lv_label_get_text(o)));
+                for (int i = (int)lv_obj_get_child_count(o) - 1; i >= 0 && n < 512; i--) st[n++] = lv_obj_get_child(o, i); } }
+        char *j = cJSON_PrintUnformatted(a); cJSON_Delete(a); snprintf(out, cap, "%s", j ? j : "[]"); free(j); return true;
+    }
+    if (!strcmp(path, "/__sim/fontcheck")) {   /* 字号 l / xl 的字库完整性：r13 有的字，r15 / r16（含 .fallback）都必须有 */
+        extern const lv_font_t kobi_font_r13, kobi_font_r15, kobi_font_r16; lv_font_glyph_dsc_t g; int n13 = 0, m15 = 0, m16 = 0; unsigned first15 = 0, first16 = 0;
+        for (uint32_t cp = 0x20; cp < 0x10000; cp++) {
+            if (!lv_font_get_glyph_dsc(&kobi_font_r13, &g, cp, 0) || g.is_placeholder) continue;
+            n13++;
+            if (!lv_font_get_glyph_dsc(&kobi_font_r15, &g, cp, 0) || g.is_placeholder) { if (!m15++) first15 = cp; }
+            if (!lv_font_get_glyph_dsc(&kobi_font_r16, &g, cp, 0) || g.is_placeholder) { if (!m16++) first16 = cp; }
+        }
+        snprintf(out, cap, "{\"r13\":%d,\"missing15\":%d,\"missing16\":%d,\"first15\":%u,\"first16\":%u}", n13, m15, m16, first15, first16); return true;
+    }
     if (!strcmp(path, "/__sim/remind")) { extern void calendar_remind_check(void); calendar_remind_check(); step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }   /* 立即做一次日程到点检查 */
     return false;
 }

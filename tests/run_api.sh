@@ -18,21 +18,23 @@ P1=${API_PORT:-18790}; P2=$((P1 + 1)); P3=$((P1 + 2))
 PIDS=""
 cleanup() { for p in $PIDS; do kill $p 2>/dev/null || true; done; }
 trap cleanup EXIT
+# 跑一个检查：成功只打最后一行（汇总），失败打全量输出并让整个脚本失败（管道 | tail 会吞掉退出码，r4.0 修正）
+run1() { o=$1; shift; if "$@" > "$o" 2>&1; then tail -1 "$o"; else cat "$o"; echo "✗ 失败：$*"; exit 1; fi; }
 wait_up() { i=0; while [ $i -lt 60 ]; do $PY -c "import socket,sys; s=socket.socket(); s.settimeout(.3); sys.exit(0 if s.connect_ex(('127.0.0.1',$1))==0 else 1)" && return 0; sleep 0.2; i=$((i+1)); done; echo "端口 $1 没起来"; return 1; }
 $PY protocol/mock_server.py --port $P1 --fast > build-host/api_mock.out 2>&1 & PIDS="$PIDS $!"
 rm -rf build-host/apidata
 ./build-host/test_api_dbg serve $P2 build-host/apidata > build-host/api_host.out 2>&1 & PIDS="$PIDS $!"
 wait_up $P1; wait_up $P2
-echo "[一致性] mock_server.py"; $PY protocol/api_conformance.py http://127.0.0.1:$P1 --dump build-host/conf_mock.json | tail -1
-echo "[一致性] 主机端 kapi";     $PY protocol/api_conformance.py http://127.0.0.1:$P2 --dump build-host/conf_host.json | tail -1
+echo "[一致性] mock_server.py"; run1 build-host/conf_mock.out $PY protocol/api_conformance.py http://127.0.0.1:$P1 --dump build-host/conf_mock.json
+echo "[一致性] 主机端 kapi";     run1 build-host/conf_host.out $PY protocol/api_conformance.py http://127.0.0.1:$P2 --dump build-host/conf_host.json
 LOGS="build-host/conf_mock.json build-host/conf_host.json"
 if [ -x build-sim/kobi_sim ]; then
   rm -rf build-host/simdata-http
   KOBI_SIM_DATA=build-host/simdata-http ./build-sim/kobi_sim --http $P3 build-host/sim-http-shots > build-host/api_sim.out 2>&1 & PIDS="$PIDS $!"
   wait_up $P3
-  echo "[一致性] 模拟器 kobi_sim --http"; $PY protocol/api_conformance.py http://127.0.0.1:$P3 --dump build-host/conf_sim.json | tail -1
+  echo "[一致性] 模拟器 kobi_sim --http"; run1 build-host/conf_sim.out $PY protocol/api_conformance.py http://127.0.0.1:$P3 --dump build-host/conf_sim.json
   LOGS="$LOGS build-host/conf_sim.json"
-  echo "[端到端] 模拟器设置生效"; KOBI_SIM_DATA=build-host/simdata-http $PYS tests/sim_api_effects.py http://127.0.0.1:$P3 build-host/api-effects | tail -1
+  echo "[端到端] 模拟器设置生效"; export KOBI_SIM_DATA=build-host/simdata-http; run1 build-host/api_effects.out $PYS tests/sim_api_effects.py http://127.0.0.1:$P3 build-host/api-effects
 else
   echo "（未构建模拟器，跳过模拟器一致性与端到端；先运行 python3 sim/build_sim.py）"
 fi

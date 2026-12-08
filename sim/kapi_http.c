@@ -116,7 +116,7 @@ static void *conn(void *arg)
     while ((long)got < clen) { ssize_t k = recv(fd, body + got, (size_t)clen - got, 0); if (k <= 0) break; got += (size_t)k; }
     body[got] = 0;
     extern bool sim_http_debug(const char *path, const char *query, char *out, size_t cap) __attribute__((weak));
-    char dbg[1024];
+    char dbg[16384];
     if (!strncmp(target, "/__sim/", 7) && sim_http_debug) { L(); bool ok = sim_http_debug(target, q, dbg, sizeof dbg); U(); if (ok) respond(fd, 200, NULL, dbg, strlen(dbg), NULL); else respond(fd, 404, NULL, "{}", 2, NULL); }
     else if (!strcmp(target, "/__mock/code")) {
         L(); const char *c = kapi_debug_pair_code(); char o[64]; if (c) snprintf(o, sizeof o, "{\"code\":\"%s\"}", c); else snprintf(o, sizeof o, "{\"code\":null}"); U();

@@ -131,7 +131,75 @@ rq('DELETE', '/api/v1/ai/providers/deepseek')
 # 语音设置 → 设备语音页
 patch('voice', {'ttsVoice': 'longwan_v3', 'continuous': False}); page('voicechat'); shot('18-device-voice')
 s, j = rq('GET', '/api/v1/settings/voice'); ok('语音设置回读', j['values']['ttsVoice'] == 'longwan_v3' and j['values']['continuous'] is False)
-rq('POST', '/api/v1/settings/reset', {'groups': ['display', 'kobi', 'clock', 'notify', 'device', 'voice']})
+
+# ================= r4.0 五项设置：字号 / NTP / 语速 / 提醒方式 / 温度单位 =================
+import math
+def labels():   # 省略号模式（LONG_DOT）的标签在内存里可能截在多字节字符中间：按 replace 解码
+    with urllib.request.urlopen(B + '/__sim/labels', timeout=30) as x: return json.loads(x.read().decode('utf-8', 'replace'))
+def cround(x): return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))   # 与固件一致：四舍五入远离 0
+# 先把这五项所在的组恢复默认（前面的一致性用例会改它们）
+rq('POST', '/api/v1/settings/reset', {'groups': ['display', 'clock', 'voice', 'sched', 'weather', 'notify']})
+s0 = st(); ok('五项默认：字号 m、NTP 开、语速 1 倍、提醒 both、摄氏', s0['fontBody'] == 13 and s0['ntp'] is True and abs(s0['ttsRate'] - 1) < 1e-6 and s0['remindWay'] == 0 and s0['unit'] == 'c', s0)
+# 字号：l / xl 用的 r15 / r16 只含常用字，其余走 .fallback（r15x / r16x）—— r13 有的字一个都不能缺
+fc = rq('GET', '/__sim/fontcheck', auth=False)[1]
+ok(f"字库完整：r13 的 {fc['r13']} 字在 r15 / r16（含回退）里都有", fc['r13'] > 6000 and fc['missing15'] == 0 and fc['missing16'] == 0, fc)
+NOTE = '字号测试\n丁丈丐丑丕丘：这些字只在回退字库里'
+s, n = rq('POST', '/api/v1/notes', {'text': NOTE}); nid = n['id']
+page(f'noteEdit:{nid}'); f0 = shot('19-note-font-m'); s0 = st()
+ok('字号默认 m：正文 13 / 气泡 12（与 r3 相同）', s0['fontBody'] == 13 and s0['fontBubble'] == 12 and s0['top'] == 'noteEdit', s0)
+BODY = (0, 76, 320, 240)
+for fs, body, bub in (('s', 12, 11), ('l', 15, 13), ('xl', 16, 15)):
+    patch('display', {'fontSize': fs}); im = shot(f'20-note-font-{fs}'); s1 = st()
+    ok(f'字号 {fs}：正文 {body} / 气泡 {bub}，正在编辑的便签原地重排', s1['fontBody'] == body and s1['fontBubble'] == bub and s1['top'] == 'noteEdit' and region(im, BODY) != region(f0, BODY), s1)
+    if fs == 'xl':
+        ok('字号 xl：行高变大（16px 字体）', s1['fontBodyLine'] > s0['fontBodyLine'], (s0['fontBodyLine'], s1['fontBodyLine']))
+        ok('字号 xl：便签正文照常显示（含回退字库里的字）', any('丁丈丐丑丕丘' in t for t in labels()), labels())
+patch('display', {'fontSize': 'm'}); f2 = shot('21-note-font-back-m')
+ok('字号改回 m：便签正文与原样逐像素一致', region(f2, BODY) == region(f0, BODY))
+rq('DELETE', f'/api/v1/notes/{nid}')
+# NTP
+page('desktop')
+ok('NTP 默认开（SNTP 在跑）', st()['ntp'] is True)
+patch('clock', {'ntp': False}); s1 = st(); ok('关掉 NTP → 设备停止 SNTP、只用 RTC', s1['ntp'] is False, s1)
+ok('NTP 设置回读', rq('GET', '/api/v1/settings/clock')[1]['values']['ntp'] is False)
+n0 = st()['ntpStarts']; patch('clock', {'ntp': True}); s1 = st()
+ok('打开 NTP → SNTP 重新启动（立即校时一次）', s1['ntp'] is True and s1['ntpStarts'] == n0 + 1, s1)
+patch('clock', {'ntp': True}); ok('重复打开不重复启动', st()['ntpStarts'] == n0 + 1)
+# 语速：2^((speed−50)/50)
+for sp, rate in ((100, 2.0), (0, 0.5), (75, 1.41), (25, 0.71), (50, 1.0)):
+    patch('voice', {'ttsSpeed': sp}); r = st()['ttsRate']
+    ok(f'语速 {sp} → 语音管线 rate {rate}', abs(r - rate) < 1e-6, r)
+# 提醒方式：日程到点（模拟时钟 14:36，日程 14:40 提前 5 分钟 → 已到提醒时间）
+rq('GET', '/__sim/time?v=14:36', auth=False); page('desktop')
+def remind_case(way, title):
+    patch('sched', {'remindWay': way})
+    s, e = rq('POST', '/api/v1/calendar', {'title': title, 'date': '2026-12-06', 'time': '14:40', 'remind': 5, 'repeat': 'none'})
+    b0 = st()['beeps']; seq = events_since(0)['seq']
+    rq('GET', '/__sim/remind', auth=False); time.sleep(0.2)
+    ev = events_since(seq)['events']; b1 = st()['beeps']
+    face = any(x['type'] == 'status' and x['data'].get('expression') == 'surprised' for x in ev)
+    lb = labels(); shown = any(title in t for t in lb)
+    rq('DELETE', f"/api/v1/calendar/{e['id']}"); time.sleep(3.5)   # 等横幅收起
+    return face, b1 - b0, shown
+f, b, sh = remind_case('both', '站会A'); ok('提醒方式 both：表情 + 提示音 + 横幅', f and b == 1 and sh, (f, b, sh))
+f, b, sh = remind_case('face', '站会B'); ok('提醒方式 face：只表情、不响', f and b == 0 and sh, (f, b, sh))
+f, b, sh = remind_case('sound', '站会C'); ok('提醒方式 sound：只响、不做表情', (not f) and b == 1 and sh, (f, b, sh))
+patch('notify', {'dnd': True, 'dndAllowAlarm': False})
+f, b, sh = remind_case('both', '站会D'); ok('勿扰且不放行提醒：表情、提示音都不出', (not f) and b == 0, (f, b, sh))
+patch('notify', {'dnd': False, 'dndAllowAlarm': True}); patch('sched', {'remindWay': 'both'})
+# 温度单位：°F 先换算再四舍五入
+w = rq('GET', '/api/v1/weather')[1]
+page('weather'); wc = shot('22-weather-c'); lc = labels()
+ok('°C：天气页最高 / 最低按摄氏四舍五入', f"最高 {cround(w['todayMax'])}°" in lc and f"最低 {cround(w['todayMin'])}°" in lc and str(cround(w['temp'])) in lc, (w.get('temp'), w.get('todayMax'), lc[:12]))
+patch('weather', {'unit': 'f'}); wf = shot('23-weather-f'); lf = labels(); F = lambda c: cround(c * 9 / 5 + 32)
+ok('°F：当前温度、最高、最低先换华氏再四舍五入', st()['unit'] == 'f' and str(F(w['temp'])) in lf and f"最高 {F(w['todayMax'])}°" in lf and f"最低 {F(w['todayMin'])}°" in lf, lf[:12])
+hrs = [h for h in w.get('hours', [])][:1]
+ok('°F：逐小时 / 逐日也换算', all(f"{F(h['temp'])}°" in lf for h in hrs) and all(f"{F(d['max'])}°" in lf for d in w.get('days', [])[:1]), lf)
+ok('API 里的天气数据仍是摄氏（单位只影响显示）', abs(rq('GET', '/api/v1/weather')[1]['todayMax'] - w['todayMax']) < 1e-9)
+patch('weather', {'unit': 'c'}); wc2 = shot('24-weather-back-c')
+ok('改回 °C：天气页与原样逐像素一致', list(wc2.get_flattened_data()) == list(wc.get_flattened_data()))
+
+rq('POST', '/api/v1/settings/reset', {'groups': ['display', 'kobi', 'clock', 'notify', 'device', 'voice', 'sched', 'weather']})
 page('desktop')
 rq('DELETE', '/api/v1/pair')
 print(f'{N} 项，失败 {len(FAIL)}')
