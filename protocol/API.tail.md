@@ -220,3 +220,9 @@ App 本地设置（不进设备）：
 ## CHANGELOG
 
 - v1（2026-12-07，r4.0）：首个冻结版本。
+- v1 兼容补充（2026-12-08，r4.0）：只把已有行为写明，`proto` 仍为 1，字段与路径不变，旧 App 不受影响。
+  - **不支持的取值**（`spec.py` 的 `KNOWN_UNSUPPORTED`）：App 原型里出现过、本设备不支持的取值，提交时返回 `400 unsupported`（`field` = `组.键`），而不是 `bad_value`，App 据此隐藏选项：
+    `display.theme` = `auto`（深浅色手动选择）；`clock.face` = `analog`（设备只保留数字时钟）；`weather.source` = `qweather`（和风需另配 Key，固件未接）；`voice.wakeWord` = `hi` / `hey` / `kk`（ESP32-C5 不能自定义唤醒词）。
+  - **角色装饰名称**（`spec.py` 的 `DECOS`）：`capabilities.labels["kobi.deco"]` 是按 `kobi.deco` 下标排列的 10 个名称：0 `无`、1 `消防帽`、2 `辣椒`、3 `竹蜻蜓`、4 `牛仔帽`、5 `小黄鸭`、6 `水花`、7 `铅笔`、8 `小白猫`、9 `围巾`。
+  - **日程**（§11）：对外字段不变（`date` / `time` / `remind` / `repeat` 字符串）。设备读档时隔离的损坏条目不出现在列表里，按 id 访问返回 `404 not_found`。备份里的 `events.json` 是设备内部格式（`repeat` 为 0..3）；恢复时设备也接受 `repeat` 写成 `none` / `daily` / `weekly` / `monthly`。
+  - **请求体超限**（§0）：设备先读完并丢弃请求体，再回 `413 too_large`，客户端不会在发送途中被断开。
