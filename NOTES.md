@@ -1,6 +1,52 @@
 # Kobi OS 固件 r4.0 · 状态说明
 
-(r4.0 段落见下方；以下保留 r3.2 与 r4 语音分支各自的说明)
+> **未真机验证。** r4.0 的全部结论来自主机单元测试、无头模拟器和本地 mock 服务器；没有上过板，没有和真实 DashScope / DeepSeek / 手机 App 联调。
+
+## r4.0 是什么
+
+r4.0 = r3.2（对照原型逐页修界面）+ r4 语音（voice 分支）+ **设备管理协议 v1**（手机 App `bond.zzion.kobi` 通过局域网管理设备）。
+
+- **协议**（`protocol/API.md`，冻结副本 `/workspace/kobi-protocol/`）：mDNS `_kobi._tcp` 发现；屏幕 6 位码配对换令牌（PBKDF2 + HMAC，令牌与 Key 都不以明文上网）；11 组设置、闹钟、便签、日程、星星（记忆）、白日梦、通知转发、天气、Wi-Fi / 蓝牙、备份恢复、OTA 推送、自检、事件通道（HTTP 轮询 + WebSocket）。同一套用例 `protocol/api_conformance.py` 打 mock、主机端 kapi、模拟器三份，记录逐条相同。
+- **设备侧生效**（`components/kobi_ui/src/kapi_dev.c`）：App 改设置立即作用到设备（亮度、主题、壁纸、时区、时钟样式、勿扰时段、息屏时钟、装饰、语音……），设备上改的也推回 App（`settings.changed`，source=device）。
+- **五项设置真正生效**：字号 s/m/l/xl（正文 12/13/15/16，l/xl 用 r15/r16 + 回退字库 r15x/r16x，r13 的 6917 字一个不缺；m 与 r3 逐像素相同）；NTP 开关（关掉只用 RTC，打开立即校时一次）；语速 rate = 2^((speed−50)/50)；日程提醒方式 both/face/sound（勿扰且不放行提醒时都不出）；温度单位 °F（先换算再四舍五入，API 里的天气数据仍是摄氏）。
+- **闹钟页**（新）、配对码浮层、闹钟响铃浮层、12 小时制时钟、息屏时钟。
+- **NVS 迁移** `kapi_migrate`：读 `x_schema`；旧 `tz`（分钟偏移）换算成协议时区 `x_tz`；熄屏秒数、maxTokens 对齐协议档位；读入越界一律回默认。r2 / r3 / r3.1 / r3.2 四份真实键集 fixture（`tests/data/nvs/`）逐键核对：旧键全保留、值不变（档位对齐除外）、二次迁移不动。
+
+## r4.0 本轮修复（2026-12-08）
+
+1. **App 新建的日程被设备隔离、到点不提醒**（真 bug）：kapi 往 `events.json` 写 `{y,m,d,hh,mm}`，设备 `sch_parse` 只认 `date` / `time` 字符串，整条进隔离区（`_bad`）。现在文件统一存设备格式 `{id,title,date,time,remind,repeat(0..3),fired}`；`mk_cal` 的变更比较按 date/time/remind/repeat；兼容旧写法：kapi 读档和设备 `sch_parse` 都认旧数字格式与协议写法的 repeat 字符串，因此被隔离过的条目能恢复；真正坏的条目继续隔离，并且不给 App 看（404）。
+2. **版本号不再被设备整档保存打乱**：条目内容 hash 改为与键顺序无关，设备 `sch_to_json` 重写日程（键顺序与 kapi 不同）、写 `fired` 都不改 `ver`、不推 `calendar.changed`。
+3. **mDNS TXT 补 `paired=0|1`**（协议 §1 写了，设备漏了）：配对 / 解除时更新。
+4. **测试脚本退出码**：`tests/run_api.sh` 改用 `run1`，失败打印全量输出并以非 0 退出（之前 `| tail -1` 吞掉退出码）。改完暴露出 mock_server 在请求体超限时不读完请求体就关连接（客户端偶发 Broken pipe），已修，与设备、模拟器一致。
+5. **°F 端到端**：先打开天气页触发拉取，等 API 有数据再取基准值。
+
+## r4.0 验证结果（2026-12-08，HEAD 见 `tests/last_run.txt`）
+
+- 目标板干净重编（`idf.py -B <新目录> reconfigure build`，IDF v5.5.4，esp32c5）：**app 0x916110 = 9,527,568 B，占 10 MiB 应用分区 90.86%**（上限 92%），余 958,192 B；bootloader 0x5B00（余 5%）。比修日程 / mDNS 前（9,525,440 B，90.84%）多 2,128 B。r3.2 为 7,614,560 B（73%）；增量主要是语音（ESP-SR/esp-dl + WakeNet 模型）与 r15x/r16x 回退字库。编译告警只有第三方 `pedrominatel__shtc3` 一处 unused variable（历来如此）。
+- 主机测试（`sh tests/run_tests.sh`，退出码 0，且确认退出码真实反映结果，见下）：
+  - test_core 171 项 0 失败；r3 回归 40 个用例 453 项检查 0 失败（新增 `t40_sched_legacy_kapi_format`）；test_voice 151 项 0 失败（连本地 mock 端到端）。
+  - 协议：`test_api unit` 78 项；日程文件格式（主机 kapi + 设备 `sch_parse`）19 项；一致性 `api_conformance.py` 打 mock / 主机 kapi / 模拟器各 226 项 0 失败，三份记录逐条相同；模拟器端到端 77 项 0 失败（含日程 10 项、°F 6 项、mDNS paired 3 项）。
+  - 退出码：`run_api.sh` 用 `run1` 包每个检查（失败打印全量并 `exit 1`），故意让检查失败时脚本返回 1（已验证）；`run_tests.sh` 原先的 `trap 'kill $MOCK' EXIT` 在 `set -e` 下会让全部通过时也返回 1，已改为 `|| true`，现在通过返回 0、失败返回非 0。
+  - 一次在机器满载（同时有 APK 构建）时，test_voice 前两个场景超时失败（状态 C→E）；空载下单独连跑 3 次、全量 2 次都 0 失败，判断是负载下 mock 响应慢触发设备侧 6 秒超时，不是代码问题。
+- 无阴影审计（`sim/audit.py`）：**134 个界面状态，6023 个对象，阴影 / 光晕 / 描边违规 0 处**；自检（故意插入阴影 + 聚焦描边）能查出。
+- 对照分数（公平对照，`sim/scores/r4.0.json`，44 页 × 浅深）：**浅色平均 9.06（r3.2 9.07）、深色平均 10.06（r3.2 10.06）；超过 18 分 0 页；与 r3.2 逐页比无一页回退**（关于设备 15.96→15.76 / 15.85→15.66 略降，其余相同）；最高 16.58 / 17.70（存储）。对照图 `compare-r4.0.png`、`compare-r4.0-dark.png`（右上角括号为 r3.2 分数）。
+
+## 已知未做 / 待用户决定
+
+- **`sched.remindLead` 暂不接**：协议里有这个设置（新建日程打开提醒时的默认提前分钟，默认 10），设备能存能读，但设备上新建日程时还没用它做默认值；提醒按每条日程自己的 `remind`。
+- 深色模式 Kobi 颜色仍未定（问过三次）；桌面提亮方案 B、BOOT 长按翻转、铅笔装饰是否挡眼、日程重复规则边界，仍待用户决定。
+- 日程隔离区里真正坏的条目没有界面可以查看 / 修复，只保留在档里不丢。
+
+## r4.0 未真机验证的部分（第一次上板逐项确认）
+
+- 协议链路：mDNS 广播（含 `paired` TXT）、HTTP 常开 + WebSocket、配对码浮层、手机配网热点（WPA2）、超限请求体由 esp_http_server 丢弃后回 413。
+- OTA 推送：签名校验、写分区、回滚与健康检查确认；**签名用开发密钥**（`tools/ota_keys/dev_private.pem`，不进 git），正式发布前必须换。
+- 五项设置在真机上的效果：r15/r16 字号的排版与刷屏、SNTP 开关、TTS 语速（服务端 rate）、提示音、°F 显示。
+- 语音全链路（DashScope / DeepSeek / Qwen-Omni）、唤醒词、录放音（ES8311）。
+- NVS 迁移只用四份 fixture 在主机上验证，没有拿真实旧版本板子升级过。
+- 未开 Flash 加密、NVS 加密、Secure Boot。
+
+---
 
 ## r4 语音分支（已合并进 r4.0）
 
@@ -131,8 +177,9 @@ Kobi 和所有界面不使用阴影、光晕、聚焦描边。`sim/audit.py` 在
 - `components/kobi_ui/`：页面、Kobi 引擎、主题、字体、图标
 - `components/kobi_core/`：与硬件无关的逻辑（设置、天气、AI 配置与请求、聊天记录、拼音、计算器），主机测试覆盖
 - `sim/`：无头模拟器（`build_sim.py`、`shots.py`、`score.py`、`compare.py`、`audit.py`）
-- `tests/run_tests.sh`：主机单元测试
+- `tests/run_tests.sh`：主机测试全量（test_core、r3 回归、test_voice、`tests/run_api.sh`）；`tests/run_api.sh`：协议单测、日程文件格式、三方一致性、模拟器端到端
+- `protocol/`：设备管理协议 v1（`API.md` 由 `gen_docs.py` 从 `API.head.md` + `spec.py` + `API.tail.md` 生成）、`mock_server.py`、`api_conformance.py`
 - `tools/`：字体、图标、拼音、产物、交互清单生成脚本
 - `docs/INTERACTIONS-r2.md`：逐页交互清单（r2）
 - `docs/REVIEW-r3.md`：审查报告逐条处理表
-- `dist/r3/`：r3.x 烧录产物（当前为 r3.2，见 FLASHING.md）；旧版在 `dist/r1/`、`dist/r2/`
+- `dist/r3/`：r3.x 烧录产物记录（r3.2）；旧版在 `dist/r1/`、`dist/r2/`。r4.0 产物用 `KOBI_DIST=<目录> python tools/make_dist.py <构建目录>` 生成（发布记录 `dist/r4/RELEASE-r4.0.json`、`dist/r4/SHA256SUMS.txt` 入库）
