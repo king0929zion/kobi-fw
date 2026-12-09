@@ -23,6 +23,7 @@ void hal_esp_post_ui(void);
 void hal_boot_begin(void);
 void hal_boot_stage(int stage);
 bool hal_boot_safe_mode(void);
+void hal_health_degrade(uint32_t bit);   /* r4.1：可选外设初始化失败 → /info.health.degraded（不阻止 OTA 确认） */
 
 static bool read_flip(void)
 {
@@ -78,12 +79,12 @@ void app_main(void)
     }
     hal_boot_stage(BS_AUDIO);
     bsp_board_pa_set(false);
-    if (!bsp_audio_codec_speaker_init()) ESP_LOGW(TAG, "ES8311 不可用");
+    if (!bsp_audio_codec_speaker_init()) { ESP_LOGW(TAG, "ES8311 不可用"); hal_health_degrade(8); }
     hal_boot_stage(BS_SENSORS);
-    if (bsp_rtc_init() != ESP_OK) ESP_LOGW(TAG, "PCF85063 不可用");
+    if (bsp_rtc_init() != ESP_OK) { ESP_LOGW(TAG, "PCF85063 不可用"); hal_health_degrade(4); }
     if (!safe) {
-        if (bsp_imu_init() != ESP_OK) ESP_LOGW(TAG, "QMI8658 不可用");
-        if (bsp_environment_init() != ESP_OK) ESP_LOGW(TAG, "SHTC3 不可用");
+        if (bsp_imu_init() != ESP_OK) { ESP_LOGW(TAG, "QMI8658 不可用"); hal_health_degrade(1); }
+        if (bsp_environment_init() != ESP_OK) { ESP_LOGW(TAG, "SHTC3 不可用"); hal_health_degrade(2); }
     } else ESP_LOGW(TAG, "安全模式：跳过可选传感器");
     hal_boot_stage(BS_WIFI);
     if (bsp_wifi_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi 驱动不可用");

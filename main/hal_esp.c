@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -645,6 +646,8 @@ bool hal_factory_reset(void)
     wifi_config_t c; if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) clean = false;
     DIR *d = opendir("/data"); if (d) { struct dirent *e; while ((e = readdir(d))) if (e->d_name[0] != '.') { clean = false; break; } closedir(d); }
     ESP_LOGW(TAG, "恢复出厂核对：%s", clean ? "通过" : "未通过");
+    /* r4.1：重置记录（协议 §3：重启后 hello.lastReset = {state, ts}；App 据此判断成功再忘记设备）。写在核对之后，不影响核对 */
+    { nvs_handle_t h3; if (nvs_open("kobi", NVS_READWRITE, &h3) == ESP_OK) { nvs_set_i32(h3, "x_freset", clean ? 1 : 2); nvs_set_i32(h3, "x_frts", (int32_t)time(NULL)); nvs_commit(h3); nvs_close(h3); } }
     if (clean) { vTaskDelay(pdMS_TO_TICKS(200)); esp_restart(); }
     return clean;
 }
@@ -686,13 +689,60 @@ static void boot_key(void *arg)
     }
 }
 
-/* ================= 初始化 ================= */
+/* ================= 初始化 · OTA 健康确认（r4.1，评审 §2「开机与升级」、协议 §12） =================
+ * 新固件（PENDING_VERIFY）开机 90 秒后检查：界面心跳（UI 线程 30 秒内调用过 hal_ui_heartbeat）、数据分区可读写（实际写读删一个探测文件）。
+ * 都通过 → 确认新版本；可选传感器（IMU / 温湿度 / RTC / 音频）初始化失败只记 degraded，不阻止确认。
+ * 界面无响应先再等 30 秒复查；仍不通过或数据分区只读 → 原因写进 NVS（kobiboot/hreason），标记无效并重启，bootloader 回滚到旧版本；
+ * 下一次开机 /info.health = {"ota":"rolled_back","reason":…}。不是 OTA 新固件（正常开机）时只记录状态，不做回滚。 */
 static esp_timer_handle_t s_health;
+static volatile uint32_t s_hb_tick;            /* 最近一次界面心跳（FreeRTOS tick） */
+static uint32_t s_degraded; static char s_hstate[16] = "pending", s_hreason[96];
+void hal_ui_heartbeat(void) { s_hb_tick = xTaskGetTickCount(); }
+void hal_health_degrade(uint32_t bit) { s_degraded |= bit; }   /* main.c：1 imu、2 env、4 rtc、8 audio（与 kapi_dev 的 degraded 名称表一致） */
+void hal_health_get(hal_health_t *h)
+{
+    memset(h, 0, sizeof *h);
+    snprintf(h->ota, sizeof h->ota, "%s", s_hstate); snprintf(h->reason, sizeof h->reason, "%s", s_hreason); h->degraded = s_degraded;
+}
+static void health_load(void)
+{
+    nvs_handle_t h; if (nvs_open("kobiboot", NVS_READWRITE, &h) != ESP_OK) return;
+    int32_t rb = 0; nvs_get_i32(h, "hrb", &rb);
+    if (rb) {   /* 上一次开机的新固件没通过健康检查、已回滚：本次开机报告一次 */
+        size_t n = sizeof s_hreason; if (nvs_get_str(h, "hreason", s_hreason, &n) != ESP_OK) s_hreason[0] = 0;
+        snprintf(s_hstate, sizeof s_hstate, "rolled_back"); nvs_set_i32(h, "hrb", 0); nvs_commit(h);
+    }
+    nvs_close(h);
+}
+static bool data_rw_ok(void)
+{
+    if (s_data_ro) return false;
+    const char *p = "/data/.health"; FILE *f = fopen(p, "w"); if (!f) return false;
+    bool ok = fputs("ok", f) >= 0; ok &= fclose(f) == 0;
+    char b[4] = ""; f = fopen(p, "r"); if (!f) return false; ok &= fgets(b, sizeof b, f) != NULL && !strcmp(b, "ok"); fclose(f);
+    remove(p); return ok;
+}
+static int s_health_round;
 static void health_cb(void *a)
 {
     (void)a;
-    hal_boot_healthy();
-    if (hal_ota_pending_verify()) { hal_ota_mark_valid(); ESP_LOGW(TAG, "新固件运行 90 秒无异常，已确认（取消回滚）"); }
+    bool pending = hal_ota_pending_verify();
+    bool ui_ok = (xTaskGetTickCount() - s_hb_tick) < pdMS_TO_TICKS(30000) && s_hb_tick != 0;
+    bool data_ok = data_rw_ok();
+    if (ui_ok && data_ok) {
+        hal_boot_healthy();
+        if (pending) { hal_ota_mark_valid(); ESP_LOGW(TAG, "新固件运行 %d 秒：界面响应、数据分区可读写，已确认（取消回滚）%s", 90 + 30 * s_health_round, s_degraded ? "；可选传感器降级" : ""); }
+        if (strcmp(s_hstate, "rolled_back")) snprintf(s_hstate, sizeof s_hstate, "confirmed");
+        return;
+    }
+    if (!ui_ok && data_ok && s_health_round++ == 0) { ESP_LOGW(TAG, "健康检查：界面 30 秒无心跳，30 秒后复查"); esp_timer_start_once(s_health, 30ULL * 1000000ULL); return; }
+    snprintf(s_hreason, sizeof s_hreason, "%s%s%s", !ui_ok ? "界面无响应" : "", !ui_ok && !data_ok ? "；" : "", !data_ok ? "数据分区不可写" : "");
+    ESP_LOGE(TAG, "健康检查未通过：%s", s_hreason);
+    if (!pending) { snprintf(s_hstate, sizeof s_hstate, "confirmed"); return; }   /* 不是新 OTA 固件：只记录原因，无可回滚 */
+    nvs_handle_t h;
+    if (nvs_open("kobiboot", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, "hrb", 1); nvs_set_str(h, "hreason", s_hreason); nvs_commit(h); nvs_close(h); }
+    ESP_LOGE(TAG, "新固件未通过健康检查，标记无效并回滚");
+    esp_ota_mark_app_invalid_rollback_and_reboot();
 }
 /* ================= r4 语音对话：给 kobi_voice 的音频操作（同一个 ES8311、同一把音频互斥量） ================= */
 #include "kv_port_esp.h"
@@ -728,6 +778,8 @@ void hal_esp_post_ui(void)
     if (g_set.bt_on && !s_boot.safe_mode) hal_ble_enable(true);
     xTaskCreate(boot_key, "bootkey", 3072, NULL, 3, NULL);
     hal_boot_stage(BS_RUNNING);
+    health_load();
+    if (!hal_ota_pending_verify() && strcmp(s_hstate, "rolled_back")) snprintf(s_hstate, sizeof s_hstate, "confirmed");
     esp_timer_create_args_t ta = {.callback = health_cb, .name = "health"};
     if (esp_timer_create(&ta, &s_health) == ESP_OK) esp_timer_start_once(s_health, 90ULL * 1000000ULL);
 }

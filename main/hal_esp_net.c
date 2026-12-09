@@ -538,62 +538,120 @@ bool hal_ota_pending_verify(void)
 #include "mdns.h"
 static httpd_handle_t s_httpd; static hal_web_req_t s_web_handler; static char s_code[8]; static bool s_softap;
 static esp_timer_handle_t s_web_tmr; static esp_netif_t *s_ap_netif; static char s_ap_pass[12];
-typedef struct { const char *method, *path, *body; char *resp; const char *ctype; int status; SemaphoreHandle_t done; } web_call_t;
-static void web_ui(void *p) { web_call_t *c = (web_call_t *)p; if (s_web_handler) s_web_handler(c->method, c->path, c->body, &c->resp, &c->ctype, &c->status); else { c->status = 404; c->resp = strdup("{\"err\":\"网页管理未开启\"}"); } xSemaphoreGive(c->done); }
+/* ---- r4.1：跨线程调用的生命周期（评审 §1「网络任务超时后界面任务继续使用已失效数据」、§4「read_body / api_any 总时限」）----
+ * 一次调用 = 一个堆上的 kcall（输入、输出都归它所有），引用计数 2：HTTP 任务一份、UI 线程一份。
+ * 谁最后放手谁释放（输入正文、输出正文、信号量、自身），因此「正常完成 / 投递失败 / 超时后 UI 晚完成」三条路径都只回收一次，
+ * UI 线程晚完成时写的也是仍然有效的 kcall，不会碰到 HTTP 任务已经退出的栈。 */
+typedef struct kcall {
+    int refs;                                  /* __atomic */
+    SemaphoreHandle_t done;
+    void (*run)(struct kcall *);               /* 在 UI 线程执行 */
+    /* /api/v1 */
+    kapi_req_t rq; kapi_resp_t rs;
+    char path[160], query[160], auth[96], conf[24], proto[8];
+    char *body; size_t blen;
+    /* r3 网页管理 */
+    const char *method; char *resp; const char *ctype; int status;
+    /* WebSocket 事件收集 */
+    char *ev[16]; int nev; uint32_t from, upto;
+} kcall_t;
+static kcall_t *kcall_new(void)
+{
+    kcall_t *c = (kcall_t *)calloc(1, sizeof *c); if (!c) return NULL;
+    c->done = xSemaphoreCreateBinary(); if (!c->done) { free(c); return NULL; }
+    c->refs = 2; return c;
+}
+static void kcall_unref(kcall_t *c)
+{
+    if (__atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL)) return;
+    free(c->body); free(c->rs.body); free(c->resp);
+    for (int i = 0; i < c->nev; i++) free(c->ev[i]);
+    vSemaphoreDelete(c->done); free(c);
+}
+static void kcall_ui(void *p) { kcall_t *c = (kcall_t *)p; c->run(c); xSemaphoreGive(c->done); kcall_unref(c); }
+/* 投递并等待；返回 true = UI 已完成（结果可读）。false = 投递失败或超时（调用方仍须 kcall_unref 一次） */
+static bool kcall_post_wait(kcall_t *c, int ms)
+{
+    if (!hal_ui_post(kcall_ui, c)) { kcall_unref(c); return false; }   /* UI 那份引用随投递失败一起放掉 */
+    return xSemaphoreTake(c->done, pdMS_TO_TICKS(ms)) == pdTRUE;
+}
 static const char *mname(int m) { return m == HTTP_POST ? "POST" : m == HTTP_DELETE ? "DELETE" : m == HTTP_PUT ? "PUT" : m == HTTP_PATCH ? "PATCH" : "GET"; }
+/* 读请求体：总时限 15 秒（协议 §13），单次 recv 超时由 httpd 的 recv_wait_timeout（5 秒）决定；超时 / 断开返回 NULL，
+ * 调用方返回 ESP_FAIL 让 httpd 关闭连接（408 不保证送达）。正文放 PSRAM。 */
+#define BODY_DEADLINE_MS 15000
 static char *read_body(httpd_req_t *r, size_t *len)
 {
     *len = 0; if (r->content_len <= 0) return NULL;
-    char *body = (char *)heap_caps_malloc(r->content_len + 1, MALLOC_CAP_SPIRAM); if (!body) return NULL;
-    int got = 0;
-    while (got < (int)r->content_len) { int n = httpd_req_recv(r, body + got, r->content_len - got); if (n == HTTPD_SOCK_ERR_TIMEOUT) continue; if (n <= 0) { free(body); return NULL; } got += n; }
+    char *body = (char *)heap_caps_malloc(r->content_len + 1, MALLOC_CAP_SPIRAM); if (!body) body = (char *)malloc(r->content_len + 1);
+    if (!body) return NULL;
+    int64_t t0 = esp_timer_get_time(); int got = 0;
+    while (got < (int)r->content_len) {
+        if ((esp_timer_get_time() - t0) / 1000 > BODY_DEADLINE_MS) { ESP_LOGW(TAG, "请求体读取超过 15 秒，关闭连接"); free(body); return NULL; }
+        int n = httpd_req_recv(r, body + got, r->content_len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) { free(body); return NULL; }
+        got += n;
+    }
     body[got] = 0; *len = (size_t)got; return body;
 }
-/* ---- /api/v1：投递到 UI 线程执行 kapi_handle ---- */
-typedef struct { kapi_req_t rq; kapi_resp_t rs; SemaphoreHandle_t done; } api_call_t;
-static void api_ui(void *p) { api_call_t *c = (api_call_t *)p; kapi_handle(&c->rq, &c->rs); xSemaphoreGive(c->done); }
 static const char *st_text(int st)
 {
-    switch (st) { case 200: return "200 OK"; case 201: return "201 Created"; case 202: return "202 Accepted"; case 400: return "400 Bad Request"; case 401: return "401 Unauthorized"; case 404: return "404 Not Found";
-    case 405: return "405 Method Not Allowed"; case 409: return "409 Conflict"; case 413: return "413 Payload Too Large"; case 423: return "423 Locked"; case 429: return "429 Too Many Requests"; case 504: return "504 Gateway Timeout"; case 507: return "507 Insufficient Storage"; default: return "500 Internal Server Error"; }
+    switch (st) { case 200: return "200 OK"; case 201: return "201 Created"; case 202: return "202 Accepted"; case 400: return "400 Bad Request"; case 401: return "401 Unauthorized";
+    case 403: return "403 Forbidden"; case 404: return "404 Not Found"; case 405: return "405 Method Not Allowed"; case 408: return "408 Request Timeout"; case 409: return "409 Conflict";
+    case 410: return "410 Gone"; case 413: return "413 Payload Too Large"; case 423: return "423 Locked"; case 428: return "428 Precondition Required"; case 429: return "429 Too Many Requests";
+    case 503: return "503 Service Unavailable"; case 504: return "504 Gateway Timeout"; case 507: return "507 Insufficient Storage"; default: return "500 Internal Server Error"; }
 }
+static void api_run(kcall_t *c) { kapi_handle(&c->rq, &c->rs); }
 static esp_err_t api_any(httpd_req_t *r)
 {
     if (r->content_len > KAPI_BODY_MAX) { httpd_resp_set_status(r, "413 Payload Too Large"); httpd_resp_set_type(r, "application/json"); httpd_resp_sendstr(r, "{\"error\":{\"code\":\"too_large\",\"message\":\"请求体超过 512 KiB\"}}"); return ESP_OK; }
-    char path[160], *q = NULL; snprintf(path, sizeof path, "%s", r->uri); char *qm = strchr(path, '?'); if (qm) { *qm = 0; q = qm + 1; }
-    char auth[96] = "", conf[24] = "";
-    httpd_req_get_hdr_value_str(r, "Authorization", auth, sizeof auth); httpd_req_get_hdr_value_str(r, "X-Kobi-Confirm", conf, sizeof conf);
-    size_t bl = 0; char *body = read_body(r, &bl);
-    if (r->content_len > 0 && !body) return ESP_FAIL;
-    api_call_t *c = calloc(1, sizeof *c);
-    c->rq = (kapi_req_t){mname(r->method), path, q, body, bl, auth[0] ? auth : NULL, conf[0] ? conf : NULL};
-    bool ok = true;
-    if (kapi_path_offthread(path)) kapi_handle(&c->rq, &c->rs);   /* 天气搜索：要联网，在 HTTP 任务里做，不卡 UI */
-    else { c->done = xSemaphoreCreateBinary(); hal_ui_post(api_ui, c); ok = xSemaphoreTake(c->done, pdMS_TO_TICKS(10000)) == pdTRUE; }
-    if (!ok) { httpd_resp_set_status(r, "504 Gateway Timeout"); httpd_resp_set_type(r, "application/json"); httpd_resp_sendstr(r, "{\"error\":{\"code\":\"timeout\",\"message\":\"设备没有响应\"}}"); free(body); return ESP_OK; }   /* c 由 UI 线程稍后完成：故意泄漏，避免悬空写 */
-    if (c->done) vSemaphoreDelete(c->done);
+    kcall_t *c = kcall_new();
+    if (!c) { httpd_resp_set_status(r, "503 Service Unavailable"); httpd_resp_set_type(r, "application/json"); httpd_resp_sendstr(r, "{\"error\":{\"code\":\"busy\",\"message\":\"设备内存不足\"}}"); return ESP_OK; }
+    snprintf(c->path, sizeof c->path, "%s", r->uri); char *qm = strchr(c->path, '?');
+    if (qm) { *qm = 0; snprintf(c->query, sizeof c->query, "%s", qm + 1); }
+    httpd_req_get_hdr_value_str(r, "Authorization", c->auth, sizeof c->auth); httpd_req_get_hdr_value_str(r, "X-Kobi-Confirm", c->conf, sizeof c->conf);
+    httpd_req_get_hdr_value_str(r, "X-Kobi-Proto", c->proto, sizeof c->proto);
+    c->body = read_body(r, &c->blen);
+    if (r->content_len > 0 && !c->body) { c->refs = 1; kcall_unref(c); return ESP_FAIL; }   /* 读超时 / 断开：关连接 */
+    c->rq = (kapi_req_t){mname(r->method), c->path, qm ? c->query : NULL, c->body, c->blen, c->auth[0] ? c->auth : NULL, c->conf[0] ? c->conf : NULL, c->proto[0] ? c->proto : NULL};
+    c->run = api_run;
+    bool ok;
+    if (kapi_path_offthread(c->path)) { api_run(c); c->refs = 1; ok = true; }   /* 天气搜索：要联网，在 HTTP 任务里做，不卡 UI */
+    else ok = kcall_post_wait(c, 10000);
+    if (!ok) {
+        httpd_resp_set_status(r, "504 Gateway Timeout"); httpd_resp_set_type(r, "application/json");
+        httpd_resp_sendstr(r, "{\"error\":{\"code\":\"timeout\",\"message\":\"设备没有响应\"}}");
+        kcall_unref(c); return ESP_OK;                                       /* UI 晚完成时由它释放 */
+    }
     httpd_resp_set_status(r, st_text(c->rs.status));
     httpd_resp_set_type(r, c->rs.ctype ? c->rs.ctype : "application/json");
     if (c->rs.xsize[0]) httpd_resp_set_hdr(r, "X-Kobi-Size", c->rs.xsize);
     httpd_resp_send(r, c->rs.body ? c->rs.body : "", c->rs.len);
-    free(c->rs.body); free(body); free(c);
+    kcall_unref(c);
     return ESP_OK;
 }
-/* ---- WebSocket 事件通道（最多 2 条） ---- */
+/* ---- WebSocket 事件通道（最多 2 条）----
+ * r4.1：hello 带 boot 与 pairWindow；每 20 秒 ping；发送超时 3 秒（httpd send_wait_timeout）即关闭该连接；
+ * 每条连接记下握手用的令牌，撤销（DELETE /pair、/clients/{id}）后 1 秒内由设备关闭。 */
 #define WSN 2
-static int s_ws_fd[WSN] = {-1, -1}; static uint32_t s_ws_seq;
+static int s_ws_fd[WSN] = {-1, -1}; static char s_ws_tok[WSN][96]; static uint32_t s_ws_seq;
+static void ws_close_slot(int i) { if (s_ws_fd[i] >= 0 && s_httpd) httpd_sess_trigger_close(s_httpd, s_ws_fd[i]); s_ws_fd[i] = -1; memset(s_ws_tok[i], 0, sizeof s_ws_tok[i]); }
 static esp_err_t ws_handler(httpd_req_t *r)
 {
     if (r->method == HTTP_GET) {
         char q[160] = "", tok[80] = "", auth[96] = "";
-        httpd_req_get_url_query_str(r, q, sizeof q); httpd_query_key_value(q, "token", tok, sizeof tok);
+        httpd_req_get_url_query_str(r, q, sizeof q); httpd_query_key_value(q, "token", tok, sizeof tok);   /* ?token= 只在 /ws 接受（旧 App） */
         httpd_req_get_hdr_value_str(r, "Authorization", auth, sizeof auth);
-        if (!kapi_token_ok(auth[0] ? auth : tok)) { httpd_sess_trigger_close(r->handle, httpd_req_to_sockfd(r)); return ESP_FAIL; }
+        const char *cred = auth[0] ? auth : tok;
+        if (!kapi_token_ok(cred)) { httpd_sess_trigger_close(r->handle, httpd_req_to_sockfd(r)); return ESP_FAIL; }
         int fd = httpd_req_to_sockfd(r), slot = -1;
         for (int i = 0; i < WSN; i++) if (s_ws_fd[i] < 0 || httpd_ws_get_fd_info(r->handle, s_ws_fd[i]) != HTTPD_WS_CLIENT_WEBSOCKET) { slot = i; break; }
         if (slot < 0) { httpd_sess_trigger_close(r->handle, fd); return ESP_FAIL; }
-        s_ws_fd[slot] = fd;
-        char hello[48]; snprintf(hello, sizeof hello, "{\"type\":\"hello\",\"seq\":%u}", (unsigned)kapi_seq());
+        s_ws_fd[slot] = fd; snprintf(s_ws_tok[slot], sizeof s_ws_tok[slot], "%s", cred);
+        char hello[160]; int left = kapi_pair_window_left();
+        char exp[12]; if (left < 0) snprintf(exp, sizeof exp, "null"); else snprintf(exp, sizeof exp, "%d", left);
+        snprintf(hello, sizeof hello, "{\"type\":\"hello\",\"seq\":%u,\"boot\":\"%s\",\"pairWindow\":{\"open\":%s,\"expiresIn\":%s}}",
+                 (unsigned)kapi_seq(), kapi_boot_id(), kapi_pair_window_is_open() ? "true" : "false", exp);
         httpd_ws_frame_t f = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)hello, .len = strlen(hello), .final = true};
         httpd_ws_send_frame(r, &f);
         if (!s_ws_seq) s_ws_seq = kapi_seq();
@@ -603,60 +661,76 @@ static esp_err_t ws_handler(httpd_req_t *r)
     if (f.len && f.len < 512) { uint8_t buf[512]; f.payload = buf; httpd_ws_recv_frame(r, &f, f.len); }
     return ESP_OK;
 }
-typedef struct { char *ev[16]; int n; uint32_t upto; SemaphoreHandle_t done; } ws_batch_t;
-static void ws_collect_ui(void *p)
+/* UI 线程：取新事件、核对每条连接的令牌是否仍有效（kapi 状态只在 UI 线程读） */
+static void ws_collect_run(kcall_t *c)
 {
-    ws_batch_t *b = (ws_batch_t *)p; uint32_t cur = kapi_seq(), from = s_ws_seq;
+    uint32_t cur = kapi_seq(), from = c->from;
+    if (cur < from) from = 0;                              /* 不会发生（同一次开机序号只增），保险 */
     if (cur > from + 16) from = cur - 16;
-    for (uint32_t q = from + 1; q <= cur && b->n < 16; q++) { const char *e = kapi_event_at(q); if (e) b->ev[b->n++] = strdup(e); }
-    b->upto = cur; xSemaphoreGive(b->done);
+    for (uint32_t q = from + 1; q <= cur && c->nev < 16; q++) { const char *e = kapi_event_at(q); if (e) { char *d = strdup(e); if (d) c->ev[c->nev++] = d; } }
+    c->upto = cur;
+    for (int i = 0; i < WSN; i++) if (s_ws_fd[i] >= 0 && !kapi_token_ok(s_ws_tok[i])) c->status |= 1 << i;   /* 已撤销 */
+}
+static void ws_send_all(const char *txt)
+{
+    for (int i = 0; i < WSN; i++) {
+        if (s_ws_fd[i] < 0) continue;
+        if (httpd_ws_get_fd_info(s_httpd, s_ws_fd[i]) != HTTPD_WS_CLIENT_WEBSOCKET) { s_ws_fd[i] = -1; continue; }
+        httpd_ws_frame_t f = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)txt, .len = strlen(txt), .final = true};
+        if (httpd_ws_send_frame_async(s_httpd, s_ws_fd[i], &f) != ESP_OK) ws_close_slot(i);   /* 发送失败 / 超时 3 秒：关闭，不拖累其他连接 */
+    }
 }
 static void ws_task(void *a)
 {
-    (void)a;
+    (void)a; int64_t last_ping = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         bool any = false; for (int i = 0; i < WSN; i++) if (s_ws_fd[i] >= 0) any = true;
         if (!any || !s_httpd) { s_ws_seq = 0; continue; }
-        ws_batch_t b = {0}; b.done = xSemaphoreCreateBinary(); hal_ui_post(ws_collect_ui, &b);
-        if (xSemaphoreTake(b.done, pdMS_TO_TICKS(2000)) != pdTRUE) { vTaskDelay(pdMS_TO_TICKS(2000)); vSemaphoreDelete(b.done); continue; }
-        vSemaphoreDelete(b.done); s_ws_seq = b.upto;
-        for (int k = 0; k < b.n; k++) {
-            for (int i = 0; i < WSN; i++) {
-                if (s_ws_fd[i] < 0) continue;
-                if (httpd_ws_get_fd_info(s_httpd, s_ws_fd[i]) != HTTPD_WS_CLIENT_WEBSOCKET) { s_ws_fd[i] = -1; continue; }
-                httpd_ws_frame_t f = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)b.ev[k], .len = strlen(b.ev[k]), .final = true};
-                if (httpd_ws_send_frame_async(s_httpd, s_ws_fd[i], &f) != ESP_OK) s_ws_fd[i] = -1;
-            }
-            free(b.ev[k]);
-        }
+        kcall_t *c = kcall_new(); if (!c) continue;
+        c->from = s_ws_seq; c->run = ws_collect_run;
+        if (!kcall_post_wait(c, 2000)) { kcall_unref(c); vTaskDelay(pdMS_TO_TICKS(1000)); continue; }   /* UI 忙：下一轮再取 */
+        s_ws_seq = c->upto;
+        for (int i = 0; i < WSN; i++) if (c->status & (1 << i)) { ESP_LOGW(TAG, "WebSocket 令牌已撤销，关闭连接"); ws_close_slot(i); }
+        for (int k = 0; k < c->nev; k++) ws_send_all(c->ev[k]);
+        int64_t now = esp_timer_get_time();
+        if (now - last_ping > 20 * 1000000LL) { last_ping = now; char pg[48]; snprintf(pg, sizeof pg, "{\"type\":\"ping\",\"seq\":%u}", (unsigned)c->upto); ws_send_all(pg); }
+        kcall_unref(c);
     }
 }
-/* ---- r3 配网/网页管理：非 /api/v1 路径，只在窗口期内、带 X-Kobi-Code ---- */
+/* ---- r3 配网/网页管理：非 /api/v1 路径，只在窗口期内、带 X-Kobi-Code ----
+ * r4.1：管理码错 5 次即关闭窗口（需在机身重新打开）；窗口到期后码失效（hal_web_stop 清空）。 */
+static int s_code_fail;
+static void web_run(kcall_t *c)
+{
+    if (s_web_handler) s_web_handler(c->method, c->path, c->body, &c->resp, &c->ctype, &c->status);
+    else { c->status = 404; c->resp = strdup("{\"err\":\"网页管理未开启\"}"); }
+}
+static void web_lock_ui(void *a) { (void)a; hal_web_stop(); extern void kui_toast(const char *); kui_toast("管理码错误次数过多，网页管理已关闭"); }
 static esp_err_t web_any(httpd_req_t *r)
 {
     if (!strncmp(r->uri, "/api/v1/", 8)) return api_any(r);
-    const char *method = mname(r->method);
     if (!s_web_handler) { httpd_resp_set_status(r, "404 Not Found"); httpd_resp_sendstr(r, "{\"err\":\"网页管理未开启\"}"); return ESP_OK; }
     char code[16] = "";
     bool open_path = !strcmp(r->uri, "/") || !strncmp(r->uri, "/?", 2) || !strcmp(r->uri, "/favicon.ico");
-    if (!open_path && (httpd_req_get_hdr_value_str(r, "X-Kobi-Code", code, sizeof code) != ESP_OK || strcmp(code, s_code))) {
+    if (!open_path && (httpd_req_get_hdr_value_str(r, "X-Kobi-Code", code, sizeof code) != ESP_OK || !s_code[0] || strcmp(code, s_code))) {
+        if (++s_code_fail >= 5) { s_code_fail = 0; s_code[0] = 0; hal_ui_post(web_lock_ui, NULL);
+            httpd_resp_set_status(r, "423 Locked"); httpd_resp_sendstr(r, "{\"err\":\"错误次数过多，网页管理已关闭，请在设备上重新打开\"}"); return ESP_OK; }
         httpd_resp_set_status(r, "403 Forbidden"); httpd_resp_sendstr(r, "{\"err\":\"配对码不正确\"}"); return ESP_OK;
     }
+    if (!open_path) s_code_fail = 0;
     if (r->content_len > 512 * 1024) { httpd_resp_set_status(r, "413 Payload Too Large"); httpd_resp_sendstr(r, "{\"err\":\"内容过大\"}"); return ESP_OK; }
-    size_t bl; char *body = read_body(r, &bl);
-    if (r->content_len > 0 && !body) return ESP_FAIL;
-    web_call_t c = {method, r->uri, body, NULL, "application/json", 200, xSemaphoreCreateBinary()};
-    hal_ui_post(web_ui, &c);
-    bool ok = xSemaphoreTake(c.done, pdMS_TO_TICKS(60000)) == pdTRUE;   /* 需要在设备上确认的请求最多等 60 秒 */
-    vSemaphoreDelete(c.done);
-    free(body);
-    if (!ok) { httpd_resp_set_status(r, "504 Gateway Timeout"); httpd_resp_sendstr(r, "{\"err\":\"设备没有响应\"}"); return ESP_OK; }
-    char st[24]; snprintf(st, sizeof st, "%d %s", c.status, c.status == 200 ? "OK" : "Error");
+    kcall_t *c = kcall_new(); if (!c) { httpd_resp_set_status(r, "503 Service Unavailable"); httpd_resp_sendstr(r, "{\"err\":\"设备内存不足\"}"); return ESP_OK; }
+    snprintf(c->path, sizeof c->path, "%s", r->uri); c->method = mname(r->method); c->ctype = "application/json"; c->status = 200; c->run = web_run;
+    c->body = read_body(r, &c->blen);
+    if (r->content_len > 0 && !c->body) { c->refs = 1; kcall_unref(c); return ESP_FAIL; }
+    bool ok = kcall_post_wait(c, 60000);   /* 需要在设备上确认的请求最多等 60 秒 */
+    if (!ok) { httpd_resp_set_status(r, "504 Gateway Timeout"); httpd_resp_sendstr(r, "{\"err\":\"设备没有响应\"}"); kcall_unref(c); return ESP_OK; }
+    char st[24]; snprintf(st, sizeof st, "%d %s", c->status, c->status == 200 ? "OK" : "Error");
     httpd_resp_set_status(r, st);
-    httpd_resp_set_type(r, c.ctype ? c.ctype : "application/json");
-    httpd_resp_send(r, c.resp ? c.resp : "", c.resp ? HTTPD_RESP_USE_STRLEN : 0);
-    free(c.resp);
+    httpd_resp_set_type(r, c->ctype ? c->ctype : "application/json");
+    httpd_resp_send(r, c->resp ? c->resp : "", c->resp ? HTTPD_RESP_USE_STRLEN : 0);
+    kcall_unref(c);
     return ESP_OK;
 }
 static bool srv_ensure(void)
@@ -664,6 +738,7 @@ static bool srv_ensure(void)
     if (s_httpd) return true;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard; cfg.stack_size = 10240; cfg.max_uri_handlers = 8; cfg.max_open_sockets = 5; cfg.lru_purge_enable = true;
+    cfg.send_wait_timeout = 3; cfg.recv_wait_timeout = 5;   /* r4.1：WebSocket 发送 3 秒超时即关闭；单次读 5 秒（总时限见 read_body） */
     if (httpd_start(&s_httpd, &cfg) != ESP_OK) { s_httpd = NULL; return false; }
     httpd_uri_t ws = {.uri = "/api/v1/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true};
     httpd_register_uri_handler(s_httpd, &ws);
@@ -672,12 +747,19 @@ static bool srv_ensure(void)
     static bool task; if (!task) { task = true; xTaskCreate(ws_task, "kapi_ws", 4096, NULL, 4, NULL); }
     return true;
 }
-static bool s_mdns_on, s_mdns_paired;
+static bool s_mdns_on, s_mdns_paired, s_mdns_pw;
 void hal_mdns_set_paired(bool paired)
 {
     if (paired == s_mdns_paired) return;
     s_mdns_paired = paired;
     if (s_mdns_on) mdns_service_txt_item_set("_kobi", "_tcp", "paired", paired ? "1" : "0");
+}
+/* r4.1：TXT pw=0|1（配对窗口），App 据此提示「去机身打开配对新手机」 */
+void hal_mdns_set_pair_window(bool open)
+{
+    if (open == s_mdns_pw) return;
+    s_mdns_pw = open;
+    if (s_mdns_on) mdns_service_txt_item_set("_kobi", "_tcp", "pw", open ? "1" : "0");
 }
 static void mdns_up(void)
 {
@@ -689,18 +771,23 @@ static void mdns_up(void)
     extern kobi_settings_t g_set; snprintf(inst, sizeof inst, "%s-%02X%02X", g_set.kobi_name, mac[4], mac[5]);
     mdns_hostname_set(host); mdns_instance_name_set(inst);
     char sn[8]; snprintf(sn, sizeof sn, "%02X%02X%02X", mac[3], mac[4], mac[5]);
-    mdns_txt_item_t txt[] = {{"proto", "1"}, {"fw", KOBI_FW_VERSION}, {"sn", sn}, {"paired", s_mdns_paired ? "1" : "0"}};   /* r4.0：补 paired（协议 §1 有，之前漏了） */
-    mdns_service_add(inst, "_kobi", "_tcp", 80, txt, 4);
+    char id[12]; snprintf(id, sizeof id, "KB-%s", sn);   /* r4.1：= hello.deviceId（kapi_dev info() 同样取 MAC 后三字节），App 按 ID 重新发现 */
+    mdns_txt_item_t txt[] = {{"proto", "1"}, {"fw", KOBI_FW_VERSION}, {"sn", sn}, {"paired", s_mdns_paired ? "1" : "0"},
+                             {"id", id}, {"pm", "1"}, {"pw", s_mdns_pw ? "1" : "0"}};
+    mdns_service_add(inst, "_kobi", "_tcp", 80, txt, sizeof txt / sizeof txt[0]);
 }
 /* 连上 Wi-Fi 后：管理接口常开 */
 static void api_up(void *a) { (void)a; srv_ensure(); mdns_up(); }
 bool hal_api_running(void) { return s_httpd != NULL; }
+/* r4.1：esp_random() 只有在 Wi-Fi / BT 射频开着（或 bootloader_random_enable）时才是真随机。配对只在联网时发生，
+ * 这里核实 Wi-Fi 已启动（STA / AP 任一模式），否则拒绝配对（503 no_entropy）。 */
+bool hal_rng_ok(void) { wifi_mode_t m = WIFI_MODE_NULL; return esp_wifi_get_mode(&m) == ESP_OK && m != WIFI_MODE_NULL; }
 const char *hal_softap_pass(void) { return s_softap ? s_ap_pass : ""; }
 static void web_expire(void *a) { (void)a; hal_web_stop(); }
 bool hal_web_start(bool softap, int minutes, const char *pair_code, hal_web_req_t handler)
 {
     hal_web_stop();
-    s_web_handler = handler; snprintf(s_code, sizeof s_code, "%s", pair_code);
+    s_web_handler = handler; snprintf(s_code, sizeof s_code, "%s", pair_code); s_code_fail = 0;
     s_softap = softap;
     if (softap) {
         wifi_start();
@@ -757,7 +844,7 @@ const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size
     if (!s_push_p) return "没有可用的 OTA 分区";
     const char *e = ota_meta_check(&s_push_meta, KOBI_BOARD_ID, KOBI_FW_VERSION, s_push_p->size); if (e) return e;
     if (!ota_sig_ok(&s_push_meta)) return "签名校验失败，已拒绝";
-    if (esp_ota_begin(s_push_p, size, &s_push_h) != ESP_OK) return "无法开始写入";
+    if (esp_ota_begin(s_push_p, OTA_WITH_SEQUENTIAL_WRITES, &s_push_h) != ESP_OK) return "无法开始写入";   /* r4.1：边写边擦（原来先擦 9.5 MB，要在 UI 线程卡十几秒） */
     mbedtls_sha256_init(&s_push_sha); mbedtls_sha256_starts(&s_push_sha, 0); s_push_on = true;
     return NULL;
 }
