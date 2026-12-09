@@ -1,5 +1,37 @@
 # Kobi OS 固件 r4.0 · 状态说明
 
+## r4.0.1 热修（2026-12-09）：r4.0 在真板上开不了机（PSRAM XIP 放不下）
+
+> 只改了内存配置与版本号，界面、协议、数据格式、分区表与 r4.0 完全相同。**仍未真机验证**。
+
+**问题（读 IDF 源码 + 链接产物核实，未上板）**：`sdkconfig.defaults` 从 r1 起开着 `CONFIG_SPIRAM_XIP_FROM_PSRAM`（它 select `SPIRAM_FETCH_INSTRUCTIONS` 和 `SPIRAM_RODATA`）。开机时 `esp_psram.c` 的 `s_xip_psram_placement()` 先把 Flash 里的 `.rodata`、再把 `.text` 按 64 KiB 页整段拷进 PSRAM；`mmu_psram_flash_v2.c` 的 `mmu_config_psram_text_segment()` 发现 `起始页 + 段长 > PSRAM 容量` 就返回 `ESP_ERR_NO_MEM`，随后打印 `No enough psram memory for instructon!` 并 `abort()`。
+
+| r4.0 ELF（`_rodata_reserved_*` / `_instruction_reserved_*`） | 字节 |
+|---|---|
+| .rodata 页对齐（含 WakeNet 模型、字库） | 6,881,280 |
+| .text 页对齐 | 2,555,904 |
+| 合计 / PSRAM（N32R8 = 8 MiB） | **9,437,184 / 8,388,608 → 超 1,048,576，开机 abort** |
+
+后果：用数据线（`upgrade-to-r4.0` 或合并镜像）刷 r4.0 的板子会反复重启；从 r3.x 经 OTA 推到 r4.0 的，因为新固件没能标记有效，bootloader 会回滚到旧版本。r3.2 / r4 语音分支的代码+只读数据约 7.5 MB，还放得下，但 PSRAM 堆只剩约 0.8 MB（这也是本修复的额外收益）。
+
+**修复**：关闭 XIP，代码与只读数据经 cache 直接从 Flash 执行（ESP32 系列默认方式）。
+- `sdkconfig.defaults` / `sdkconfig`：去掉 `SPIRAM_FETCH_INSTRUCTIONS / SPIRAM_RODATA / SPIRAM_XIP_FROM_PSRAM`（`SPIRAM_FLASH_LOAD_TO_PSRAM` 随之消失）。
+- `main/main.c`：若再有人打开这三项，编译直接 `#error`。
+- `tools/check_xip.py`：按 ELF 段大小核算「启动时要拷进 PSRAM 的字节」与内部 SRAM 静态余量；`make_dist.py` 出包前必跑，放不下即拒绝出包。
+
+**修后（目标板干净编译，IDF v5.5.4）**：app 0x914E70 = **9,522,800 B**（10 MiB 分区 90.81%，比 r4.0 少 4,768 B：原来为 Flash→PSRAM 搬运放进 IRAM 的 MMU/LDO 代码不再需要）；启动拷入 PSRAM 0 B，**PSRAM 8 MiB 全部进堆**；内部 SRAM 静态余量 33,136 → **42,112 B**（IRAM 段 143,616 → 137,856 B）。
+
+**代价与已核对的风险**（Flash 擦写期间 cache 关闭，单核 C5 上非 IRAM 代码全部暂停）：
+- 任务栈：所有 `xTaskCreate` 栈都在内部 RAM；LVGL 适配层 `stack_in_psram=false`；没有任务把栈放在 PSRAM（PSRAM 栈的任务在 cache 关闭时做 Flash 操作会触发 `esp_task_stack_is_sane_cache_disabled` 断言）。
+- 中断：LCD SPI 总线 `intr_flags=0`、触摸 GPIO 中断服务 `gpio_install_isr_service(0)` 都不是 IRAM 中断，擦写期间被屏蔽、结束后补处理；LVGL 适配层的回调本身是 `IRAM_ATTR`。I2S（ES8311）中断不在 IRAM：写 Flash 时放音可能有短暂卡顿。
+- 长擦除：`SPI_FLASH_YIELD_DURING_ERASE=y`（每 20 ms 让出一次），界面在写便签、存画、OTA 时可能有可见卡顿，但不会触发看门狗（任务看门狗 5 秒）。
+- Wi-Fi/LWIP 缓冲与 NimBLE 主机内存放 PSRAM（`SPIRAM_TRY_ALLOCATE_WIFI_LWIP`、`BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL`）是 IDF 支持的组合。
+
+**仍需上板确认**：串口启动日志不再有 `.text xip on psram`，`esp_psram: Adding pool of 8192K of PSRAM memory to heap allocator`；「关于设备」PSRAM 总量约 8 MB；写便签 / 存画 / OTA 推送时界面与录放音的卡顿程度；BLE 与 Wi-Fi 在频繁写盘时不断连。
+
+**怎么装**：r4.0（开不了机的也一样）、r3.x、r2 → 用 `upgrade-to-r4.0.1.sh/.bat`（保留 NVS 与 /data）；全新安装用合并镜像。产物：`/workspace/projects-out/kobi-fw-r4.0.1/`。
+
+
 > **未真机验证。** r4.0 的全部结论来自主机单元测试、无头模拟器和本地 mock 服务器；没有上过板，没有和真实 DashScope / DeepSeek / 手机 App 联调。
 
 ## r4.0 是什么
