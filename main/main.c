@@ -8,6 +8,11 @@
 #include "esp_lcd_panel_ops.h"
 #include "kui.h"
 #include "sdkconfig.h"
+/* r4.0.1：禁止再开 PSRAM XIP。应用 .text+.rodata 约 9.4 MB，大于 8 MB PSRAM，开着会在 esp_psram 初始化时 abort。
+ * 构建后 tools/check_xip.py 也会按 ELF 实际段大小再核一次。 */
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM || CONFIG_SPIRAM_FETCH_INSTRUCTIONS || CONFIG_SPIRAM_RODATA
+#error "Kobi：应用代码+只读数据大于 PSRAM，不能开 SPIRAM_XIP_FROM_PSRAM / FETCH_INSTRUCTIONS / RODATA（见 sdkconfig.defaults）"
+#endif
 
 #include "esp_pm.h"
 #include "kobi_r3.h"

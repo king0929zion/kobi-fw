@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.0"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.0.1"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):

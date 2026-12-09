@@ -6,9 +6,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_QUAD=y
-CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
-CONFIG_SPIRAM_RODATA=y
-CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# r4.0.1 热修：关闭 XIP_FROM_PSRAM（r1 起一直开着）。开着时启动会把 Flash 里的 .rodata+.text 整体拷进 PSRAM，
+# r4.0 两段按 64 KiB 页对齐共 9,437,184 B，超过 8 MiB PSRAM（8,388,608 B），esp_psram.c 打印
+# "No enough psram memory for instructon!" 后 abort()，开不了机。改为代码/只读数据经 cache 从 Flash 执行，
+# PSRAM 整块 8 MiB 留给堆。代价：Flash 擦写期间 cache 关闭，非 IRAM 中断与任务暂停（见 NOTES「XIP 热修」）。
+# CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
