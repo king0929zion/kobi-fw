@@ -37,6 +37,7 @@ if [ -x build-sim/kobi_sim ]; then
   echo "[一致性] 模拟器 kobi_sim --http"; run1 build-host/conf_sim.out $PY protocol/api_conformance.py http://127.0.0.1:$P3 --dump build-host/conf_sim.json
   LOGS="$LOGS build-host/conf_sim.json"
   echo "[端到端] 模拟器设置生效"; export KOBI_SIM_DATA=build-host/simdata-http; run1 build-host/api_effects.out $PYS tests/sim_api_effects.py http://127.0.0.1:$P3 build-host/api-effects
+  echo "[r4.1 模拟器] 桌面手势取消 + 25 幅画 / 写盘失败"; run1 build-host/sim_r41.out $PY tests/sim_r41.py build-sim/kobi_sim
 else
   echo "（未构建模拟器，跳过模拟器一致性与端到端；先运行 python3 sim/build_sim.py）"
 fi

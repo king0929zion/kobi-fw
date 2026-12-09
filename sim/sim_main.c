@@ -4,6 +4,8 @@
 #include "lvgl.h"
 #include "kui.h"
 #include "kapi.h"
+#include "kobi_r3.h"
+#include "cJSON.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <time.h>
@@ -267,6 +269,20 @@ int main(int argc, char **argv)
             fprintf(f, "]"); fclose(f); extern void draw_reload(void); draw_reload(); step(10);
         }
         else if (!strcmp(cmd, "galstate")) { extern int draw_debug_gallery(int *, int *), draw_debug_thumbs(void), draw_debug_art(void); int a1, a2; int n = draw_debug_gallery(&a1, &a2); printf("GAL n=%d first=%d last=%d thumbs=%d art=%d top=%s\n", n, a1, a2, draw_debug_thumbs(), draw_debug_art(), nav_top_id()); }
+        else if (!strcmp(cmd, "failwrite")) {   /* failwrite <路径子串|off>：之后路径含该子串的写入失败（kfs_fail_match，模拟存储只读 / I/O 故障） */
+            static char fm[64]; sscanf(line, "%*s %63s", fm); kfs_fail_match = strcmp(fm, "off") ? fm : NULL; printf("FAILWRITE %s\n", kfs_fail_match ? kfs_fail_match : "off");
+        }
+        else if (!strcmp(cmd, "drawnew")) { extern void draw_debug_new(void); draw_debug_new(); step(30); }
+        else if (!strcmp(cmd, "drawsave")) { extern void draw_debug_save(void); draw_debug_save(); step(60); }   /* 与点「保存」同一函数 */
+        else if (!strcmp(cmd, "drawstate")) {   /* 画布笔画数、当前作品、是否在播放保存成功的 Kobi 探头；磁盘上 arts.json 的作品数与 draw_draft.json 的笔画数 */
+            extern int draw_debug_strokes(void), draw_debug_art(void), draw_debug_y0(void); extern bool draw_debug_peek(void);
+            char pth[256]; int na = -1, nd = -1;
+            snprintf(pth, sizeof pth, "%s/arts.json", hal_data_dir()); FILE *f = fopen(pth, "r");
+            if (f) { static char buf[1 << 20]; size_t m = fread(buf, 1, sizeof buf - 1, f); buf[m] = 0; fclose(f); cJSON *j = cJSON_Parse(buf); if (j) { na = cJSON_GetArraySize(j); cJSON_Delete(j); } }
+            snprintf(pth, sizeof pth, "%s/draw_draft.json", hal_data_dir()); f = fopen(pth, "r");
+            if (f) { static char buf2[1 << 18]; size_t m = fread(buf2, 1, sizeof buf2 - 1, f); buf2[m] = 0; fclose(f); cJSON *j = cJSON_Parse(buf2); if (j) { nd = cJSON_GetArraySize(cJSON_GetObjectItem(j, "strokes")); cJSON_Delete(j); } }
+            printf("DRAW y0=%d strokes=%d art=%d peek=%d disk_arts=%d draft_strokes=%d top=%s\n", draw_debug_y0(), draw_debug_strokes(), draw_debug_art(), draw_debug_peek() ? 1 : 0, na, nd, nav_top_id());
+        }
         else if (!strcmp(cmd, "galopen")) { extern void draw_debug_open(int); sscanf(line, "%*s %d", &x); draw_debug_open(x); step(400); }
         else if (!strcmp(cmd, "audit")) {
             /* 无阴影自检：遍历当前全部对象，各部件 × 各状态读取计算后的 shadow/outline */

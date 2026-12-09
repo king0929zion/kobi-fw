@@ -184,9 +184,9 @@ static void save_cb(lv_event_t *e)
     cJSON_DeleteItemFromObject(found, "ts"); cJSON_AddNumberToObject(found, "ts", (double)mktime(&tm));
     cJSON_DeleteItemFromObject(found, "strokes"); cJSON_AddItemToObject(found, "strokes", strokes_json(&S));
     bool ok = arts_save(arts); cJSON_Delete(arts);
-    draft_save();
     /* r4.1（评审 2·画板）：写盘成功才说「已保存」并播放 Kobi 探头；失败保留草稿（画布与 draw_draft 都不动），作品编号不占用 */
-    if (!ok) { if (!was_found) s_art = -1; kui_toast("保存失败，草稿已保留"); return; }
+    if (!ok) { if (!was_found) s_art = -1; draft_save(); kui_toast("保存失败，草稿已保留"); return; }
+    draft_save();
     kui_toast("已保存到作品");
     if (!s_k) { s_k = kobi_create(lv_obj_get_parent(s_cv), 96); s_kp = 0; s_kphase = 0; kobi_set_pos(s_k, 340, 120, 1); s_kt = lv_timer_create(kobi_peek, 33, NULL); }
 }
@@ -326,8 +326,10 @@ static void gal_draw(void)
     lv_obj_clean(s_gl);   /* 先删画布对象，再释放它们的缓冲 */
     gal_free();
     cJSON *arts = arts_load(), *o;
-    int n = cJSON_GetArraySize(arts); if (n > GAL_MAX) n = GAL_MAX;
-    int *order = malloc(sizeof(int) * (n ? n : 1)); n = order ? arts_order(arts, order, n) : 0;
+    /* 先对全部作品按时间排序，再取最新的 GAL_MAX 幅（之前先截前 GAL_MAX 个再排，超过上限时会丢掉最新的） */
+    int na = cJSON_GetArraySize(arts);
+    int *order = malloc(sizeof(int) * (na ? na : 1)); int n = order ? arts_order(arts, order, na) : 0;
+    if (n > GAL_MAX) n = GAL_MAX;
     s_thumbs = calloc(n ? n : 1, sizeof *s_thumbs); s_gcv = calloc(n ? n : 1, sizeof *s_gcv); s_gid = calloc(n ? n : 1, sizeof *s_gid);
     if (!s_thumbs || !s_gcv || !s_gid) n = 0;
     for (int k = 0; k < n; k++) {
@@ -355,6 +357,11 @@ int draw_debug_gallery(int *first_id, int *last_id) { if (first_id) *first_id = 
 int draw_debug_thumbs(void) { return s_nthumb; }
 void draw_debug_open(int k) { if (k >= 0 && k < s_gn) { lv_obj_t *c = lv_obj_get_parent(s_gcv[k]); lv_obj_send_event(c, LV_EVENT_SHORT_CLICKED, NULL); } }
 int draw_debug_art(void) { return s_art; }
+int draw_debug_strokes(void) { return S.n; }
+bool draw_debug_peek(void) { return s_k != NULL; }
+void draw_debug_save(void) { save_cb(NULL); }
+void draw_debug_new(void) { more_pick(0, NULL); }   /* 与「更多 → 新画」同一函数 */
+int draw_debug_y0(void) { return S.n && S.s[0].n && S.s[0].xy ? S.s[0].xy[1] : -1; }   /* 画布第一笔起点 y（核对打开的是哪一幅） */
 #endif
 static void gal_create(lv_obj_t *root, void *p)
 {
