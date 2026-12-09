@@ -18,6 +18,11 @@ R3SRCS=$(echo "$SRCS" | sed 's#tests/test_core.c#tests/test_r3.c#')
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_core/include -I$CJSON $R3SRCS -lm -o build-host/test_r3_dbg
 mkdir -p build-host/r3data
 ./build-host/test_r3_dbg
+# r4.1 验收（评审《Kobi 需要修复与改进》固件侧场景，每个用例名带评审章节号）：进程内驱动真实 kapi，可控时钟 + 单文件写失败注入
+R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r41_logic.c components/kobi_core/src/settings.c components/kobi_core/src/aicfg.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/chatlog.c $CJSON/cJSON.c"
+$CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJSON $R41SRCS -lm -lpthread -o build-host/test_r41_dbg
+./build-host/test_r41_dbg > build-host/test_r41.out 2>&1 || { cat build-host/test_r41.out; exit 1; }
+tail -1 build-host/test_r41.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
 VSRCS="tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg
