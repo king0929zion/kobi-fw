@@ -347,6 +347,7 @@ void hal_time_ntp_enable(bool on)
 }
 bool hal_time_ntp_enabled(void) { return s_ntp_on; }
 void hal_time_now(struct tm *out) { time_t t = time(NULL); localtime_r(&t, out); }
+int64_t hal_unix_now(void) { return (int64_t)time(NULL); }
 bool hal_time_synced(void) { return s_tsrc == 2; }
 int  hal_time_source(void) { return s_tsrc; }
 bool hal_rtc_read(struct tm *o)

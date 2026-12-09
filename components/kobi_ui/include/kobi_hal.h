@@ -157,6 +157,7 @@ void hal_mdns_set_pair_window(bool open);   /* mDNS TXT pw=0|1（配对窗口）
 typedef struct { char ota[16]; char reason[96]; uint32_t degraded; } hal_health_t;
 void hal_health_get(hal_health_t *h);
 void hal_ui_heartbeat(void);                /* UI 线程每秒调用：健康确认据此判断界面仍响应 */
+int64_t hal_unix_now(void);                /* r4.1：Unix 秒（与 hal_time_now 同一时钟；真机 = time(NULL)，模拟器 = 模拟时钟 + 真实流逝秒数） */
 const char *hal_softap_pass(void);          /* 配网热点 WPA2 密码（屏幕显示），未开热点为空 */
 void hal_ip_str(char *out, size_t cap);
 int  hal_wifi_rssi(void);

@@ -44,6 +44,14 @@ bool hal_time_synced(void) { return sim_ntp_on; }
 int hal_time_source(void) { return sim_ntp_on ? 2 : 1; }
 void hal_time_set_tz(int m) { (void)m; }
 bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }
+/* r4.1：kapi 的闹钟 / 任务时限按 Unix 秒算，必须与模拟时钟（sim_hour:sim_min）一致：模拟时钟被拨动时重新对齐，之后按真实秒数流逝 */
+int64_t hal_unix_now(void)
+{
+    static int lh = -1, lm = -1; static time_t set_real;
+    if (sim_hour != lh || sim_min != lm) { lh = sim_hour; lm = sim_min; set_real = time(NULL); }
+    struct tm t; hal_time_now(&t); t.tm_isdst = -1;
+    return (int64_t)mktime(&t) + (int64_t)(time(NULL) - set_real);
+}
 bool hal_env_read(float *t, float *h) { *t = 22.4f; *h = 46; return true; }
 bool hal_imu_read(float *x, float *y, float *z) { *x = 0; *y = 0; *z = 1; return true; }
 bool hal_battery_voltage(float *v) { *v = 3.98f; return true; }

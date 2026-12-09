@@ -13,7 +13,7 @@ int kapi_idle_life(void) { return g_ext.idle_life; }
 int kapi_wallpaper(void) { return g_ext.wallpaper; }
 int kapi_wall_lift(void) { return g_ext.wall_lift; }
 int kapi_anim_speed(void) { return g_ext.anim_speed ? g_ext.anim_speed : 100; }
-static int64_t now_s(void) { return (int64_t)time(NULL); }
+static int64_t now_s(void) { return hal_unix_now(); }   /* r4.1：与 hal_time_now 同一时钟（模拟器可拨钟） */
 static void lt(struct tm *t) { hal_time_now(t); }
 static void rnd(uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) { static uint32_t s; if (!s) s = (uint32_t)time(NULL) ^ (lv_tick_get() * 2654435761u); s = (s * 1664525u + 1013904223u) ^ (uint32_t)lv_tick_get(); b[i] = (uint8_t)(s >> 24); } }
 #ifndef KOBI_SIM
