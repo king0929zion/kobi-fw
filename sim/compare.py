@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROTO='/workspace/work/kobi-os/shots'
 SIM=os.path.join(ROOT,'sim/shots')
-_F=[f for f in ('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc','/workspace/work/kobi-sdk/fonts/NotoSansSC-Regular.otf') if os.path.exists(f)][0]
+_F=[f for f in ('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc','/workspace/work/kobi-sdk/fonts/NotoSansSC-Regular.otf',os.path.join(ROOT,'managed_components/lvgl__lvgl/scripts/built_in_font/SourceHanSansSC-Normal.otf')) if os.path.exists(f)][0]
 font=ImageFont.truetype(_F,14)
 def sheet(theme,out,only=None,cols=3,tag='r2',scores=None,prev=None,ptag='r1'):
     names=sorted(f[len(theme)+1:-4] for f in os.listdir(SIM) if f.startswith(theme+'-') and f.endswith('.png'))
@@ -32,7 +32,7 @@ def sheet(theme,out,only=None,cols=3,tag='r2',scores=None,prev=None,ptag='r1'):
 if __name__=='__main__':
     tag=sys.argv[1] if len(sys.argv)>1 else 'r2'
     S=json.load(open(os.path.join(ROOT,f'sim/scores/{tag}.json')))
-    PT={'r2':'r1','r3':'r2','r3.2':'base_r31_fair','r4.0':'r3.2'}.get(tag); PL={'base_r31_fair':'r3.1'}.get(PT,PT)   # r3.2：与同条件下的 r3.1 基线比较
+    PT={'r2':'r1','r3':'r2','r3.2':'base_r31_fair','r4.0':'r3.2','r4.1':'r4.0'}.get(tag); PL={'base_r31_fair':'r3.1'}.get(PT,PT)   # r3.2：与同条件下的 r3.1 基线比较
     P=json.load(open(os.path.join(ROOT,f'sim/scores/{PT}.json'))) if PT else None
     sheet('light',os.path.join(ROOT,f'compare-{tag}.png'),tag=tag,scores=S,prev=P,ptag=PL)
     sheet('dark',os.path.join(ROOT,f'compare-{tag}-dark.png'),tag=tag,scores=S,prev=P,ptag=PL)

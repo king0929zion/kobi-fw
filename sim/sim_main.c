@@ -174,6 +174,7 @@ int main(int argc, char **argv)
         if (!strcmp(cmd, "boot")) { boot_start(NULL); booted = true; }
         else if (!strcmp(cmd, "wait")) { sscanf(line, "%*s %d", &x); step(x); }
         else if (!strcmp(cmd, "time")) { extern int sim_hour, sim_min; sscanf(line, "%*s %d:%d", &sim_hour, &sim_min); }   /* r3.2：冻结时间与原型参考截图的拍摄时刻一致 */
+        else if (!strcmp(cmd, "rlead")) { extern kapi_ext_t g_ext; sscanf(line, "%*s %d", &x); g_ext.remind_lead = x; }   /* r4.1：设置 sched.remindLead（公平对照：原型的模拟数据是「提前 15 分钟」） */
         else if (!strcmp(cmd, "shootmode")) { sscanf(line, "%*s %d", &x); kui_shoot_mode = x != 0; }   /* r3.2：等同原型 ?shoot=1 */
         else if (!strcmp(cmd, "kapi")) { extern void kapi_dev_debug(const char *w); sscanf(line, "%*s %127s", a); kapi_dev_debug(a); step(200); }   /* r4.0 新界面状态 */
         else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }

@@ -18,7 +18,8 @@ def run(theme):
     import shutil; shutil.rmtree(os.path.join(ROOT,'build-sim/data'),ignore_errors=True)
     # r3.2 公平对照：与原型参考截图同一输入。shootmode = 原型 ?shoot=1（冻结装饰动画）；
     # 原型截图是按实时钟拍的，深色时钟页拍摄时刻为 14:37，其余为 14:36（见各截图上的时间）
-    lines=['shootmode 1','time 14:36','wait 300']
+    # r4.1：新建日程的默认提前量改为读设置 sched.remindLead（出厂 10）；原型同一份模拟数据里是「提前 15 分钟」，对照时设成 15
+    lines=['shootmode 1','time 14:36','rlead 15','wait 300']
     if theme=='dark': lines.append('theme dark')
     for name,cmd in PAGES:
         tm=SHOT_TIME.get((theme,name))

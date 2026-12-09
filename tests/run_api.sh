@@ -29,6 +29,7 @@ rm -rf build-host/apidata
 wait_up $P1; wait_up $P2
 echo "[一致性] mock_server.py"; run1 build-host/conf_mock.out $PY protocol/api_conformance.py http://127.0.0.1:$P1 --dump build-host/conf_mock.json
 echo "[一致性] 主机端 kapi";     run1 build-host/conf_host.out $PY protocol/api_conformance.py http://127.0.0.1:$P2 --dump build-host/conf_host.json
+echo "[App 1.0.2 兼容] 主机端 kapi（按 App 源码的真实请求）"; run1 build-host/app102.out $PY tests/app102_compat.py http://127.0.0.1:$P2 --json build-host/app102.json
 LOGS="build-host/conf_mock.json build-host/conf_host.json"
 if [ -x build-sim/kobi_sim ]; then
   rm -rf build-host/simdata-http
