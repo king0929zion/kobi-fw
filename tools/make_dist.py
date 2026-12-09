@@ -95,7 +95,7 @@ subprocess.run(['git','-C',ROOT,'archive','--format=zip','-o',sz,'HEAD'],check=T
 # 源码包核查：不含私钥（只允许 main/ota_pub.pem 公钥）、不含构建目录与本地数据
 with zipfile.ZipFile(sz) as z: zn=z.namelist()
 bad=[n for n in zn if (n.endswith('.pem') and n!='main/ota_pub.pem') or 'ota_keys/' in n or 'private' in n.lower()
-     or n.split('/')[0] in ('build','build-host','build-sim','managed_components') or n.startswith('build-') or n.startswith('dist/r4')]
+     or n.split('/')[0] in ('build','build-host','build-sim','managed_components') or n.startswith('build-') or (n.startswith('dist/') and not n.endswith('/') and not os.path.basename(n).startswith(('RELEASE-','SHA256SUMS')))]
 print('源码包',len(zn),'个文件；私钥 / 构建目录', '无' if not bad else bad[:5]); ok&=not bad
 cfg=open(os.path.join(ROOT,'sdkconfig'),'rb').read(); pt=open(os.path.join(ROOT,'partitions.csv'),'rb').read()
 rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now().isoformat(timespec='seconds'),
