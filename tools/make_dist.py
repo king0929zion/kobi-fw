@@ -30,6 +30,10 @@ for cp in (f'compare-{CV}.png',f'compare-{CV}-dark.png'):
     if os.path.exists(os.path.join(ROOT,cp)): shutil.copy(os.path.join(ROOT,cp),os.path.join(D,cp))
     else: print('缺对照图',cp); ok=False
 shutil.copy(os.path.join(ROOT,'protocol','API.md'),os.path.join(D,'API.md'))   # r4.0：设备管理协议（App 对接）随包
+for extra in (('protocol','CHANGES-r4.1.md'),('docs','SECURITY-ROADMAP.md')):   # r4.1：协议 v1.1（D3）与安全路线图随包
+    if os.path.exists(os.path.join(ROOT,*extra)): shutil.copy(os.path.join(ROOT,*extra),os.path.join(D,extra[1]))
+_sr=os.environ.get('KOBI_SIZE_REPORT')   # r4.1：体积与 map 对比报告（esp_idf_size --diff 的输出）
+if _sr and os.path.exists(_sr): shutil.copy(_sr,os.path.join(D,os.path.basename(_sr)))
 with open(os.path.join(D,'SHA256SUMS.txt'),'w') as f:
     for n in names: f.write(hashlib.sha256(open(os.path.join(D,n),'rb').read()).hexdigest()+'  '+n+'\n')
 # r3：合并镜像覆盖范围核实（从 0x0 到 app 末尾，中间间隙填 0xFF —— NVS 0x9000–0xF000 落在范围内会被抹成空白）
@@ -41,7 +45,7 @@ CD=(0x12000,0xE000)
 blank=os.path.join(D,'coredump-blank.bin'); open(blank,'wb').write(b'\xff'*CD[1])
 up_args=f'0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin {CD[0]:#x} coredump-blank.bin 0x20000 kobi-os-fw-{V}-app.bin'
 sh=f'''#!/bin/sh
-# Kobi OS r2 / r3 / r3.1 / r3.2 / r4.0 → {V} 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
+# Kobi OS r2 / r3 / r3.1 / r3.2 / r4.0 / r4.0.1 → {V} 升级（保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
 # 用法：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
 # 只写 bootloader(0x2000)、分区表(0x8000)、ota_data(0xF000)、coredump(0x12000，写空白)、app(0x20000)；
 # 不碰 NVS(0x9000–0xEFFF) 和 FAT(/data，0x1420000 起)。不要先 erase_flash。
@@ -52,7 +56,7 @@ esptool.py --chip esp32c5 -p "$PORT" -b 460800 write_flash --flash_mode dio --fl
 echo "完成。按 RESET 或重新插拔 USB。"
 '''
 bat=f'''@echo off
-REM Kobi OS r2/r3/r3.1/r3.2/r4.0 -> {V} 升级（保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
+REM Kobi OS r2/r3/r3.1/r3.2/r4.0/r4.0.1 -> {V} 升级（保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
 REM 只写 bootloader / 分区表 / ota_data / coredump(空白) / app，不碰 NVS(0x9000) 和 FAT(/data)。不要先 erase_flash。
 if "%1"=="" (echo 用法: upgrade-to-{V}.bat COM5 & exit /b 1)
 cd /d "%~dp0"
@@ -69,7 +73,7 @@ A. 全新安装 / 从 r1 或出厂固件安装（清空全部数据）
          所以会覆盖 NVS(0x9000)：设置、Wi-Fi、蓝牙配对都会清空。/data(FAT) 不在合并镜像范围内，
          但全新安装前的 erase_flash 会把它一并擦掉。
 
-B. 从 r2、r3、r3.1、r3.2 或 r4.0 升级（r4.0 开不了机的板子也用这个，数据不丢）（保留设置和 /data 里的便签、日程、画作、聊天）
+B. 从 r2、r3、r3.1、r3.2、r4.0 或 r4.0.1 升级（r4.0 开不了机的板子也用这个，数据不丢）（保留设置和 /data 里的便签、日程、画作、聊天）
    macOS / Linux：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
    Windows：      upgrade-to-{V}.bat COM5
    等价命令：
@@ -105,9 +109,9 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'app_partition':0xA00000,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/0xA00000,2),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
      'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.0：r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接，局域网 HTTP+WebSocket，屏幕 6 位码配对换令牌）+ 五项设置生效（字号、NTP、语速、提醒方式、°F）+ NVS 迁移；修 App 新建日程被设备隔离、mDNS TXT 补 paired；分区表与 r3 相同'),
-     'protocol':'API.md（设备管理协议 v1，proto=1）','known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["sched.remindLead（全局提前提醒）未接，设备按每条日程自己的 remind"]')),
+     'protocol':os.environ.get('KOBI_PROTO','API.md（设备管理协议 v1，proto=1）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["sched.remindLead（全局提前提醒）未接，设备按每条日程自己的 remind"]')),
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_from_r2_r3_r31_r32_r40':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
+     'upgrade_from_r2_r3_r31_r32_r40_r401':f'upgrade-to-{V}.sh/.bat：写 '+up_args+'，保留 NVS 与 FAT',
      'psram_xip':False,'memory_check':_xc.stdout.strip().splitlines(),
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':'开发密钥：固件内置公钥 main/ota_pub.pem 对应 tools/ota_keys/dev_private.pem（不进 git、不进源码包），正式发布前必须换成自己的密钥对'}
 json.dump(rel,open(os.path.join(D,f'RELEASE-{V}.json'),'w'),ensure_ascii=False,indent=1)
