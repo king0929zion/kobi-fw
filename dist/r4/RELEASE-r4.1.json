@@ -1,0 +1,37 @@
+{
+ "firmware": "r4.1",
+ "board": "esp32c5-touch-lcd-2.8",
+ "built": "2026-12-09T06:40:25",
+ "git": "73560a5",
+ "sdkconfig_sha256": "4dc294532794b968683cd7ab5293237ae37a6031e0c5a9917e801dc677829db2",
+ "partitions_sha256": "fcc3c926d5802f961964ecb484a69e3a6a393c562587a4ee194d6f94f49067c2",
+ "app_size": 9560480,
+ "app_partition": 10485760,
+ "app_partition_used_pct": 91.18,
+ "tests": "r4.1 主机测试（2026-12-09，CC=/workspace/kobi-sdk/bin/cc sh tests/run_tests.sh，真实退出码 0）：\ntest_core 171/0；r3 回归 40 用例 453 检查/0；r4.1 验收 test_r41 37 场景 176/0；test_voice 151/0；test_api unit 78/0；日程文件格式 19/0；\n一致性 mock / 主机 kapi / 模拟器 各 266/0，三份记录逐条相同（不一致 0）；App 1.0.2 兼容对照（主机 kapi）32 项 OK 29 / MINOR 3 / INCOMPAT 0；\n模拟器端到端 77/0；r4.1 模拟器（手势取消 3 类 6 场景 + 画板 3 场景）65/0；\n无阴影审计 134 状态 6031 对象 0 违规；对照 44 页 浅 9.07 / 深 10.06，>18 分 0 页，相对 r4.0 仅「关于设备」+0.12（版本号字形）；\n目标板 app 9,560,480 B（0x91E1A0），10 MiB 分区 91.18%（上限 92% = 9,646,899 B）；check_xip 通过；未真机验证",
+ "hardware_verified": false,
+ "changes": "r4.1：按评审《Kobi 需要修复与改进》修固件侧（恢复日志回滚与 apply/plan、损坏集合不回写、便签纯文本不截断、白日梦存星稳定关联、kcall 超时取消与只回收一次、闹钟本地日历与勿扰静音、日程 23 点新建与 remindLead、错过提醒补报、画板 25+ 幅与写盘失败保草稿、提炼记账、全收藏暂停、AI 自检终态、OTA 健康确认、桌面手势取消、read_body 总时限、Base64 严格）+ 配对窗口/管理码限次/机身确认/令牌不进 URL/撤销即时生效 + 协议 v1.1；含 r4.0.1 XIP 热修；分区表与 r4.0 相同",
+ "protocol": "API.md + CHANGES-r4.1.md（设备管理协议 v1.1 D3，proto=1 protoMinor=1；App 1.0.2 兼容：0 不兼容 / 3 小差异，见 CHANGES §15）",
+ "known_not_done": [
+  "未真机验证（OTA 健康三种故障与回滚、kcall/read_body 在真实 httpd 下、WS ping、恢复内存峰值、错过提醒在真实 RTC 下、触摸手势取消）",
+  "OTA 仍是开发密钥",
+  "PAKE+AEAD、Secure Boot、Flash/NVS 加密、Wi-Fi 最低认证只出路线图（docs/SECURITY-ROADMAP.md）",
+  "App 1.0.2 小差异 3 处（CHANGES-r4.1.md §15）"
+ ],
+ "merged_covers": "0x0-0x93e1a0",
+ "merged_overwrites_nvs": true,
+ "merged_overwrites_fat": false,
+ "upgrade_from_r2_r3_r31_r32_r40_r401": "upgrade-to-r4.1.sh/.bat：写 0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r4.1-app.bin，保留 NVS 与 FAT",
+ "psram_xip": false,
+ "memory_check": [
+  ".text(页对齐) 2,555,904 B  .rodata(页对齐) 6,881,280 B  合计 9,437,184 B",
+  "SPIRAM_XIP_FROM_PSRAM=False FETCH_INSTRUCTIONS=False RODATA=False",
+  "启动时需拷入 PSRAM 0 B / PSRAM 8,388,608 B → 可放下",
+  "PSRAM 留给堆（未扣 ECC/预留）约 8,388,608 B",
+  "内部 SRAM 静态占用 281,776 B，链接上界 0x4084e5a0，静态余量 39,152 B",
+  "IRAM 段 137,856 B"
+ ],
+ "flash_encryption": false,
+ "secure_boot": false,
+ "ota_signing_key": "开发密钥：固件内置公钥 main/ota_pub.pem 对应 tools/ota_keys/dev_private.pem（不进 git、不进源码包），正式发布前必须换成自己的密钥对"
+}
