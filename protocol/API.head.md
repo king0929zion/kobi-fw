@@ -1,6 +1,7 @@
-# Kobi 设备管理协议 v1（局域网 HTTP + JSON）
+# Kobi 设备管理协议 v1 / v1.1（局域网 HTTP + JSON）
 
-> 适用固件：r4.0 起。配套 App：`bond.zzion.kobi`。本文件冻结后（`.frozen` 存在）只做**向后兼容**的修改，并记入文末 CHANGELOG。
+> 适用固件：r4.0 起（v1）；**r4.1 起 v1.1**（`protoMinor:1`，客户端请求头 `X-Kobi-Proto: 1.1`）。配套 App：`bond.zzion.kobi`（1.0.2 起按 v1.1）。
+> **v1.1 的完整规范是同目录 `CHANGES-r4.1.md`（D3 定稿）**；本文正文仍是 v1，v1.1 的增量在 §16 汇总，错误码已并入 §0.1。本文件冻结后（`.frozen` 存在）只做**向后兼容**的修改，并记入文末 CHANGELOG。
 > 设置字段的唯一定义是 `spec.py`；本文的「设置字段」一节、`openapi.json` 都由 `gen_docs.py` 从它生成。
 > 联调替身：`python3 mock_server.py --port 8787`（纯 Python、带状态、严格按本文实现）。固件模拟器：`sim --http 8787`（同一套 C 实现）。
 
@@ -17,7 +18,7 @@
 | 并发 | 设备单线程处理（HTTP 任务把请求投递到 UI 线程，最多等 10 秒，超时 `504 timeout`）；App 请勿并发超过 2 个请求 |
 | 部分更新 | `PATCH` 只改提交的字段；一次请求里任何字段不合法 → 整个请求不生效（全有或全无） |
 | 未知字段 | 设置里出现未知键 → `400 unknown_field`；集合对象里的未知键忽略（便于以后加字段） |
-| 版本 | `GET /api/v1/hello` 的 `proto`（整数，当前 1）。App 遇到更高版本仍可用 v1 接口 |
+| 版本 | `GET /api/v1/hello` 的 `proto`（整数，当前 1）。App 遇到更高版本仍可用 v1 接口。r4.1 起另有 `protoMinor`（当前 1）；客户端带 `X-Kobi-Proto: 1.1` 即按 v1.1 处理（§16） |
 
 ### 0.1 错误格式
 
@@ -31,18 +32,25 @@
 | 400 | `bad_value` | 字段类型或范围不对（`field` 指出哪个） |
 | 400 | `unknown_field` | 设置里没有这个键 |
 | 400 | `unsupported` | 设备不支持这个取值（见 `capabilities`，例如指针表盘） |
+| 400 | `too_long` | （v1.1）便签纯文本超过 2000 字 / 24 块，整条拒绝不截断 |
 | 401 | `unauthorized` | 没带令牌或令牌无效（App 应回到配对） |
 | 401 | `bad_code` | 配对码错误 |
+| 403 | `pairing_closed` | （v1.1）已有手机配对且机身没打开「配对新手机」窗口 |
 | 404 | `not_found` | 路径或 id 不存在 |
 | 405 | `method_not_allowed` | 方法不对 |
 | 409 | `conflict` | 版本冲突（集合写入时 `ver` 不匹配），响应里带 `current` |
 | 409 | `not_configured` | 需要 AI 但没配置（缺 Key / 模型） |
 | 409 | `busy` | 设备忙（正在 OTA、恢复、自检） |
 | 409 | `full` | 集合已满（上限见 `capabilities.limits`） |
+| 409 | `awaiting_confirm` | （v1.1）任务还在等机身确认（如 OTA 确认前上传分块） |
 | 413 | `too_large` | 请求体超过 512 KiB / 分块超过 64 KiB |
-| 423 | `locked` | 配对窗口已因错误次数过多关闭 |
+| 423 | `locked` | 配对窗口已因错误次数过多关闭；v1.1 也用于全局失败锁定（带 `retryAfter`） |
+| 428 | `confirm_required` | （v1.1）该操作需要机身确认，旧客户端（不带 `X-Kobi-Proto: 1.1`）不支持：恢复出厂、清空记忆、OTA |
 | 429 | `rate_limited` | 配对请求过于频繁 |
 | 500 | `internal` | 设备内部错误 |
+| 500 | `data_corrupt` | （v1.1）集合主档与备份都损坏；读写都拒绝、原文件不动（`field` = 集合名） |
+| 500 | `io_error` | （v1.1）存储读写失败（不是内容坏）；`field` = 文件名或集合名 |
+| 503 | `no_entropy` | （v1.1）设备没有可靠随机源，拒绝开启配对 |
 | 504 | `timeout` | 设备 UI 线程 10 秒内没处理完 |
 | 507 | `storage_readonly` | 数据分区异常，已停写 |
 

@@ -2,8 +2,8 @@
  "openapi": "3.1.0",
  "info": {
   "title": "Kobi 设备管理协议",
-  "version": "1",
-  "description": "见 API.md；设置字段由 spec.py 生成"
+  "version": "1.1",
+  "description": "见 API.md 与 CHANGES-r4.1.md（v1.1 D3）；设置字段由 spec.py 生成"
  },
  "servers": [
   {
@@ -23,6 +23,20 @@
    "bearer": {
     "type": "http",
     "scheme": "bearer"
+   }
+  },
+  "parameters": {
+   "KobiProto": {
+    "in": "header",
+    "name": "X-Kobi-Proto",
+    "required": false,
+    "schema": {
+     "type": "string",
+     "enum": [
+      "1.1"
+     ]
+    },
+    "description": "v1.1 客户端声明；不带 = 旧客户端（敏感操作 428 confirm_required）"
    }
   },
   "schemas": {
@@ -74,6 +88,96 @@
      "t"
     ]
    },
+   "Task": {
+    "type": "object",
+    "description": "v1.1 统一任务回执（CHANGES-r4.1.md §2）",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "restore",
+       "factory_reset",
+       "clear_memory",
+       "ota",
+       "ai_test",
+       "memory_extract",
+       "dream_generate",
+       "selftest",
+       "wifi_connect"
+      ]
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "accepted",
+       "awaiting_confirm",
+       "running",
+       "succeeded",
+       "failed",
+       "cancelled",
+       "expired"
+      ]
+     },
+     "progress": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+     },
+     "createdAt": {
+      "type": "integer"
+     },
+     "updatedAt": {
+      "type": "integer"
+     },
+     "result": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "error": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "code": {
+          "type": "string"
+         },
+         "message": {
+          "type": "string"
+         }
+        }
+       }
+      ]
+     },
+     "failed": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "item": {
+         "type": "string"
+        },
+        "code": {
+         "type": "string"
+        },
+        "message": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   },
    "Alarm": {
     "type": "object",
     "properties": {
@@ -119,6 +223,30 @@
        "null"
       ],
       "readOnly": true
+     },
+     "lastRing": {
+      "readOnly": true,
+      "description": "v1.1：最近一次到点结果（设备写入，不加 ver）",
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "at": {
+          "type": "integer"
+         },
+         "result": {
+          "type": "string",
+          "enum": [
+           "ringing",
+           "muted"
+          ]
+         }
+        }
+       }
+      ]
      }
     },
     "required": [
@@ -248,7 +376,8 @@
      },
      "text": {
       "type": "string",
-      "maxLength": 2000
+      "maxLength": 2000,
+      "description": "纯文本入口：v1.1 超过 2000 字或切块超过 24 块 → 400 too_long（整条拒绝）"
      },
      "blocks": {
       "type": "array",
@@ -269,6 +398,10 @@
         },
         "c": {
          "type": "boolean"
+        },
+        "cont": {
+         "type": "boolean",
+         "description": "v1.1：与前文直接相连（拼 text 时前面不加换行），只用于 text 块"
         }
        }
       }
@@ -326,6 +459,31 @@
      },
      "ver": {
       "type": "integer"
+     },
+     "lastRemind": {
+      "readOnly": true,
+      "description": "v1.1：最近一次提醒结果（设备写入，不加 ver）",
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "at": {
+          "type": "integer"
+         },
+         "result": {
+          "type": "string",
+          "enum": [
+           "fired",
+           "late",
+           "missed"
+          ]
+         }
+        }
+       }
+      ]
      }
     },
     "required": [
@@ -1656,7 +1814,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/pair/finish": {
@@ -1709,7 +1872,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/pair": {
@@ -1728,7 +1896,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/clients": {
@@ -1754,7 +1927,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/clients/{clientId}": {
@@ -1767,6 +1945,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -1809,7 +1990,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/status": {
@@ -1835,7 +2021,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/capabilities": {
@@ -1861,7 +2052,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/settings": {
@@ -1887,7 +2083,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "patch": {
     "requestBody": {
@@ -1920,7 +2121,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/settings/{group}": {
@@ -1968,7 +2174,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "patch": {
     "requestBody": {
@@ -2001,7 +2212,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/settings/reset": {
@@ -2056,7 +2272,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/wifi": {
@@ -2082,7 +2303,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "patch": {
     "requestBody": {
@@ -2120,7 +2346,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/wifi/scan": {
@@ -2146,7 +2377,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "post": {
     "responses": {
@@ -2170,7 +2406,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/wifi/connect": {
@@ -2225,7 +2466,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/wifi/saved/{ssid}": {
@@ -2238,6 +2484,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2280,7 +2529,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/bt/bonded/{addr}": {
@@ -2293,6 +2547,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2367,7 +2624,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/kobi/preview": {
@@ -2412,7 +2674,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/alarms/stop": {
@@ -2438,7 +2705,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ai": {
@@ -2464,7 +2736,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ai/providers/{preset}": {
@@ -2534,7 +2811,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "delete": {
     "responses": {
@@ -2551,7 +2833,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ai/test": {
@@ -2577,7 +2864,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "post": {
     "requestBody": {
@@ -2619,7 +2911,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/stars/{id}/keep": {
@@ -2632,6 +2929,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2681,7 +2981,79 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
+   },
+   "get": {
+    "description": "v1.1：提炼进度",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "running": {
+           "type": "boolean"
+          },
+          "lastOkAt": {
+           "type": [
+            "integer",
+            "null"
+           ]
+          },
+          "lastError": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "enum": [
+            null,
+            "network",
+            "parse",
+            "not_configured"
+           ]
+          },
+          "sessions": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "chatId": {
+              "type": "string"
+             },
+             "doneUpTo": {
+              "type": "integer"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/dreams/{id}/star": {
@@ -2694,6 +3066,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2743,7 +3118,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/notify": {
@@ -2795,7 +3175,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/weather": {
@@ -2821,7 +3206,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/weather/refresh": {
@@ -2847,7 +3237,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/weather/search": {
@@ -2860,6 +3255,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2895,6 +3293,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2931,6 +3332,9 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -2963,7 +3367,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/backup/files/{name}": {
@@ -2991,6 +3400,9 @@
        "type": "integer",
        "maximum": 65536
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -3035,7 +3447,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/restore/files/{name}": {
@@ -3056,6 +3473,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -3110,7 +3530,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/restore/abort": {
@@ -3129,7 +3554,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/storage": {
@@ -3155,7 +3585,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/storage/clean": {
@@ -3181,7 +3616,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/selftest": {
@@ -3207,7 +3647,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "post": {
     "responses": {
@@ -3231,7 +3676,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/coredump": {
@@ -3257,7 +3707,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/reboot": {
@@ -3299,7 +3754,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/factory-reset": {
@@ -3345,7 +3805,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ota": {
@@ -3371,7 +3836,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ota/begin": {
@@ -3430,7 +3900,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ota/chunk": {
@@ -3443,6 +3918,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -3497,7 +3975,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/ota/abort": {
@@ -3516,7 +3999,164 @@
        }
       }
      }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
+   }
+  },
+  "/api/v1/tasks": {
+   "get": {
+    "description": "v1.1：最近 8 个任务（新的在前）",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Task"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
+   }
+  },
+  "/api/v1/tasks/{id}": {
+   "get": {
+    "description": "v1.1：任务回执",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "task": {
+           "$ref": "#/components/schemas/Task"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
     }
+   }
+  },
+  "/api/v1/restore": {
+   "get": {
+    "description": "v1.1：恢复会话（断线后从 received 续传）",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "session": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "files": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "name": {
+              "type": "string"
+             },
+             "received": {
+              "type": "integer"
+             },
+             "size": {
+              "type": "integer"
+             }
+            }
+           }
+          },
+          "task": {
+           "oneOf": [
+            {
+             "type": "null"
+            },
+            {
+             "$ref": "#/components/schemas/Task"
+            }
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/alarms": {
@@ -3528,6 +4168,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -3601,7 +4244,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/alarms/{id}": {
@@ -3637,7 +4285,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "put": {
     "parameters": [
@@ -3658,6 +4311,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -3711,6 +4373,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -3764,6 +4435,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -3792,6 +4472,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -3865,7 +4548,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/notes/{id}": {
@@ -3901,7 +4589,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "put": {
     "parameters": [
@@ -3922,6 +4615,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -3975,6 +4677,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4028,6 +4739,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4056,6 +4776,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4129,7 +4852,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    }
   },
   "/api/v1/calendar/{id}": {
@@ -4165,7 +4893,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "put": {
     "parameters": [
@@ -4186,6 +4919,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4239,6 +4981,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4292,6 +5043,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4320,6 +5080,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4374,6 +5137,9 @@
         "clear-all"
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4426,7 +5192,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "put": {
     "parameters": [
@@ -4447,6 +5218,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4500,6 +5280,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4553,6 +5342,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4581,6 +5379,9 @@
       "schema": {
        "type": "integer"
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {
@@ -4657,7 +5458,12 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
    },
    "put": {
     "parameters": [
@@ -4678,6 +5484,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4731,6 +5546,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "requestBody": {
@@ -4784,6 +5608,15 @@
         1
        ]
       }
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     },
+     {
+      "$ref": "#/components/parameters/KobiProto"
      }
     ],
     "responses": {

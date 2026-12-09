@@ -126,8 +126,15 @@ static void *conn(void *arg)
     else if (!strcmp(target, "/__mock/code")) {
         L(); const char *c = kapi_debug_pair_code(); char o[64]; if (c) snprintf(o, sizeof o, "{\"code\":\"%s\"}", c); else snprintf(o, sizeof o, "{\"code\":null}"); U();
         respond(fd, 200, NULL, o, strlen(o), NULL);
-    } else if (!strcmp(target, "/__mock/confirm")) {   /* r4.1：测试替身按下设备确认框的「确认 / 取消」 */
-        bool yes = !(q && strstr(q, "yes=0"));
+    } else if (!strcmp(target, "/__mock/pairwindow")) {   /* r4.1：测试替身在机身打开 / 关闭「配对新手机」窗口；body {"open":false} 关，其余（含空 body）开 3 分钟 */
+        bool open = !(body && strstr(body, "\"open\"") && strstr(body, "false"));
+        L(); extern void kapi_pair_window_open(int), kapi_pair_window_close(void); extern bool kapi_pair_window_is_open(void); extern int kapi_pair_window_left(void);
+        if (open) kapi_pair_window_open(180); else kapi_pair_window_close();
+        char o[80]; int lf = kapi_pair_window_left(); bool isop = kapi_pair_window_is_open(); U();
+        if (lf < 0) snprintf(o, sizeof o, "{\"open\":%s,\"expiresIn\":null}", isop ? "true" : "false"); else snprintf(o, sizeof o, "{\"open\":%s,\"expiresIn\":%d}", isop ? "true" : "false", lf);
+        respond(fd, 200, NULL, o, strlen(o), NULL);
+    } else if (!strcmp(target, "/__mock/confirm")) {   /* r4.1：测试替身按下设备确认框的「确认 / 取消」；GET ?yes=1|0，或 POST {"accept":true|false}（App 1.0.2 测试替身的写法） */
+        bool yes = !(q && strstr(q, "yes=0")) && !(body && strstr(body, "\"accept\"") && strstr(body, "false"));
         L(); const char *id = kapi_debug_pending_confirm(); char o[64]; snprintf(o, sizeof o, "{\"task\":%s%s%s}", id ? "\"" : "", id ? id : "null", id ? "\"" : ""); if (id) kapi_confirm(id, yes); U();
         respond(fd, 200, NULL, o, strlen(o), NULL);
     } else if (!strcmp(method, "GET") && !strcmp(target, "/api/v1/ws")) {

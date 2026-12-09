@@ -217,6 +217,28 @@ App 本地设置（不进设备）：
 
 ---
 
+## 16. v1.1 增量汇总（固件 r4.1；规范全文见 `CHANGES-r4.1.md` D3）
+
+只加不改：v1 的字段、路径、状态码含义都不变；不带 `X-Kobi-Proto: 1.1` 的旧客户端要么照旧可用，要么被明确拒绝（新错误码 + 中文 message）。
+
+| 范围 | 增量 | CHANGES 章节 |
+|---|---|---|
+| 版本协商 | `hello` 加 `protoMinor`、`boot`、`deviceId`、`pairWindow`、`lastReset`；mDNS TXT 加 `id`/`pm`/`pw`；请求头 `X-Kobi-Proto: 1.1` | §0 |
+| 任务回执 | 异步操作响应追加 `task`；`GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`；事件 `task`；只有 `succeeded` 算完成 | §2 |
+| 机身确认 | 恢复出厂、清空记忆（`X-Kobi-Confirm: clear-all`）、OTA：1.1 客户端 `202` + `awaiting_confirm`；旧客户端 `428 confirm_required` | §3 |
+| 配对加固 | 已有手机时需机身开 3 分钟窗口（否则 `403 pairing_closed`）；全局失败锁定；无随机源 `503 no_entropy`；`?token=` 只在 `/ws`；撤销即时生效、响应 `revoked:true` | §4 |
+| 集合 | 列表 `source: file\|backup\|new`；损坏 / I/O 失败 `500 data_corrupt\|io_error` 且禁止回写；`/events` 加 `boot`、序号回卷 `reset:true`；WS 每 20 秒 `ping` | §5 |
+| 便签 | 纯文本不截断：首行超 40 字余下进正文 `cont:true` 块；> 2000 字 / 24 块 `400 too_long`；结构化入口超限仍是 `400 bad_value`；旧 App 原样 `text` 不重建块 | §6、D3 |
+| 闹钟 | `nextAt` 按本地日历（夏令时正确）；勿扰静音发 `alarm.muted`（一次性算消耗）；只读 `lastRing` | §7 |
+| 日程 | 设备新建默认提前量 = `sched.remindLead`；只读 `lastRemind`；事件 `calendar.remind`（`fired`/`late`/`missed`），错过 60 分钟内补响、24 小时内只记「错过」 | §8、D3 |
+| 星星 / 白日梦 | `fromDreamId` 稳定关联、两份都写成功才 `201`；全收藏时 `autoPaused` + `409 full` + `evict`；`GET /memory/extract` 提炼进度 | §9 |
+| 恢复 | `restore/begin` 的 `apply` 与 `plan`；分块直写临时文件；`GET /restore` 断点续传；按日志提交、任一失败全部回滚；过期会话主动回收 | §10 |
+| 自检 / 健康 | AI 自检每个出口落终态、识别与合成分步；`/info.health`（`ota`、`reason`、`degraded`）与内存低水位 | §11、§12 |
+| 时限 | 读请求体总时限 15 秒；UI 线程超时后排队任务取消、只回收一次 | §13 |
+| 测试替身 | `/__mock/confirm`（GET `?yes=` 或 POST `{"accept"}`）、`/__mock/pairwindow`（不给 `open` = 打开）三方都有 | D3 |
+
+---
+
 ## CHANGELOG
 
 - v1（2026-12-07，r4.0）：首个冻结版本。
@@ -226,3 +248,4 @@ App 本地设置（不进设备）：
   - **角色装饰名称**（`spec.py` 的 `DECOS`）：`capabilities.labels["kobi.deco"]` 是按 `kobi.deco` 下标排列的 10 个名称：0 `无`、1 `消防帽`、2 `辣椒`、3 `竹蜻蜓`、4 `牛仔帽`、5 `小黄鸭`、6 `水花`、7 `铅笔`、8 `小白猫`、9 `围巾`。
   - **日程**（§11）：对外字段不变（`date` / `time` / `remind` / `repeat` 字符串）。设备读档时隔离的损坏条目不出现在列表里，按 id 访问返回 `404 not_found`。备份里的 `events.json` 是设备内部格式（`repeat` 为 0..3）；恢复时设备也接受 `repeat` 写成 `none` / `daily` / `weekly` / `monthly`。
   - **请求体超限**（§0）：设备先读完并丢弃请求体，再回 `413 too_large`，客户端不会在发送途中被断开。
+- **v1.1（2026-12-09，r4.1，`protoMinor:1`）**：新增内容见 §16 与 `CHANGES-r4.1.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；§0.1 并入 7 个新错误码（`locked` 扩展用途）；`openapi.json` 版本 `1.1`，加 `tasks`、`memory/extract`、`restore` 查询路径与 `X-Kobi-Proto` 头、便签块 `cont`、闹钟 `lastRing`、日程 `lastRemind` 等字段。App 1.0.2 兼容性见 `CHANGES-r4.1.md` §15。

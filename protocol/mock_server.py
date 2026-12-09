@@ -8,8 +8,8 @@
   POST /__mock/device        {"settings":{...}} 模拟在设备上改设置（推 settings.changed，source=device）
   POST /__mock/seed          注入示例星星和白日梦（标题带 [mock]）
   POST /__mock/ring          {"id":...} 模拟闹钟响（勿扰且不放行闹钟时推 alarm.muted，一次性闹钟算消耗）
-  GET  /__mock/confirm?yes=1|0   模拟在机身按「确认 / 取消」（v1.1 机身确认，返回 {"task":id|null}）
-  POST /__mock/pairwindow    {"open":true|false} 模拟在机身打开 / 关闭「配对新手机」窗口（3 分钟）
+  GET  /__mock/confirm?yes=1|0   模拟在机身按「确认 / 取消」（v1.1 机身确认，返回 {"task":id|null}）；也接受 POST {"accept":bool}
+  POST /__mock/pairwindow    {"open":true|false} 模拟在机身打开 / 关闭「配对新手机」窗口（3 分钟；不给 open = 打开）
 
 v1.1（固件 r4.1，CHANGES-r4.1.md）：带 X-Kobi-Proto: 1.1 的请求为新客户端；恢复出厂 / 清空记忆 / OTA 对旧客户端 428 confirm_required，
 新客户端走「机身确认 + 任务回执」；任务、配对窗口、读档来源、便签纯文本不截断、闹钟 muted、白日梦全收藏、恢复 apply/plan 都已实现。
@@ -1034,8 +1034,15 @@ def m_confirm(m, q, b, ctx):
 
 @route("POST", "/__mock/pairwindow", auth=False)
 def m_pairwin(m, q, b, ctx):
-    o = body_json(b); D.pwin_exp = time.time() + 180 if o.get("open") else 0
-    D.emit("pair.window", {"open": pwin_open(), "expiresIn": pwin_left()}); return 200, {"open": pwin_open(), "expiresIn": pwin_left()}
+    # D3：不给 open（含空 body）= 打开 3 分钟；{"open":false} = 关闭。设备不推 pair.window 事件（看 hello.pairWindow / TXT pw），mock 也不推
+    o = body_json(b) if b else {}; D.pwin_exp = time.time() + 180 if o.get("open", True) else 0
+    return 200, {"open": pwin_open(), "expiresIn": pwin_left()}
+
+@route("POST", "/__mock/confirm", auth=False)
+def m_confirm_post(m, q, b, ctx):
+    # D3：与 GET ?yes=1|0 相同；App 1.0.2 测试替身写法 {"accept":true|false}
+    o = body_json(b) if b else {}
+    return m_confirm(m, {"yes": "1" if o.get("accept", True) else "0"}, b, ctx)
 
 # ---------------------------------------------------------------- HTTP
 def auth(headers, q, allow_query=False):
