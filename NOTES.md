@@ -7,7 +7,7 @@
 - 协议：设备管理协议 **v1.1**（`protoMinor:1`，客户端头 `X-Kobi-Proto: 1.1`），规范 `protocol/CHANGES-r4.1.md`（**D3 定稿**，含 §15 与 App 1.0.2 兼容性：0 处不兼容、3 处小差异），`API.md` §0.1 / §16 / CHANGELOG 与 `openapi.json`（1.1）已同步，`/workspace/kobi-protocol/` 已同步。
 - 评审逐项结果见 `CHANGES-r4.1.md` 与本节下表；安全加固的后续计划见 `docs/SECURITY-ROADMAP.md`（PAKE+AEAD、Secure Boot、Flash/NVS 加密、正式 OTA 签名迁移、Wi-Fi 最低认证；r4.1 均未实施）。
 - 测试：`tests/last_run.txt`。新增 `tests/test_r41.c`（主机 C，37 场景 176 项，可控时钟 + 单文件写失败注入）、`tests/sim_r41.py`（真实 LVGL 界面：手势三种取消、25 幅画、写盘失败）、`tests/app102_compat.py`（按 App 1.0.2 源码的真实请求打真实 kapi）。
-- 体积：app 9,560,480 B（0x91E1A0，10 MiB 分区 91.17%，距 92% 上限 86,419 B）；相对 r4.0.1 +37,680 B（kobi_core +26,028、esp_app_format +4,548、kobi_ui +3,910、main +3,054）；内部 SRAM 静态余量 42,112 → 39,152 B（.bss +2,944）；PSRAM XIP 关闭，check_xip 通过。
+- 体积：app 9,560,480 B（0x91E1A0，10 MiB 分区 91.18%，距 92% 上限 86,419 B）；相对 r4.0.1 +37,680 B（kobi_core +26,028、esp_app_format +4,548、kobi_ui +3,910、main +3,054）；内部 SRAM 静态余量 42,112 → 39,152 B（.bss +2,944）；PSRAM XIP 关闭，check_xip 通过。
 
 | 评审项 | r4.1 结果 | 验证方式 |
 |---|---|---|
