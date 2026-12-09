@@ -74,15 +74,23 @@ static int b64v(char c)
     if (c >= 'A' && c <= 'Z') return c - 'A'; if (c >= 'a' && c <= 'z') return c - 'a' + 26; if (c >= '0' && c <= '9') return c - '0' + 52;
     if (c == '+' || c == '-') return 62; if (c == '/' || c == '_') return 63; return -1;
 }
+/* r4.1（评审 §4「严格检查封装解码」）：严格 Base64 —— 只认字母表内字符；'=' 只能在末尾且最多 2 个，带 '=' 时总长必须是 4 的倍数且个数与余数相符；
+ * 余数为 1 的长度、末尾多出的非零位（非规范编码）一律拒绝（返回 -1）。标准（+/）与 URL 安全（-_）两种字母表都认，带不带 '=' 都认。 */
 int kc_b64dec(const char *in, uint8_t *out, size_t cap)
 {
+    if (!in) return -1;
+    size_t n = strlen(in), pad = 0;
+    while (n && in[n - 1] == '=' && pad < 3) { n--; pad++; }
+    if (pad > 2) return -1;
+    if (n % 4 == 1) return -1;
+    if (pad && ((n + pad) % 4 || pad != (4 - n % 4) % 4)) return -1;
     uint32_t acc = 0; int bits = 0; size_t o = 0;
-    for (const char *p = in; *p; p++) {
-        if (*p == '=') break;
-        int v = b64v(*p); if (v < 0) return -1;
+    for (size_t i = 0; i < n; i++) {
+        int v = b64v(in[i]); if (v < 0) return -1;   /* 含中间的 '='、空白、换行 */
         acc = acc << 6 | (uint32_t)v; bits += 6;
         if (bits >= 8) { bits -= 8; if (o >= cap) return -1; out[o++] = (uint8_t)(acc >> bits); }
     }
+    if (bits && (acc & ((1u << bits) - 1))) return -1;   /* 非规范：剩余位必须为 0 */
     return (int)o;
 }
 static void ks(const uint8_t key[32], const uint8_t n12[12], uint8_t *buf, size_t len)

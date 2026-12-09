@@ -60,11 +60,16 @@ static void remind_tick(lv_timer_t *t)
     int64_t now = now_min(); bool dirty = false;
     for (int i = 0; i < NE; i++) {
         ev_t *e = &E[i];
-        int64_t o = sch_due(e, now);   /* 18：按每次发生的完整时间计算（跨午夜提前提醒准时） */
+        int kind; int64_t o = sch_check(e, now, &kind);   /* 18：按每次发生的完整时间计算；r4.1：关机跨过窗口的补报 / 记错过 */
         if (o < 0) continue;
-        e->fired = o; dirty = true;
-        char txt[64]; snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, o > now ? "即将开始" : "现在开始");
-        kui_remind("cal", e->title, txt, "eventEdit", e->id);   /* r4.0：sched.remindWay（表情 / 提示音） */
+        e->fired = o; e->fk = kind; dirty = true;
+        char txt[64];
+        if (kind == SCH_FK_ON_TIME) { snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, o > now ? "即将开始" : "现在开始"); kui_remind("cal", e->title, txt, "eventEdit", e->id); }   /* r4.0：sched.remindWay */
+        else if (kind == SCH_FK_LATE) { snprintf(txt, sizeof txt, "%02d:%02d 已过 %d 分钟（补报）", e->hh, e->mm, (int)(now - o)); kui_remind("cal", e->title, txt, "eventEdit", e->id); }
+        else { extern void notif_add2(const char *, const char *, const char *, const char *, int); snprintf(txt, sizeof txt, "错过提醒 · %02d:%02d", e->hh, e->mm); notif_add2("cal", e->title, txt, "eventEdit", e->id); }   /* 太久了：只记一条，不响不弹 */
+        { cJSON *d = cJSON_CreateObject(); cJSON_AddNumberToObject(d, "id", e->id); cJSON_AddStringToObject(d, "title", e->title);
+          static const char *const R[] = {"", "fired", "late", "missed"}; cJSON_AddStringToObject(d, "result", R[kind]); cJSON_AddNumberToObject(d, "late", (double)(now > o ? now - o : 0));
+          kapi_emit("calendar.remind", d); }
     }
     if (dirty) ev_save();
 }
@@ -262,8 +267,8 @@ static void save_cb(lv_event_t *e)
     if (!s_ev.title[0]) { f_title(NULL); return; }
     if (!sch_valid(&s_ev)) { kui_toast("日期或时间无效"); return; }
     int i; for (i = 0; i < NE; i++) if (E[i].id == s_ev.id) break;
-    if (i == NE) { if (NE >= SCH_MAX) { kui_toast("日程已满"); return; } NE++; E[i] = s_ev; E[i].fired = 0; }
-    else sch_edit_apply(&E[i], &s_ev);   /* 改时间/日期/重复/提醒 → 清除已提醒标记；只改标题保留 */
+    if (i == NE) { if (NE >= SCH_MAX) { kui_toast("日程已满"); return; } NE++; E[i] = s_ev; E[i].fired = now_min(); E[i].fk = 0; }   /* r4.1：新建前的发生不算「错过」 */
+    else { sch_edit_apply(&E[i], &s_ev); if (!E[i].fired) E[i].fired = now_min(); }   /* 改时间/日期/重复/提醒 → 重新计；只改标题保留 */
     ev_save();
     sy = s_ev.y; sm = s_ev.m; sd = s_ev.d; vy = sy; vm = sm;
     nav_back();

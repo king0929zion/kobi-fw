@@ -70,9 +70,9 @@ try:
     s, e = rq('PATCH', f'/api/v1/calendar/{nid}', {'title': '新日程改名'}); f = {x['id']: x for x in raw()}
     ok('只改标题：ver+1，保留已提醒标记', s == 200 and e['ver'] == v0 + 1 and f[nid].get('fired') == 123456, (s, e, f.get(nid)))
     s, e = rq('PATCH', f'/api/v1/calendar/{nid}', {'time': '08:00'}); f = {x['id']: x for x in raw()}
-    ok('改时间：清掉已提醒标记、文件 time 更新', s == 200 and f[nid].get('fired') == -1 and f[nid].get('time') == '08:00', f.get(nid))
+    ok('改时间：重置已提醒标记为当时分钟（r4.1：之前的发生不算错过）、文件 time 更新', s == 200 and f[nid].get('fired', 0) > 123456 and f[nid].get('time') == '08:00', f.get(nid))
     s, e = rq('PATCH', f'/api/v1/calendar/{nid}', {'date': f'{Y}-12-30'}); f = {x['id']: x for x in raw()}
-    ok('改日期：文件 date 更新', s == 200 and f[nid].get('date') == f'{Y}-12-30' and f[nid].get('fired') == -1, f.get(nid))
+    ok('改日期：文件 date 更新', s == 200 and f[nid].get('date') == f'{Y}-12-30' and f[nid].get('fired', 0) > 123456, f.get(nid))
     # 设备整档重写（sch_to_json 的键顺序与 kapi 不同）：ver 不变
     L0 = {x['id']: x['ver'] for x in rq('GET', '/api/v1/calendar')[1]['items']}
     write([dict(reversed(list(x.items()))) for x in raw()])

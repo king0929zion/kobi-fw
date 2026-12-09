@@ -722,7 +722,7 @@ static void sort_keys(cJSON *o)
 static double item_hash(const cJSON *o)
 {
     cJSON *c = cJSON_Duplicate(o, true); sort_keys(c);
-    cJSON_DeleteItemFromObject(c, "ver"); cJSON_DeleteItemFromObject(c, "fired"); cJSON_DeleteItemFromObject(c, "ts"); cJSON_DeleteItemFromObject(c, "lastRing");
+    cJSON_DeleteItemFromObject(c, "ver"); cJSON_DeleteItemFromObject(c, "fired"); cJSON_DeleteItemFromObject(c, "fk"); cJSON_DeleteItemFromObject(c, "ts"); cJSON_DeleteItemFromObject(c, "lastRing");
     char *s = cJSON_PrintUnformatted(c); uint32_t h = crc32_buf(0, s, strlen(s)); free(s); cJSON_Delete(c); return (double)h;
 }
 /* 扫描文件：内容 hash 变了的对象 ver+1（设备侧编辑也会被发现），删掉的记墓碑。返回是否有变化；changed/deleted 收集 id */
@@ -843,6 +843,13 @@ static cJSON *to_proto(int ci, const cJSON *it)
         cJSON_AddStringToObject(o, "date", d ? d : ""); cJSON_AddStringToObject(o, "time", t ? t : "");
         cJSON *r = cJSON_GetObjectItem(it, "remind"); cJSON_AddNumberToObject(o, "remind", cJSON_IsNumber(r) ? r->valueint : -1);
         int rp = (int)gnum(it, "repeat"); cJSON_AddStringToObject(o, "repeat", REP_C[rp >= 0 && rp < 4 ? rp : 0]);
+        /* r4.1：最近一次提醒的结果（设备写入，只读）：fired 是那次发生的本地分钟，fk 1 准时 / 2 补报 / 3 错过 */
+        { int fk = (int)gnum(it, "fk"); double fm = gnum(it, "fired");
+          if (fk >= 1 && fk <= 3 && fm > 0) { int y, m, d, hh, mi; sch_from_min((int64_t)fm, &y, &m, &d, &hh, &mi);
+              struct tm tt = {0}; tt.tm_year = y - 1900; tt.tm_mon = m - 1; tt.tm_mday = d; tt.tm_hour = hh; tt.tm_min = mi; tt.tm_isdst = -1;
+              static const char *const R[] = {"", "fired", "late", "missed"};
+              cJSON *lr = cJSON_AddObjectToObject(o, "lastRemind"); cJSON_AddNumberToObject(lr, "at", (double)mktime(&tt)); cJSON_AddStringToObject(lr, "result", R[fk]); }
+          else cJSON_AddNullToObject(o, "lastRemind"); }
     } else {
         o = cJSON_Duplicate(it, true);
         cJSON_DeleteItemFromObject(o, "ver");
@@ -1033,6 +1040,7 @@ static bool date_ok(const char *s, int *y, int *m, int *d)
     int lo, hi; sch_year_range(t.tm_year + 1900, &lo, &hi);
     return *y >= lo && *y <= hi && *m >= 1 && *m <= 12 && *d >= 1 && *d <= sch_dim(*y, *m);
 }
+static int64_t now_local_min(void) { time_t t = (time_t)NOW(); struct tm x; localtime_r(&t, &x); return sch_min(x.tm_year + 1900, x.tm_mon + 1, x.tm_mday, x.tm_hour, x.tm_min); }
 static cJSON *mk_cal(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
 {
     cJSON *o = cur ? cJSON_Duplicate(cur, true) : cJSON_CreateObject();
@@ -1055,8 +1063,8 @@ static cJSON *mk_cal(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
         const char *KS[] = {"date", "time"}, *KN[] = {"remind", "repeat"}; bool ch = false;
         for (int i = 0; i < 2; i++) { const char *x = gstr(o, KS[i]), *y = gstr(cur, KS[i]); if (!x || !y || strcmp(x, y)) ch = true; }
         for (int i = 0; i < 2; i++) if (cJSON_GetNumberValue(cJSON_GetObjectItem(o, KN[i])) != cJSON_GetNumberValue(cJSON_GetObjectItem(cur, KN[i]))) ch = true;
-        if (ch) setnum(o, "fired", -1);
-    } else setnum(o, "fired", -1);
+        if (ch) { setnum(o, "fired", (double)now_local_min()); cJSON_DeleteItemFromObject(o, "fk"); }
+    } else setnum(o, "fired", (double)now_local_min());   /* r4.1：= 当时的本地分钟：新建 / 改时间之前的发生不算「错过」（sch_check） */
     static const char *const OLD[] = {"y", "m", "d", "hh", "mm", "ver", "_bad"};
     for (int i = 0; i < 7; i++) cJSON_DeleteItemFromObject(o, OLD[i]);
     return o;

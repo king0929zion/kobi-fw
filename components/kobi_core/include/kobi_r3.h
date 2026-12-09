@@ -102,7 +102,7 @@ typedef struct { char name[32]; char addr[18]; uint8_t type; } bt_entry_t;
 int bt_reconcile(bt_entry_t *list, int n, int max, const char (*bonds)[18], int nb);
 
 /* ===================== 日程（17、18、第 3 节日历） ===================== */
-typedef struct { int id; char title[124]; int y, m, d, hh, mm; int remind; int repeat; int64_t fired; } sch_ev_t;   /* repeat 0 不重复 1 每天 2 每周 3 每月；fired=已提醒的发生时刻（本地分钟） */
+typedef struct { int id; char title[124]; int y, m, d, hh, mm; int remind; int repeat; int64_t fired; int fk; } sch_ev_t;   /* repeat 0 不重复 1 每天 2 每周 3 每月；fired=已处理的发生时刻（本地分钟；新建/改时间时 = 当时分钟，之前的发生不再提醒）；fk=那次的结果 SCH_FK_* */
 #define SCH_MAX 64
 int  sch_dim(int y, int m);
 int  sch_wday(int y, int m, int d);
@@ -118,6 +118,14 @@ bool sch_on_day(const sch_ev_t *e, int y, int m, int d);
 int64_t sch_next_occ(const sch_ev_t *e, int64_t now_min, int64_t *fire_at);
 /* 检查是否该提醒：到时间且该发生未提醒 → 返回发生时刻（并由调用方写 e->fired），否则 -1 */
 int64_t sch_due(const sch_ev_t *e, int64_t now_min);
+/* r4.1（评审 §4「日程与时间」）：错过的提醒。关机 / 睡死跨过提醒窗口时：
+ *   发生后 SCH_LATE_WIN 分钟内 → 补报（SCH_FK_LATE，横幅写「已过 N 分钟」）；
+ *   更晚（SCH_MISS_LOOKBACK 分钟内）→ 只记一条「错过」（SCH_FK_MISSED，进通知列表，不响不弹）；再早的不追溯。
+ * 只看比 fired 更晚的发生，补报 / 记错过后由调用方写 fired=返回值、fk=*kind。正常窗口（sch_due）优先，*kind = SCH_FK_ON_TIME。 */
+enum { SCH_FK_NONE = 0, SCH_FK_ON_TIME = 1, SCH_FK_LATE = 2, SCH_FK_MISSED = 3 };
+#define SCH_LATE_WIN 60
+#define SCH_MISS_LOOKBACK (24 * 60)
+int64_t sch_check(const sch_ev_t *e, int64_t now_min, int *kind);
 /* 编辑后：时间/日期/重复/提醒变化时清除已提醒标记；只改标题保留 */
 void sch_edit_apply(sch_ev_t *old_ev, const sch_ev_t *new_ev);
 void sch_year_range(int cur_year, int *lo, int *hi);          /* 当前年 -1 … +8 */

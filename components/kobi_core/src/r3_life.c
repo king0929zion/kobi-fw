@@ -62,6 +62,7 @@ int sch_parse(const char *json, sch_ev_t *out, int max, char **bad, int *nbad)
             else if (cJSON_IsString(f) && strlen(f->valuestring) == 8) {   /* r2 旧格式：按日 YYYYMMDD */
                 int y, m, d; if (sscanf(f->valuestring, "%4d%2d%2d", &y, &m, &d) == 3 && ok) e.fired = sch_min(y, m, d, e.hh, e.mm);
             }
+            { cJSON *fk = cJSON_GetObjectItem(o, "fk"); e.fk = cJSON_IsNumber(fk) && fk->valueint >= 0 && fk->valueint <= 3 ? fk->valueint : 0; }   /* r4.1 */
         }
         for (int i = 0; ok && i < n; i++) if (out[i].id == e.id) ok = false;   /* 重复 id 也隔离 */
         if (ok && sch_valid(&e) && n < max) out[n++] = e;
@@ -83,6 +84,7 @@ char *sch_to_json(const sch_ev_t *E, int n, const char *bad_json)
         char ts[8]; snprintf(ts, sizeof ts, "%02d:%02d", e->hh, e->mm); cJSON_AddStringToObject(o, "time", ts);
         cJSON_AddNumberToObject(o, "remind", e->remind); cJSON_AddNumberToObject(o, "repeat", e->repeat);
         cJSON_AddNumberToObject(o, "fired", (double)e->fired);
+        if (e->fk) cJSON_AddNumberToObject(o, "fk", e->fk);
         cJSON_AddItemToArray(a, o);
     }
     if (bad_json) { cJSON *b = cJSON_Parse(bad_json), *x; if (b) { while ((x = cJSON_DetachItemFromArray(b, 0))) { cJSON_AddBoolToObject(x, "_bad", 1); cJSON_AddItemToArray(a, x); } cJSON_Delete(b); } }
@@ -124,12 +126,29 @@ int64_t sch_due(const sch_ev_t *e, int64_t now)
     }
     return -1;
 }
+int64_t sch_check(const sch_ev_t *e, int64_t now, int *kind)
+{
+    *kind = SCH_FK_NONE;
+    if (e->remind < 0) return -1;
+    int64_t o = sch_due(e, now); if (o >= 0) { *kind = SCH_FK_ON_TIME; return o; }
+    int64_t day = (now >= 0 ? now : now - 1439) / 1440, best = -1;
+    for (int64_t k = day - 1; k <= day; k++) {   /* 回看 24 小时：最多跨一次午夜 */
+        int y, m, d; sch_from_min(k * 1440, &y, &m, &d, NULL, NULL);
+        if (!sch_on_day(e, y, m, d)) continue;
+        int64_t x = sch_min(y, m, d, e->hh, e->mm);
+        if (x + 5 < now && x >= now - SCH_MISS_LOOKBACK && x > e->fired && x > best) best = x;
+    }
+    if (best < 0) return -1;
+    *kind = now <= best + SCH_LATE_WIN ? SCH_FK_LATE : SCH_FK_MISSED;
+    return best;
+}
 void sch_edit_apply(sch_ev_t *old_ev, const sch_ev_t *n)
 {
     bool when = old_ev->y != n->y || old_ev->m != n->m || old_ev->d != n->d || old_ev->hh != n->hh || old_ev->mm != n->mm || old_ev->repeat != n->repeat || old_ev->remind != n->remind;
     int64_t fired = old_ev->fired;
     *old_ev = *n;
     old_ev->fired = when ? 0 : fired;
+    if (when) old_ev->fk = 0;
 }
 void sch_year_range(int cur, int *lo, int *hi) { *lo = cur - 1; *hi = cur + 8; }
 

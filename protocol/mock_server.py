@@ -312,6 +312,7 @@ def coll_create(name, b):
     if len(c["items"]) >= L[name]: raise ApiError(409, "full", f"最多 {L[name]} 项")
     o = VALID[name](b)
     if name == "alarms": o["lastRing"] = None
+    if name == "calendar": o["lastRemind"] = None   # v1.1：设备写入的最近一次提醒结果（fired / late / missed），只读
     if name in ("notes", "calendar"):
         o["id"] = D.next_int[name]; D.next_int[name] += 1
     else: o["id"] = name[0] + secrets.token_hex(4)
@@ -334,7 +335,7 @@ def coll_write(name, sid, b, q, partial):
     o = VALID[name](b, cur if partial else None, partial) if name not in ("stars", "dreams") else VALID[name](b, cur)
     if name in ("stars", "dreams") and not partial: raise ApiError(405, "method_not_allowed", "用 PATCH")
     o["id"] = cur["id"]; o["ver"] = cur["ver"] + 1; o["_rev"] = D.colls[name]["rev"] + 1
-    for keep in ("createdAt", "lastRing"):
+    for keep in ("createdAt", "lastRing", "lastRemind"):
         if keep in cur: o[keep] = cur[keep]
     D.colls[name]["items"][k] = o
     coll_touch(name, [o["id"]])
