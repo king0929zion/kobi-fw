@@ -53,9 +53,72 @@ def wait(cond, t=8.0):
         time.sleep(0.15)
     return False
 
+V11 = {"X-Kobi-Proto": "1.1"}
+
+def v11_pairing(cid):
+    """配对窗口（§4）、令牌不进 URL、事件回卷（§5）"""
+    st, j = req("GET", "/api/v1/hello", token=False); step("配对后窗口关闭", st, j, 200, lambda j: j["paired"] and j["pairWindow"]["open"] is False)
+    st, j = req("POST", "/api/v1/pair/start", {"clientId": "second-" + os.urandom(3).hex(), "clientName": "第二部"}, token=False)
+    step("第二部手机未开窗口 403", st, j, 403, E("pairing_closed"))
+    st, j = req("GET", "/api/v1/settings?token=" + TOK, token=False); step("?token= 只在 WS 接受", st, j, 401, E("unauthorized"))
+    st, j = req("GET", "/api/v1/events?since=99999999"); step("事件序号回卷 → reset", st, j, 200, lambda j: j["reset"] is True and j["dropped"] is True and j["events"] == [] and len(j["boot"]) == 8)
+    st, j = req("GET", "/api/v1/events?since=0"); step("events 带 boot", st, j, 200, lambda j: j["reset"] is False and len(j["boot"]) == 8)
+    st, j = req("GET", "/api/v1/tasks/nope"); step("任务不存在 404", st, j, 404, E("not_found"))
+
+def v11_confirm():
+    """清空记忆：旧客户端 428（上一步）；1.1 客户端 = 机身确认 + 任务（§2 §3）"""
+    hd = dict(V11, **{"X-Kobi-Confirm": "clear-all"})
+    st, j = req("DELETE", "/api/v1/stars", headers=hd)
+    step("清空星星 1.1：等机身确认", st, j, 202, lambda j: j["deleted"] is None and j["task"]["kind"] == "clear_memory" and j["task"]["state"] == "awaiting_confirm" and j["task"]["failed"] == [])
+    tid = (j or {}).get("task", {}).get("id")
+    st, j = req("GET", f"/api/v1/tasks/{tid}"); step("任务查询", st, j, 200, lambda j: j["task"]["state"] == "awaiting_confirm")
+    st, j = req("GET", "/__mock/confirm?yes=1", token=False); step("机身确认", st, j, 200, lambda j: j["task"] == tid)
+    st, j = req("GET", f"/api/v1/tasks/{tid}"); step("清空任务 succeeded", st, j, 200, lambda j: j["task"]["state"] == "succeeded" and isinstance(j["task"]["result"]["deleted"], int))
+    st, j = req("DELETE", "/api/v1/stars", headers=hd); t2 = (j or {}).get("task", {}).get("id"); step("再次清空", st, j, 202)
+    st, j = req("GET", "/__mock/confirm?yes=0", token=False); step("机身取消清空", st, j, 200, lambda j: j["task"] == t2)
+    st, j = req("GET", f"/api/v1/tasks/{t2}"); step("清空任务 cancelled", st, j, 200, lambda j: j["task"]["state"] == "cancelled" and j["task"]["result"] is None)
+    st, j = req("GET", "/api/v1/tasks"); step("任务列表（新的在前）", st, j, 200, lambda j: [x["id"] for x in j["items"]][:2] == [t2, tid])
+    st, j = req("GET", "/__mock/confirm?yes=1", token=False); step("没有待确认", st, j, 200, lambda j: j["task"] is None)
+
+def v11_notes():
+    """便签纯文本不截断（§6）、旧 App 置顶保留勾选框、读档来源（§5）、闹钟 lastRing、白日梦 autoPaused、提炼进度"""
+    t80 = "长" * 80
+    st, j = req("POST", "/api/v1/notes", {"text": t80}); step("80 字一行：标题 40 + 正文 40（cont）", st, j, 201, lambda j: j["title"] == "长" * 40 and j["blocks"] == [{"t": "text", "v": "长" * 40, "cont": True}] and j["text"] == t80)
+    long_ = "第一行\n" + "\n".join(f"{i:03d}" + "字" * 96 for i in range(15))
+    st, j = req("POST", "/api/v1/notes", {"text": long_}); step("1500 字多行：逐字读回", st, j, 201, lambda j: j["text"] == long_ and all(len(b["v"]) <= 500 for b in j["blocks"]))
+    st, j = req("POST", "/api/v1/notes", {"text": "x" * 2001}); step("超 2000 字整条拒绝", st, j, 400, E("too_long"))
+    st, c = req("POST", "/api/v1/notes", {"title": "出门", "blocks": [{"t": "check", "v": "带伞", "c": True}, {"t": "text", "v": "钥匙"}]}); step("勾选便签", st, c, 201)
+    st, j = req("PATCH", f"/api/v1/notes/{c['id']}", {"text": c["text"], "pinned": True, "ver": c["ver"]})
+    step("旧 App 置顶带原 text：勾选框保留", st, j, 200, lambda j: j["pinned"] and j["blocks"][0] == {"t": "check", "v": "带伞", "c": True} and j["text"] == c["text"])
+    st, j = req("PATCH", f"/api/v1/notes/{c['id']}", {"text": "出门\n带伞\n钥匙\n手机"})
+    step("旧 App 改 text：同名行仍是勾选框", st, j, 200, lambda j: j["blocks"][0] == {"t": "check", "v": "带伞", "c": True} and j["text"] == "出门\n带伞\n钥匙\n手机")
+    st, j = req("GET", "/api/v1/notes"); step("集合 source", st, j, 200, lambda j: j["source"] == "file")
+    st, j = req("GET", "/api/v1/dreams"); step("白日梦 autoPaused", st, j, 200, lambda j: j["autoPaused"] is None and j["source"] in ("file", "new"))
+    st, a = req("POST", "/api/v1/alarms", {"time": "06:10", "label": "lr"}); step("闹钟 lastRing", st, a, 201, lambda j: j["lastRing"] is None)
+    req("DELETE", f"/api/v1/alarms/{(a or {}).get('id')}")
+    st, j = req("GET", "/api/v1/memory/extract"); step("提炼进度", st, j, 200, lambda j: j["running"] is False and "lastOkAt" in j and "lastError" in j and isinstance(j["sessions"], list))
+
+def v11_restore(raw):
+    """恢复 apply / plan / 会话查询 / 取消（§10）"""
+    import zlib
+    mf = {"files": [{"name": "notes.json", "size": len(raw), "crc32": zlib.crc32(raw)}, {"name": "stars.json", "size": 2, "crc32": zlib.crc32(b"[]")}]}
+    st, j = req("POST", "/api/v1/restore/begin", {"manifest": mf, "apply": ["nope.json"]}); step("恢复 apply 不在清单", st, j, 400, lambda j: j["error"]["field"] == "apply")
+    st, j = req("POST", "/api/v1/restore/begin", {"manifest": mf, "apply": ["notes.json"]})
+    step("恢复 begin（apply + plan + task）", st, j, 200, lambda j: [p["name"] for p in j["plan"]] == ["notes.json"] and j["plan"][0]["action"] == "replace"
+         and j["plan"][0]["backup"]["size"] == len(raw) and j["task"]["kind"] == "restore" and j["task"]["state"] == "running")
+    tid = (j or {}).get("task", {}).get("id")
+    st, j = req("GET", "/api/v1/restore"); step("恢复会话查询", st, j, 200, lambda j: j["session"] and j["files"] == [{"name": "notes.json", "received": 0, "size": len(raw)}] and j["task"]["id"] == tid)
+    st, j = req("PUT", "/api/v1/restore/files/stars.json?offset=0", b"[]"); step("apply 外的文件不收", st, j, 404)
+    st, j = req("POST", "/api/v1/restore/abort"); step("恢复取消", st, j, 200)
+    st, j = req("GET", "/api/v1/restore"); step("取消后任务 cancelled", st, j, 200, lambda j: j["session"] is None and j["task"]["state"] == "cancelled")
+
 def main():
     global TOK, SEAL
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
+    BOOT = j.get("boot")
+    # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
+    step("hello v1.1 字段", st, j, 200, lambda j: j["protoMinor"] == 1 and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+         and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))
     # 配对
@@ -74,6 +137,7 @@ def main():
     inner = json.loads(ks1.unseal(K, j["sealed"])); TOK = inner["token"]; SEAL = base64.b64decode(inner["sealKey"])
     st, j = req("POST", "/api/v1/pair/finish", {"clientId": cid, "proof": ks1.pair_proof(K, cid)}, token=False); step("pair/finish 重复", st, j, 404, E("not_found"))
     st, j = req("GET", "/api/v1/clients"); step("clients", st, j, 200, lambda j: any(c["clientId"] == cid and c["current"] for c in j["items"]))
+    v11_pairing(cid)
     # 信息
     for p in ("info", "status", "capabilities"):
         st, j = req("GET", "/api/v1/" + p); step(p, st, j, 200)
@@ -153,6 +217,7 @@ def main():
     st, j = req("PATCH", f"/api/v1/notes/{n['id']}", {"pinned": True, "ver": n["ver"]}); step("置顶便签", st, j, 200, lambda j: j["pinned"] and j["ver"] == n["ver"] + 1)
     st, j = req("PUT", f"/api/v1/notes/{n['id']}", {"text": "冲突", "ver": n["ver"]}); step("便签冲突", st, j, 409, E("conflict"))
     st, j = req("GET", "/api/v1/notes"); step("便签列表置顶在前", st, j, 200, lambda j: j["items"][0]["id"] == n["id"])
+    v11_notes()
     # 日程
     y = time.localtime().tm_year
     st, e = req("POST", "/api/v1/calendar", {"title": "体检", "date": f"{y}-12-20", "time": "09:00", "remind": 10, "repeat": "none"}); step("新建日程", st, e, 201, lambda j: j["remind"] == 10)
@@ -164,7 +229,8 @@ def main():
     # 星星与白日梦
     st, j = req("GET", "/api/v1/stars?status=pending"); step("星星列表", st, j, 200, lambda j: isinstance(j["items"], list))
     st, j = req("DELETE", "/api/v1/stars"); step("清空缺确认头", st, j, 400, E("bad_value"))
-    st, j = req("DELETE", "/api/v1/stars", headers={"X-Kobi-Confirm": "clear-all"}); step("清空星星", st, j, 200)
+    st, j = req("DELETE", "/api/v1/stars", headers={"X-Kobi-Confirm": "clear-all"}); step("清空星星（旧客户端 428）", st, j, 428, E("confirm_required"))
+    v11_confirm()
     st, j = req("GET", "/api/v1/stars/nope"); step("星星不存在", st, j, 404)
     st, j = req("GET", "/api/v1/dreams"); step("白日梦列表", st, j, 200)
     st, j = req("POST", "/api/v1/dreams/nope/star"); step("白日梦不存在", st, j, 404)
@@ -198,17 +264,29 @@ def main():
     st, j = req("PUT", "/api/v1/restore/files/notes.json?offset=0", raw); step("恢复上传", st, j, 200)
     st, j = req("POST", "/api/v1/restore/commit"); step("恢复 commit", st, j, 202)
     st, j = req("GET", "/api/v1/notes"); step("恢复后便签仍在", st, j, 200, lambda j: any(x["id"] == n["id"] for x in j["items"]))
+    v11_restore(raw)
     # 存储 / 自检 / 维护
     st, j = req("GET", "/api/v1/storage"); step("存储", st, j, 200, lambda j: j["total"] > 0 and j["used"] + j["free"] == j["total"])
     st, j = req("POST", "/api/v1/selftest"); step("自检开始", st, j, 202)
     step("自检完成", 200, None, 200, lambda _: wait(lambda: req("GET", "/api/v1/selftest")[1]["running"] is False, 20))
     st, j = req("POST", "/api/v1/factory-reset", {}); step("恢复出厂缺确认", st, j, 400)
+    st, j = req("POST", "/api/v1/factory-reset", {"confirm": "factory-reset"}); step("恢复出厂（旧客户端 428）", st, j, 428, E("confirm_required"))
+    st, j = req("POST", "/api/v1/factory-reset", {"confirm": "factory-reset"}, headers=V11)
+    step("恢复出厂 1.1：等机身确认", st, j, 202, lambda j: j["resetting"] is False and j["task"]["kind"] == "factory_reset" and j["task"]["state"] == "awaiting_confirm")
+    tid = (j or {}).get("task", {}).get("id")
+    st, j = req("POST", "/api/v1/factory-reset", {"confirm": "factory-reset"}, headers=V11); step("恢复出厂重复请求 409", st, j, 409, E("busy"))
+    st, j = req("GET", "/__mock/confirm?yes=0", token=False); step("机身取消", st, j, 200, lambda j: j["task"] == tid)
+    st, j = req("GET", f"/api/v1/tasks/{tid}"); step("恢复出厂任务 cancelled", st, j, 200, lambda j: j["task"]["state"] == "cancelled")
+    st, j = req("GET", "/api/v1/hello", token=False); step("取消后设备未重置", st, j, 200, lambda j: j["paired"] is True and j["lastReset"] is None)
     st, j = req("POST", "/api/v1/reboot", {"delayMs": 1}); step("重启参数越界", st, j, 400)
     # OTA 参数校验（不真正刷写）
     st, j = req("POST", "/api/v1/ota/begin", {"board": "other", "version": "r9", "size": 10, "sha256": "0" * 64, "sig": "A" * 20}); step("OTA 板型不符", st, j, 400)
     st, j = req("POST", "/api/v1/ota/begin", {"board": "esp32c5-touch-lcd-2.8", "version": "r1", "size": 10, "sha256": "0" * 64, "sig": "A" * 20}); step("OTA 旧版本", st, j, 400)
     st, j = req("PUT", "/api/v1/ota/chunk?offset=0", b"x"); step("OTA 未开始", st, j, 404)
     st, j = req("GET", "/api/v1/ota"); step("OTA 状态", st, j, 200, lambda j: j["state"] == "idle")
+    meta = {"board": "esp32c5-touch-lcd-2.8", "version": "r99.0", "size": 10, "sha256": "0" * 64, "sig": "A" * 20}
+    st, j = req("POST", "/api/v1/ota/begin", meta); step("OTA 旧客户端 428（验签前拒绝）", st, j, 428, E("confirm_required"))
+    st, j = req("GET", "/api/v1/ota"); step("OTA 旧客户端未开始", st, j, 200, lambda j: j["state"] == "idle")
     # 413
     st, j = req("PATCH", "/api/v1/settings", b"x" * 524289, headers={"Content-Type": "application/json"}); step("请求体超限 413", st, j, 413, E("too_large"))
     # WebSocket
@@ -237,7 +315,7 @@ def main():
     except Exception as e: print("    ws:", e); okw = False
     step("WebSocket 推送", 200 if okw else 0, None, 200)
     # 收尾：解除配对
-    st, j = req("DELETE", "/api/v1/pair"); step("解除配对", st, j, 200)
+    st, j = req("DELETE", "/api/v1/pair"); step("解除配对", st, j, 200, lambda j: j.get("revoked") is True)
     st, j = req("GET", "/api/v1/settings"); step("解除后 401", st, j, 401)
     print(f"{len(LOG)} 项，失败 {len(FAIL)}")
     if "--dump" in sys.argv: json.dump(LOG, open(sys.argv[sys.argv.index("--dump") + 1], "w"), ensure_ascii=False, indent=0)

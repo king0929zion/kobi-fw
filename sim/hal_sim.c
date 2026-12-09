@@ -158,11 +158,13 @@ void hal_heap_info(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) { if (a) 
 /* r4：语音线程（模拟器 + mock 联调时是真线程）投递到 UI 线程：加锁队列，sim 主循环每步排空（lv_async_call 不是线程安全的） */
 typedef struct { void (*fn)(void *); void *arg; } uip_t;
 static uip_t s_uiq[256]; static int s_uiq_n; static pthread_mutex_t s_uiq_mx = PTHREAD_MUTEX_INITIALIZER;
-void hal_ui_post(void (*fn)(void *), void *arg)
+bool hal_ui_post(void (*fn)(void *), void *arg)
 {
+    bool ok = false;
     pthread_mutex_lock(&s_uiq_mx);
-    if (s_uiq_n < 256) { s_uiq[s_uiq_n].fn = fn; s_uiq[s_uiq_n].arg = arg; s_uiq_n++; }
+    if (s_uiq_n < 256) { s_uiq[s_uiq_n].fn = fn; s_uiq[s_uiq_n].arg = arg; s_uiq_n++; ok = true; }
     pthread_mutex_unlock(&s_uiq_mx);
+    return ok;   /* r4.1：队列满 = 投递失败，调用方回收 */
 }
 void sim_ui_drain(void)
 {

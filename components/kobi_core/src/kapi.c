@@ -20,7 +20,16 @@ const int KAPI_TZ_N = 10;
 const char *const KAPI_FWD_APPS[KAPI_FWD_N] = {"wechat", "qq", "sms", "phone", "dingtalk", "cal", "mail"};
 const char *const KAPI_EXPR5[5] = {"calm", "happy", "curious", "sleepy", "shy"};
 
-static void cpy(char *d, size_t cap, const char *s) { if (cap) snprintf(d, cap, "%s", s ? s : ""); }
+/* r4.1（评审 §4「收紧字符串拷贝边界」）：截断时退回到完整的 UTF-8 字符边界，不留半个汉字（否则响应 JSON 不是合法 UTF-8） */
+static void cpy(char *d, size_t cap, const char *s)
+{
+    if (!cap) return;
+    if (!s) s = "";
+    size_t n = strlen(s);
+    if (n < cap) { memcpy(d, s, n + 1); return; }
+    n = cap - 1; while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;   /* s[n] 是被截掉的第一个字节：退到它所在字符的开头 */
+    memcpy(d, s, n); d[n] = 0;
+}
 void kapi_ext_defaults(kapi_ext_t *x)
 {
     memset(x, 0, sizeof *x);
@@ -310,7 +319,7 @@ static bool u8valid(const char *s)
     return true;
 }
 /* 校验：返回 NULL 或错误（code + message） */
-typedef struct { int status; const char *code; char msg[96]; char field[48]; } kerr_t;
+typedef struct { int status; const char *code; char msg[192]; char field[48]; } kerr_t;
 static bool ferr(kerr_t *e, int st, const char *code, const char *field, const char *msg)
 {
     e->status = st; e->code = code; cpy(e->msg, sizeof e->msg, msg); cpy(e->field, sizeof e->field, field ? field : ""); return false;
@@ -954,7 +963,9 @@ static cJSON *mk_note(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
     cJSON *o = cur ? cJSON_Duplicate(cur, true) : cJSON_CreateObject();
     if (!cur) { cJSON_AddStringToObject(o, "title", ""); cJSON_AddFalseToObject(o, "pinned"); cJSON_AddArrayToObject(o, "blocks"); }
     if (has(b, "text") && !has(b, "title") && !has(b, "blocks")) {
-        if (!chk(str_ok(cJSON_GetObjectItem(b, "text"), 0, 2000, 8000), e, "text", "0..2000 字")) goto bad;
+        { const cJSON *tv = cJSON_GetObjectItem(b, "text");
+          if (!chk(cJSON_IsString(tv) && u8valid(tv->valuestring), e, "text", "字符串")) goto bad;
+          if (u8len(tv->valuestring) > 2000 || strlen(tv->valuestring) >= 8000) { ferr(e, 400, "too_long", "text", "内容超过 2000 字，设备放不下，未保存"); goto bad; } }   /* r4.1：整条拒绝，不截断 */
         const char *t = gstr(b, "text");
         bool same = false;
         if (cur) { cJSON *pv = to_proto(1, cur); const char *ct = gstr(pv, "text"); same = ct && !strcmp(ct, t); cJSON_Delete(pv); }

@@ -7,7 +7,12 @@
   GET  /__mock/code          当前配对码（真设备只显示在屏幕上）
   POST /__mock/device        {"settings":{...}} 模拟在设备上改设置（推 settings.changed，source=device）
   POST /__mock/seed          注入示例星星和白日梦（标题带 [mock]）
-  POST /__mock/ring          {"id":...} 模拟闹钟响
+  POST /__mock/ring          {"id":...} 模拟闹钟响（勿扰且不放行闹钟时推 alarm.muted，一次性闹钟算消耗）
+  GET  /__mock/confirm?yes=1|0   模拟在机身按「确认 / 取消」（v1.1 机身确认，返回 {"task":id|null}）
+  POST /__mock/pairwindow    {"open":true|false} 模拟在机身打开 / 关闭「配对新手机」窗口（3 分钟）
+
+v1.1（固件 r4.1，CHANGES-r4.1.md）：带 X-Kobi-Proto: 1.1 的请求为新客户端；恢复出厂 / 清空记忆 / OTA 对旧客户端 428 confirm_required，
+新客户端走「机身确认 + 任务回执」；任务、配对窗口、读档来源、便签纯文本不截断、闹钟 muted、白日梦全收藏、恢复 apply/plan 都已实现。
 """
 import argparse, base64, copy, hashlib, json, os, random, re, secrets, select, socket, struct, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,6 +52,13 @@ class Device:
         self.selftest = {"running": False, "ts": None, "items": []}
         self.status_extra = {"expression": "calm", "screen": "on", "page": "desk", "voice": "idle", "alarmRinging": None}
         self.fw = FW
+        # ---- v1.1
+        self.boot = secrets.token_hex(4)
+        self.tasks = []              # 最近 8 个任务（dict），新的在后
+        self.pwin_exp = 0            # 配对窗口到期（Unix 秒）；没有已配对手机时窗口总是开着
+        self.gfail = []; self.lock_until = 0
+        self.last_reset = None       # {"state","ts","failed"}，下一次配对成功后清除
+        self.mx = {"running": False, "lastOkAt": None, "lastError": None, "sessions": []}
         self.load()
 
     # ---- 持久化（--state）
@@ -54,7 +66,7 @@ class Device:
         p = self.args.state
         if p and os.path.exists(p):
             d = json.load(open(p))
-            for k in ("settings", "rev", "clients", "colls", "next_int", "ai", "fw"):
+            for k in ("settings", "rev", "clients", "colls", "next_int", "ai", "fw", "last_reset"):
                 if k in d: setattr(self, k, d[k])
             for c in self.clients.values(): c["seal"] = bytes.fromhex(c["seal"]) if isinstance(c["seal"], str) else c["seal"]
             for c in self.colls.values(): c["deleted"] = [tuple(x) for x in c["deleted"]]
@@ -62,7 +74,7 @@ class Device:
         p = self.args.state
         if not p: return
         cl = {k: {**v, "seal": v["seal"].hex()} for k, v in self.clients.items()}
-        json.dump({"settings": self.settings, "rev": self.rev, "clients": cl, "colls": self.colls, "next_int": self.next_int, "ai": self.ai, "fw": self.fw}, open(p, "w"), ensure_ascii=False)
+        json.dump({"settings": self.settings, "rev": self.rev, "clients": cl, "colls": self.colls, "next_int": self.next_int, "ai": self.ai, "fw": self.fw, "last_reset": self.last_reset}, open(p, "w"), ensure_ascii=False)
 
     def emit(self, typ, data):
         self.seq += 1
@@ -150,26 +162,65 @@ def v_alarm(o, cur=None, partial=False):
     else: r["days"] = WD[r["repeat"]]
     return r
 
-def note_text(n): return "\n".join([n["title"]] + [b["v"] for b in n["blocks"]]).strip()
+def note_text(n):
+    """标题后每块前加换行；cont 块不加；空块跳过（与设备 to_proto 相同）"""
+    t = n["title"]
+    for b in n["blocks"]:
+        v = b.get("v", "")
+        if not v: continue
+        t += ("" if (b.get("cont") and b["t"] == "text") or not t else "\n") + v
+    return t
+
+NOTE_TITLE, NOTE_BLOCK, NOTE_BLOCKS = 40, 500, 24
+def split_text(s, cont):
+    out = []
+    while s:
+        if len(s) <= NOTE_BLOCK: out.append({"t": "text", "v": s, **({"cont": True} if cont else {})}); break
+        win = s[:NOTE_BLOCK]; nl = win.rfind("\n", NOTE_BLOCK // 2 + 1)
+        if nl > NOTE_BLOCK // 2: out.append({"t": "text", "v": s[:nl], **({"cont": True} if cont else {})}); s = s[nl + 1:]; cont = False
+        else: out.append({"t": "text", "v": win, **({"cont": True} if cont else {})}); s = s[NOTE_BLOCK:]; cont = True
+    return out
+
+def note_from_text(t, cur_blocks):
+    """v1.1 纯文本入口：一个字、一个换行都不丢；放不下整条拒绝（400 too_long）。cur_blocks 里的勾选框按整行文字保留勾选值"""
+    line, sep, rest = t.partition("\n")
+    if len(line) <= NOTE_TITLE: title, cont0 = line, False
+    else: title, rest, cont0 = line[:NOTE_TITLE], t[NOTE_TITLE:], True
+    checks = [b for b in (cur_blocks or []) if b.get("t") == "check"]
+    if not checks: bl = split_text(rest, cont0)
+    else:
+        bl = []; used = [False] * len(checks); seg = []; cont = cont0; lines = rest.split("\n")
+        for i, ln in enumerate(lines):
+            hit = -1
+            if not (i == 0 and cont0) and ln:
+                hit = next((k for k, c in enumerate(checks) if not used[k] and c.get("v") == ln), -1)
+            if hit >= 0:
+                if seg: bl += split_text("\n".join(seg), cont); seg = []
+                used[hit] = True; bl.append({"t": "check", "v": ln, "c": bool(checks[hit].get("c"))}); cont = False
+            else: seg.append(ln)
+        if seg and "\n".join(seg): bl += split_text("\n".join(seg), cont)
+    if len(bl) > NOTE_BLOCKS: raise ApiError(400, "too_long", "内容太长，设备放不下（最多 24 块），未保存", "text")
+    return title, bl
 
 def v_note(o, cur=None, partial=False):
     r = dict(cur) if cur else {"title": "", "blocks": [], "pinned": False}
     if "text" in o and "title" not in o and "blocks" not in o:
-        need(strlen_ok(o["text"], 0, L["noteText"]), "text", "0..2000 字")
-        lines = o["text"].split("\n"); r["title"] = lines[0].strip()[:40]
-        rest = "\n".join(lines[1:]).strip(); r["blocks"] = [{"t": "text", "v": rest[:500]}] if rest else []
+        need(isinstance(o["text"], str), "text", "字符串")
+        if len(o["text"]) > L["noteText"]: raise ApiError(400, "too_long", "内容超过 2000 字，设备放不下，未保存", "text")
+        # 旧 App（1.0.1）置顶时带原样 text：与设备上一致就忽略，勾选框原样保留
+        if not (cur and note_text(cur) == o["text"]):
+            r["title"], r["blocks"] = note_from_text(o["text"], cur["blocks"] if cur else None)
     if "title" in o: need(strlen_ok(o["title"], 0, 40), "title", "0..40 字"); r["title"] = o["title"]
     if "blocks" in o:
         b = o["blocks"]; need(isinstance(b, list) and len(b) <= 24, "blocks", "≤ 24 块")
         nb = []
         for x in b:
-            need(isinstance(x, dict) and x.get("t") in ("text", "check") and strlen_ok(x.get("v", ""), 0, 500), "blocks", "块格式 {t,v,c}")
-            nb.append({"t": x["t"], "v": x.get("v", ""), **({"c": bool(x.get("c", False))} if x["t"] == "check" else {})})
+            need(isinstance(x, dict) and x.get("t") in ("text", "check") and strlen_ok(x.get("v", ""), 0, 500) and isinstance(x.get("cont", False), bool), "blocks", "块格式 {t,v,c,cont}")
+            nb.append({"t": x["t"], "v": x.get("v", ""), **({"c": bool(x.get("c", False))} if x["t"] == "check" else ({"cont": True} if x.get("cont") else {}))})
         r["blocks"] = nb
     if "pinned" in o: need(isinstance(o["pinned"], bool), "pinned", "true/false"); r["pinned"] = o["pinned"]
     need(r["title"] or r["blocks"], "text", "便签不能为空")
     r["ts"] = now(); r["text"] = note_text(r)
-    need(len(r["text"]) <= L["noteText"], "text", "≤ 2000 字")
     return r
 
 def v_cal(o, cur=None, partial=False):
@@ -219,7 +270,7 @@ def sorted_items(name, items):
     return L_
 
 def coll_touch(name, ids=(), deleted=()):
-    c = D.colls[name]; c["rev"] += 1
+    c = D.colls[name]; c["rev"] += 1; c["written"] = True
     for i in deleted: c["deleted"].append((c["rev"], i))
     c["deleted"] = c["deleted"][-64:]
     D.emit(f"{name}.changed", {"rev": c["rev"], "ids": list(ids), "deleted": list(deleted)})
@@ -246,7 +297,13 @@ def coll_list(name, q):
             items = [o for o in items if o.get("_rev", 0) > since]
             resp["deleted"] = [i for r, i in c["deleted"] if r > since]
     resp["items"] = [out_item(name, {k: v for k, v in o.items() if k != "_rev"}) for o in sorted_items(name, items)]
+    resp["source"] = "file" if c.get("written") else "new"   # v1.1：mock 没有损坏 / 备份读出的情况
+    if name == "dreams": resp["autoPaused"] = "full_favorites" if dreams_full_favorites() else None
     return resp
+
+def dreams_full_favorites():
+    it = list(D.colls["dreams"]["items"].values())
+    return len(it) >= L["dreams"] and all(d.get("favorite") for d in it)
 
 def clean(name, o): return out_item(name, {k: v for k, v in o.items() if k != "_rev"})
 
@@ -254,6 +311,7 @@ def coll_create(name, b):
     c = D.colls[name]
     if len(c["items"]) >= L[name]: raise ApiError(409, "full", f"最多 {L[name]} 项")
     o = VALID[name](b)
+    if name == "alarms": o["lastRing"] = None
     if name in ("notes", "calendar"):
         o["id"] = D.next_int[name]; D.next_int[name] += 1
     else: o["id"] = name[0] + secrets.token_hex(4)
@@ -276,7 +334,7 @@ def coll_write(name, sid, b, q, partial):
     o = VALID[name](b, cur if partial else None, partial) if name not in ("stars", "dreams") else VALID[name](b, cur)
     if name in ("stars", "dreams") and not partial: raise ApiError(405, "method_not_allowed", "用 PATCH")
     o["id"] = cur["id"]; o["ver"] = cur["ver"] + 1; o["_rev"] = D.colls[name]["rev"] + 1
-    for keep in ("createdAt",):
+    for keep in ("createdAt", "lastRing"):
         if keep in cur: o[keep] = cur[keep]
     D.colls[name]["items"][k] = o
     coll_touch(name, [o["id"]])
@@ -352,6 +410,32 @@ def run_later(sec, fn):
     threading.Thread(target=w, daemon=True).start()
 
 # ---------------------------------------------------------------- 路由
+# ---------------------------------------------------------------- v1.1：任务回执、机身确认、配对窗口
+TK_TERMINAL = ("succeeded", "failed", "cancelled", "expired")
+def tk_new(kind, state="running", deadline=None):
+    t = {"id": "t" + secrets.token_hex(4), "kind": kind, "state": state, "progress": None, "createdAt": now(), "updatedAt": now(),
+         "result": None, "error": None, "failed": [], "_deadline": deadline, "_on_yes": None}
+    D.tasks.append(t); del D.tasks[:-8]; tk_emit(t); return t
+def tk_view(t): return {k: v for k, v in t.items() if not k.startswith("_")} if t else None
+def tk_emit(t): D.emit("task", tk_view(t))
+def tk_set(t, state, code=None, msg=None, result=None):
+    if not t or t["state"] in TK_TERMINAL: return
+    t["state"] = state; t["updatedAt"] = now()
+    if result is not None: t["result"] = result
+    if code: t["error"] = {"code": code, "message": msg or ""}
+    tk_emit(t)
+def tk_find(tid): return next((t for t in D.tasks if t["id"] == tid), None)
+def tk_active(kind): return next((t for t in D.tasks if t["kind"] == kind and t["state"] not in TK_TERMINAL), None)
+def tk_tick():
+    for t in D.tasks:
+        if t["state"] == "awaiting_confirm" and t["_deadline"] and time.time() > t["_deadline"]:
+            tk_set(t, "expired", "timeout", "60 秒内没有在 Kobi 上确认")
+            if t["kind"] == "ota": D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已取消"}; D.ota_buf = None
+def pending_confirm(): return next((t for t in D.tasks if t["state"] == "awaiting_confirm"), None)
+def v11(ctx): return (ctx["headers"].get("X-Kobi-Proto") or "") >= "1.1"
+def pwin_open(): return not D.clients or D.pwin_exp > time.time()
+def pwin_left(): return None if not D.clients else max(0, int(D.pwin_exp - time.time()))
+
 R = []
 def route(method, pattern, auth=True):
     def deco(fn): R.append((method, re.compile("^" + pattern + "$"), auth, fn)); return fn
@@ -359,7 +443,8 @@ def route(method, pattern, auth=True):
 
 @route("GET", "/api/v1/hello", auth=False)
 def h_hello(m, q, b, ctx):
-    return 200, {"proto": spec.PROTO, "fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "paired": bool(D.clients), "pairing": bool(D.pairing and D.pairing["exp"] > time.time())}
+    return 200, {"proto": spec.PROTO, "fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "paired": bool(D.clients), "pairing": bool(D.pairing and D.pairing["exp"] > time.time()),
+                 "protoMinor": 1, "boot": D.boot, "deviceId": "KB-MOCK01", "pairWindow": {"open": pwin_open(), "expiresIn": pwin_left()}, "lastReset": D.last_reset}
 
 @route("POST", "/api/v1/pair/start", auth=False)
 def h_pair_start(m, q, b, ctx):
@@ -367,6 +452,8 @@ def h_pair_start(m, q, b, ctx):
     cid = o.get("clientId")
     need(isinstance(cid, str) and re.match(r"^[A-Za-z0-9_-]{8,64}$", cid), "clientId", "8..64 位 [A-Za-z0-9_-]")
     name = o.get("clientName", "") if isinstance(o.get("clientName", ""), str) else ""
+    if D.lock_until > time.time(): raise ApiError(423, "locked", "配对失败次数过多，请稍后再试", extra={"retryAfter": int(D.lock_until - time.time())})
+    if not pwin_open(): raise ApiError(403, "pairing_closed", "请先在 Kobi 上打开「设置 › 手机 App › 配对新手机」")
     if not D.args.fast and time.time() - D.last_pair_start < 10: raise ApiError(429, "rate_limited", "请稍后再试")
     D.last_pair_start = time.time()
     code = D.args.code or f"{random.randint(0, 999999):06d}"
@@ -379,25 +466,27 @@ def h_pair_start(m, q, b, ctx):
 def h_pair_finish(m, q, b, ctx):
     o = body_json(b); P = D.pairing
     if not P or P["exp"] < time.time(): raise ApiError(404, "not_found", "没有进行中的配对")
-    if P["fails"] >= 5: raise ApiError(423, "locked", "错误次数过多，请重新开始")
+    if P["fails"] >= 5 or D.lock_until > time.time(): raise ApiError(423, "locked", "错误次数过多，请重新开始")
     if o.get("clientId") != P["clientId"]: raise ApiError(400, "bad_value", "clientId 与 start 不一致", "clientId")
     K = ks1.pair_key(P["code"], P["nonce"])
     if not isinstance(o.get("proof"), str) or not secrets.compare_digest(o["proof"], ks1.pair_proof(K, P["clientId"])):
         P["fails"] += 1
-        if P["fails"] >= 5: raise ApiError(423, "locked", "错误次数过多，请重新开始")
+        t = time.time(); D.gfail = [x for x in D.gfail if t - x < 600] + [t]   # 全局：10 分钟内 10 次 → 锁 15 分钟
+        if len(D.gfail) >= 10: D.lock_until = t + 900; D.gfail = []
+        if P["fails"] >= 5 or D.lock_until > t: D.pairing = None; raise ApiError(423, "locked", "错误次数过多，请重新开始")
         raise ApiError(401, "bad_code", "配对码不正确")
     token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="); seal = os.urandom(32)
     if len(D.clients) >= L["clients"] and P["clientId"] not in D.clients:
         old = min(D.clients, key=lambda k: D.clients[k]["lastSeen"]); del D.clients[old]
     D.clients[P["clientId"]] = {"name": P["name"], "th": hashlib.sha256(token.encode()).hexdigest(), "seal": seal, "pairedAt": now(), "lastSeen": now()}
-    D.pairing = None
+    D.pairing = None; D.pwin_exp = 0; D.last_reset = None
     D.emit("pair", {"clientId": o["clientId"], "clientName": D.clients[o["clientId"]]["name"], "action": "paired"}); D.save()
     return 200, {"sealed": ks1.seal(K, json.dumps({"token": token, "sealKey": base64.b64encode(seal).decode(), "deviceId": "KB-MOCK01"}))}
 
 @route("DELETE", "/api/v1/pair")
 def h_unpair(m, q, b, ctx):
     D.clients.pop(ctx["cid"], None); D.emit("pair", {"clientId": ctx["cid"], "clientName": "", "action": "removed"}); D.save()
-    return 200, {"ok": True}
+    return 200, {"ok": True, "revoked": True}
 
 @route("GET", "/api/v1/clients")
 def h_clients(m, q, b, ctx):
@@ -408,12 +497,22 @@ def h_client_del(m, q, b, ctx):
     cid = unquote(m["id"])
     if cid not in D.clients: raise ApiError(404, "not_found", "没有这台手机")
     del D.clients[cid]; D.emit("pair", {"clientId": cid, "clientName": "", "action": "removed"}); D.save()
-    return 200, {"ok": True}
+    return 200, {"ok": True, "revoked": True}
+
+@route("GET", "/api/v1/tasks")
+def h_tasks(m, q, b, ctx): return 200, {"items": [tk_view(t) for t in reversed(D.tasks)]}
+
+@route("GET", "/api/v1/tasks/(?P<id>[^/]+)")
+def h_task(m, q, b, ctx):
+    t = tk_find(m["id"])
+    if not t: raise ApiError(404, "not_found", "没有这个任务")
+    return 200, {"task": tk_view(t)}
 
 @route("GET", "/api/v1/info")
 def h_info(m, q, b, ctx):
     return 200, {"fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "idf": "5.5.4", "uptime": int(time.time() - START),
-                 "bootReason": "poweron", "safeMode": False, "heap": {"internalFree": None, "psramFree": None},
+                 "bootReason": "poweron", "safeMode": False, "heap": {"internalFree": None, "psramFree": None, "internalMin": None, "psramMin": None},
+                 "health": {"ota": "confirmed", "reason": None, "degraded": []},
                  "storage": {"total": 12451840, "used": 1048576, "free": 11403264}, "wifi": D.wifi["current"], "bt": {"on": D.settings["device"]["bt"]}, "app": {"partition": 10485760, "size": None}}
 
 @route("GET", "/api/v1/status")
@@ -543,28 +642,44 @@ def h_keep(m, q, b, ctx): return 200, coll_write("stars", m["id"], {"status": "k
 @route("DELETE", "/api/v1/stars")
 def h_clear_stars(m, q, b, ctx):
     if ctx["headers"].get("X-Kobi-Confirm") != "clear-all": raise ApiError(400, "bad_value", "需要 X-Kobi-Confirm: clear-all", "X-Kobi-Confirm")
-    ids = [o["id"] for o in D.colls["stars"]["items"].values()]; D.colls["stars"]["items"] = {}
-    for d in D.colls["dreams"]["items"].values(): d["starId"] = None
-    coll_touch("stars", deleted=ids); return 200, {"deleted": len(ids)}
+    if not v11(ctx): raise ApiError(428, "confirm_required", "清空记忆需要在 Kobi 上确认，请升级 App 或在设备上操作")
+    if tk_active("clear_memory"): raise ApiError(409, "busy", "已有一个清空请求在等确认")
+    t = tk_new("clear_memory", "awaiting_confirm", time.time() + 60)
+    def yes():
+        ids = [o["id"] for o in D.colls["stars"]["items"].values()]; D.colls["stars"]["items"] = {}
+        for d in D.colls["dreams"]["items"].values(): d["starId"] = None
+        coll_touch("stars", deleted=ids); tk_set(t, "succeeded", result={"deleted": len(ids)})
+    t["_on_yes"] = yes
+    return 202, {"deleted": None, "task": tk_view(t)}
 
 def mk_star(**kw):
     s = {"id": "s" + secrets.token_hex(4), "createdAt": now(), "happenedAt": now(), "what": "", "summary": "", "funBit": None, "importance": 1,
          "sourceTitle": "", "sourceChatId": None, "fromDreamId": None, "status": "pending", "userEdited": False, "ver": 1, "_rev": D.colls["stars"]["rev"] + 1}
     s.update(kw); return s
 
+@route("GET", "/api/v1/memory/extract")
+def h_extract_get(m, q, b, ctx): return 200, D.mx
+
 @route("POST", "/api/v1/memory/extract")
 def h_extract(m, q, b, ctx):
     if not ai_ready(): raise ApiError(409, "not_configured", "未配置")
+    if D.mx["running"]: raise ApiError(409, "busy", "设备忙")
+    t = tk_new("memory_extract"); D.mx["running"] = True
     def done():
-        if len(D.colls["stars"]["items"]) >= L["stars"]: return
-        s = mk_star(what="[mock] 你和 Kobi 聊了开发板", summary="[mock] 我们一起点亮了屏幕", importance=2, sourceTitle="[mock] 对话")
-        D.colls["stars"]["items"][s["id"]] = s; coll_touch("stars", [s["id"]])
-    run_later(0.5, done); return 202, {"started": True}
+        added = []
+        if len(D.colls["stars"]["items"]) < L["stars"]:
+            s = mk_star(what="[mock] 你和 Kobi 聊了开发板", summary="[mock] 我们一起点亮了屏幕", importance=2, sourceTitle="[mock] 对话")
+            D.colls["stars"]["items"][s["id"]] = s; coll_touch("stars", [s["id"]]); added.append(s["id"])
+        D.mx.update(running=False, lastOkAt=now(), lastError=None); tk_set(t, "succeeded", result={"added": len(added)})
+    run_later(0.5, done); return 202, {"started": True, "task": tk_view(t)}
 
 @route("POST", "/api/v1/dreams/(?P<id>[^/]+)/star")
 def h_dream_star(m, q, b, ctx):
     k, d = find("dreams", m["id"])
-    if d.get("starId") and d["starId"] in D.colls["stars"]["items"]: raise ApiError(409, "conflict", "已经存成星星了", extra={"current": clean("stars", D.colls["stars"]["items"][d["starId"]])})
+    ex = next((x for x in D.colls["stars"]["items"].values() if x.get("fromDreamId") == d["id"]), None)   # v1.1：fromDreamId 是唯一关联键
+    if ex:
+        if d.get("starId") != ex["id"]: d["starId"] = ex["id"]
+        raise ApiError(409, "conflict", "已经存成星星了", extra={"current": clean("stars", ex)})
     if len(D.colls["stars"]["items"]) >= L["stars"]: raise ApiError(409, "full", "星星已满")
     s = mk_star(what=d["title"], summary=d["title"][:80], funBit=d["body"], importance=1, sourceTitle="来自白日梦", fromDreamId=d["id"], status="kept")
     D.colls["stars"]["items"][s["id"]] = s; d["starId"] = s["id"]; d["ver"] += 1; d["_rev"] = D.colls["dreams"]["rev"] + 1
@@ -577,13 +692,24 @@ def mk_dream(**kw):
 
 @route("POST", "/api/v1/dreams/generate")
 def h_dream_gen(m, q, b, ctx):
+    o = body_json(b, required=False) if b else {}
+    ff = dreams_full_favorites(); evict = None
+    if ff:
+        oldest = min(D.colls["dreams"]["items"].values(), key=lambda x: x["createdAt"])
+        if o.get("evict") != oldest["id"]:
+            raise ApiError(409, "full", "60 个白日梦都已收藏，生成新的需要先移除一个", extra={"evict": {"id": oldest["id"], "title": oldest["title"], "createdAt": oldest["createdAt"]}})
+        evict = oldest["id"]
     if not ai_ready(): raise ApiError(409, "not_configured", "未配置")
+    t = tk_new("dream_generate")
     def done():
-        if len(D.colls["dreams"]["items"]) >= L["dreams"]:
-            oldest = min(D.colls["dreams"]["items"].values(), key=lambda x: x["createdAt"]); del D.colls["dreams"]["items"][str(oldest["id"])]
+        if evict: D.colls["dreams"]["items"].pop(str(evict), None)
+        elif len(D.colls["dreams"]["items"]) >= L["dreams"]:
+            nf = [x for x in D.colls["dreams"]["items"].values() if not x.get("favorite")]
+            if not nf: tk_set(t, "failed", "full", "全是收藏"); return
+            oldest = min(nf, key=lambda x: x["createdAt"]); del D.colls["dreams"]["items"][str(oldest["id"])]
         d = mk_dream(title="[mock] 电子元件王国", body="[mock] 这是模拟服务器生成的占位白日梦，真设备会用你配置的模型生成。", inspiredBy="开发板")
-        D.colls["dreams"]["items"][d["id"]] = d; coll_touch("dreams", [d["id"]]); D.emit("dream.new", {"id": d["id"], "title": d["title"]})
-    run_later(0.5, done); return 202, {"started": True}
+        D.colls["dreams"]["items"][d["id"]] = d; coll_touch("dreams", [d["id"]]); D.emit("dream.new", {"id": d["id"], "title": d["title"]}); tk_set(t, "succeeded", result={"id": d["id"]})
+    run_later(0.5, done); return 202, {"started": True, "task": tk_view(t)}
 
 # AI
 @route("GET", "/api/v1/ai")
@@ -670,9 +796,11 @@ def h_wx_search(m, q, b, ctx):
 def h_events(m, q, b, ctx):
     try: since = int(q.get("since", "0"))
     except ValueError: raise ApiError(400, "bad_value", "since 需要整数", "since")
+    reset = since > D.seq   # v1.1：设备重启过（序号从 0 重来）→ 全量对账
+    if reset: since = D.seq
     ev = [e for e in D.events if e["seq"] > since]
-    dropped = bool(D.events) and since < D.events[0]["seq"] - 1 and since < D.seq
-    return 200, {"seq": D.seq, "events": ev, "dropped": dropped}
+    dropped = reset or (bool(D.events) and since < D.events[0]["seq"] - 1 and since < D.seq)
+    return 200, {"seq": D.seq, "boot": D.boot, "reset": reset, "dropped": dropped, "events": ev}
 
 # 备份 / 恢复
 @route("GET", "/api/v1/backup")
@@ -691,15 +819,34 @@ RESTORABLE = {"notes.json", "events.json", "alarms.json", "stars.json", "dreams.
 
 @route("POST", "/api/v1/restore/begin")
 def h_rbegin(m, q, b, ctx):
-    if D.restore or D.ota["state"] == "receiving": raise ApiError(409, "busy", "设备忙")
+    if D.restore or D.ota["state"] in ("receiving", "awaiting_confirm"): raise ApiError(409, "busy", "设备忙")
     o = body_json(b); mf = o.get("manifest")
     need(isinstance(mf, dict) and isinstance(mf.get("files"), list), "manifest", "需要清单")
     files = {}
     for f in mf["files"]:
         need(isinstance(f, dict) and isinstance(f.get("name"), str) and ".." not in f["name"] and isinstance(f.get("size"), int) and isinstance(f.get("crc32"), int), "manifest", "文件条目 {name,size,crc32}")
+    ap = o.get("apply")   # v1.1：只恢复这些；清单外 / apply 外的文件一律不动
+    if ap is not None: need(isinstance(ap, list) and all(isinstance(x, str) and any(f["name"] == x for f in mf["files"]) for x in ap), "apply", "apply 必须是清单里的文件名")
+    plan = []; F = backup_files()
+    for f in mf["files"]:
+        if ap is not None and f["name"] not in ap or f["name"] in files: continue
         files[f["name"]] = {"size": f["size"], "crc": f["crc32"], "buf": b""}
-    D.restore = {"session": secrets.token_hex(6), "files": files, "t": time.time()}
-    return 200, {"session": D.restore["session"], "chunkMax": L["chunkMax"]}
+        cur = None
+        if f["name"] == "settings.json": cur = {"count": 1, "size": None}
+        elif f["name"] in F:
+            try: cnt = len(json.loads(F[f["name"]]))
+            except Exception: cnt = None
+            cur = {"size": len(F[f["name"]]), "count": cnt}
+        plan.append({"name": f["name"], "action": "replace", "current": cur, "backup": {"size": f["size"], "count": f.get("count") if isinstance(f.get("count"), int) else None}})
+    t = tk_new("restore"); t["progress"] = 0
+    D.restore = {"session": secrets.token_hex(6), "files": files, "t": time.time(), "task": t["id"]}; D.restore_last = t["id"]
+    return 200, {"session": D.restore["session"], "chunkMax": L["chunkMax"], "plan": plan, "task": tk_view(t)}
+
+@route("GET", "/api/v1/restore")
+def h_rget(m, q, b, ctx):
+    R_ = D.restore
+    t = tk_find(R_["task"] if R_ else getattr(D, "restore_last", ""))
+    return 200, {"session": R_["session"] if R_ else None, "files": [{"name": n, "received": len(f["buf"]), "size": f["size"]} for n, f in R_["files"].items()] if R_ else [], "task": tk_view(t)}
 
 @route("PUT", "/api/v1/restore/files/(?P<n>.+)")
 def h_rput(m, q, b, ctx):
@@ -719,12 +866,15 @@ def h_rcommit(m, q, b, ctx):
     if not D.restore: raise ApiError(404, "not_found", "没有进行中的恢复")
     R_ = D.restore; parsed = {}
     for n, f in R_["files"].items():
-        if len(f["buf"]) != f["size"] or zlib.crc32(f["buf"]) != f["crc"]:
-            D.restore = None; D.emit("restore", {"state": "failed", "msg": f"{n} 校验失败"}); raise ApiError(400, "bad_value", f"{n} 大小或 crc32 不符", n)
+        t = tk_find(R_["task"])
+        def bad(msg):
+            D.restore = None; D.emit("restore", {"state": "failed", "msg": msg})
+            if t: t["failed"].append({"item": n, "code": "bad_value", "message": msg}); tk_set(t, "failed", "bad_value", msg)
+            raise ApiError(400, "bad_value", msg, n)
+        if len(f["buf"]) != f["size"] or zlib.crc32(f["buf"]) != f["crc"]: bad(f"{n} 大小或 crc32 不符")
         if n in RESTORABLE:
             try: parsed[n] = json.loads(f["buf"])
-            except Exception:
-                D.restore = None; raise ApiError(400, "bad_value", f"{n} 不是 JSON", n)
+            except Exception: bad(f"{n} 不是 JSON")
     for n, v in parsed.items():
         cn = {"notes.json": "notes", "events.json": "calendar", "alarms.json": "alarms", "stars.json": "stars", "dreams.json": "dreams"}.get(n)
         if cn and isinstance(v, list):
@@ -734,11 +884,15 @@ def h_rcommit(m, q, b, ctx):
         if n == "settings.json" and isinstance(v, dict):
             patch = {g: {k: x for k, x in kv.items() if spec.field(g, k) and spec.check(g, k, x)[0] and not (g == "ai" and k == "provider")} for g, kv in v.items() if g in spec.S and isinstance(kv, dict)}
             apply_settings(patch, "app")
+    t = tk_find(R_["task"]); skipped = []
     D.restore = None; D.emit("restore", {"state": "done", "msg": f"已恢复 {len(parsed)} 个文件"})
-    return 202, {"state": "done", "files": len(parsed)}
+    tk_set(t, "succeeded", result={"files": len(parsed), "settings": {"applied": None, "skipped": skipped}})
+    return 202, {"state": "done", "files": len(parsed), "task": tk_view(t)}
 
 @route("POST", "/api/v1/restore/abort")
-def h_rabort(m, q, b, ctx): D.restore = None; return 200, {"ok": True}
+def h_rabort(m, q, b, ctx):
+    if D.restore: tk_set(tk_find(D.restore["task"]), "cancelled", "cancelled", "已取消")
+    D.restore = None; return 200, {"ok": True}
 
 # 存储 / 自检 / 维护
 @route("GET", "/api/v1/storage")
@@ -775,52 +929,66 @@ def h_reboot(m, q, b, ctx):
 @route("POST", "/api/v1/factory-reset")
 def h_factory(m, q, b, ctx):
     o = body_json(b); need(o.get("confirm") == "factory-reset", "confirm", "需要 confirm=factory-reset")
+    if not v11(ctx): raise ApiError(428, "confirm_required", "恢复出厂需要在 Kobi 上确认，请升级 App 或在设备「设置 › 关于设备」里操作")
+    if tk_active("factory_reset"): raise ApiError(409, "busy", "已有一个恢复出厂请求在等确认")
+    t = tk_new("factory_reset", "awaiting_confirm", time.time() + 60)
     fw = D.fw; args = D.args
     def reset():
         global D
         if args.state and os.path.exists(args.state): os.remove(args.state)
-        nd = Device(args); nd.fw = fw; nd.events, nd.seq = D.events, D.seq; D = nd
-    run_later(0.3, reset); return 202, {"resetting": True}
+        nd = Device(args); nd.fw = fw; nd.last_reset = {"state": "done", "ts": now(), "failed": []}; D = nd   # 「重启」：新 boot、序号从 0
+    def yes(): tk_set(t, "running"); run_later(0.3, reset)
+    t["_on_yes"] = yes
+    return 202, {"resetting": False, "task": tk_view(t)}
 
 # OTA
 @route("GET", "/api/v1/ota")
-def h_ota(m, q, b, ctx): return 200, D.ota
+def h_ota(m, q, b, ctx): return 200, {**ota_view(), "task": tk_view(tk_find(D.ota.get("_task", ""))) if D.ota.get("_task") else None}
 
 @route("POST", "/api/v1/ota/begin")
 def h_ota_begin(m, q, b, ctx):
-    if D.restore or D.ota["state"] in ("receiving", "verifying", "rebooting"): raise ApiError(409, "busy", "设备忙")
+    if D.restore or D.ota["state"] in ("receiving", "verifying", "rebooting", "awaiting_confirm"): raise ApiError(409, "busy", "设备忙")
     o = body_json(b)
     need(o.get("board") == BOARD, "board", "板型不符")
     need(isinstance(o.get("version"), str) and ver_cmp(o["version"], D.fw) > 0, "version", "不是更新的版本")
     need(isinstance(o.get("size"), int) and 0 < o["size"] <= 10485760, "size", "大小不合理")
     need(isinstance(o.get("sha256"), str) and re.match(r"^[0-9a-f]{64}$", o["sha256"]), "sha256", "64 位十六进制")
     need(isinstance(o.get("sig"), str) and len(o["sig"]) >= 16, "sig", "签名格式不完整")
-    D.ota = {"state": "receiving", "received": 0, "size": o["size"], "version": o["version"], "msg": ""}; D.ota_meta = o; D.ota_buf = bytearray()
-    D.emit("ota", D.ota); return 200, {"chunkMax": L["chunkMax"]}
+    if not v11(ctx): raise ApiError(428, "confirm_required", "升级需要在 Kobi 上确认，请使用新版 App")
+    # mock 不验签（真设备在这里用内置公钥验签，失败 400 bad_value field=sig）
+    t = tk_new("ota", "awaiting_confirm", time.time() + 60); t["progress"] = 0
+    D.ota = {"state": "awaiting_confirm", "received": 0, "size": o["size"], "version": o["version"], "msg": "", "_task": t["id"]}; D.ota_meta = o; D.ota_buf = bytearray()
+    def yes(): D.ota["state"] = "receiving"; tk_set(t, "running"); D.emit("ota", ota_view())
+    t["_on_yes"] = yes
+    D.emit("ota", ota_view()); return 202, {"chunkMax": L["chunkMax"], "task": tk_view(t)}
+
+def ota_view(): return {k: v for k, v in D.ota.items() if not k.startswith("_")}
 
 @route("PUT", "/api/v1/ota/chunk")
 def h_ota_chunk(m, q, b, ctx):
+    if D.ota["state"] == "awaiting_confirm": raise ApiError(409, "awaiting_confirm", "请先在 Kobi 上确认升级")
     if D.ota["state"] != "receiving": raise ApiError(404, "not_found", "没有进行中的 OTA")
     if len(b) > L["chunkMax"]: raise ApiError(413, "too_large", "每块 ≤ 64 KiB")
     try: off = int(q.get("offset", "-1"))
     except ValueError: off = -1
     need(off == len(D.ota_buf), "offset", f"需要按顺序，下一个 offset={len(D.ota_buf)}")
     need(off + len(b) <= D.ota["size"], "offset", "超出大小")
-    D.ota_buf += b; D.ota["received"] = len(D.ota_buf); D.emit("ota", D.ota)
+    D.ota_buf += b; D.ota["received"] = len(D.ota_buf); D.emit("ota", ota_view())
     return 200, {"received": len(D.ota_buf)}
 
 @route("POST", "/api/v1/ota/commit")
 def h_ota_commit(m, q, b, ctx):
     if D.ota["state"] != "receiving": raise ApiError(404, "not_found", "没有进行中的 OTA")
     if len(D.ota_buf) != D.ota["size"] or hashlib.sha256(D.ota_buf).hexdigest() != D.ota_meta["sha256"]:
-        D.ota.update(state="failed", msg="哈希不符"); D.emit("ota", D.ota); raise ApiError(400, "bad_value", "大小或 sha256 不符", "sha256")
-    D.ota.update(state="rebooting", msg=""); D.emit("ota", D.ota)
-    v = D.ota["version"]
-    def reboot(): D.fw = v; D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已更新"}; D.save()
-    run_later(1.0, reboot); return 202, D.ota
+        D.ota.update(state="failed", msg="哈希不符"); D.emit("ota", ota_view()); tk_set(tk_find(D.ota.get("_task", "")), "failed", "bad_value", "哈希不符"); raise ApiError(400, "bad_value", "大小或 sha256 不符", "sha256")
+    D.ota.update(state="rebooting", msg=""); D.emit("ota", ota_view())
+    v = D.ota["version"]; tid = D.ota.get("_task", "")
+    def reboot(): tk_set(tk_find(tid), "succeeded", result={"version": v}); D.fw = v; D.boot = secrets.token_hex(4); D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已更新"}; D.save()
+    run_later(1.0, reboot); return 202, ota_view()
 
 @route("POST", "/api/v1/ota/abort")
 def h_ota_abort(m, q, b, ctx):
+    if D.ota.get("_task"): tk_set(tk_find(D.ota["_task"]), "cancelled", "cancelled", "已取消")
     D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已取消"}; D.ota_buf = None; return 200, {"ok": True}
 
 # 模拟专用
@@ -841,12 +1009,37 @@ def m_seed(m, q, b, ctx):
 def m_ring(m, q, b, ctx):
     o = body_json(b); a = D.colls["alarms"]["items"].get(o.get("id", ""))
     if not a: raise ApiError(404, "not_found", "没有这个闹钟")
-    D.status_extra["alarmRinging"] = a["id"]; D.emit("alarm.ring", {"id": a["id"], "label": a["label"], "time": a["time"]}); return 200, {"ok": True}
+    N = D.settings["notify"]; dnd = N["dnd"] or (N["dndScheduled"] and in_window(N["dndFrom"], N["dndTo"]))
+    muted = dnd and not N.get("dndAllowAlarm", True)
+    a["lastRing"] = {"at": now(), "result": "muted" if muted else "ringing"}   # 设备写入，不加 ver
+    consumed = a["repeat"] == "once"
+    if consumed: a["enabled"] = False
+    a["_rev"] = D.colls["alarms"]["rev"] + 1; coll_touch("alarms", [a["id"]])
+    if muted: D.emit("alarm.muted", {"id": a["id"], "label": a["label"], "time": a["time"], "result": "muted", "consumed": consumed})
+    else: D.status_extra["alarmRinging"] = a["id"]; D.emit("alarm.ring", {"id": a["id"], "label": a["label"], "time": a["time"], "result": "ringing"})
+    return 200, {"ok": True, "result": "muted" if muted else "ringing"}
+
+@route("GET", "/__mock/confirm", auth=False)
+def m_confirm(m, q, b, ctx):
+    t = pending_confirm()
+    if not t: return 200, {"task": None}
+    if q.get("yes") == "1":
+        if t["_on_yes"]: t["_on_yes"]()
+        else: tk_set(t, "running")
+    else:
+        tk_set(t, "cancelled", "cancelled", "在 Kobi 上取消了")
+        if t["kind"] == "ota": D.ota = {"state": "idle", "received": 0, "size": 0, "version": None, "msg": "已取消"}; D.ota_buf = None
+    return 200, {"task": t["id"]}
+
+@route("POST", "/__mock/pairwindow", auth=False)
+def m_pairwin(m, q, b, ctx):
+    o = body_json(b); D.pwin_exp = time.time() + 180 if o.get("open") else 0
+    D.emit("pair.window", {"open": pwin_open(), "expiresIn": pwin_left()}); return 200, {"open": pwin_open(), "expiresIn": pwin_left()}
 
 # ---------------------------------------------------------------- HTTP
-def auth(headers, q):
+def auth(headers, q, allow_query=False):
     h = headers.get("Authorization", "")
-    tok = h[7:] if h.startswith("Bearer ") else q.get("token")
+    tok = h[7:] if h.startswith("Bearer ") else (q.get("token") if allow_query else None)   # v1.1：?token= 只在 /ws 接受
     if not tok: return None
     th = hashlib.sha256(tok.encode()).hexdigest()
     for cid, c in D.clients.items():
@@ -883,6 +1076,7 @@ class H(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/v1/ws": return self._ws(q)
         try:
             with D.lock:
+                tk_tick()
                 matched = [r for r in R if r[1].match(path)]
                 if not matched: raise ApiError(404, "not_found", "没有这个接口")
                 hit = next((r for r in matched if r[0] == method), None)
@@ -911,7 +1105,8 @@ class H(BaseHTTPRequestHandler):
     # ---- 最小 WebSocket（RFC 6455，只发文本帧）
     def _ws(self, q):
         with D.lock:
-            cid = auth(self.headers, q)
+            cid = auth(self.headers, q, allow_query=True)
+            th = D.clients[cid]["th"] if cid else None
         if not cid: return self._send(401, {"error": {"code": "unauthorized", "message": "需要配对令牌"}})
         key = self.headers.get("Sec-WebSocket-Key")
         if not key or self.headers.get("Upgrade", "").lower() != "websocket":
@@ -923,8 +1118,8 @@ class H(BaseHTTPRequestHandler):
             p = json.dumps(obj, ensure_ascii=False).encode(); n = len(p)
             hdr = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + struct.pack(">H", n) if n < 65536 else bytes([0x81, 127]) + struct.pack(">Q", n)
             sock.sendall(hdr + p)
-        with D.lock: last = D.seq
-        send({"type": "hello", "seq": last})
+        with D.lock: last = D.seq; boot = D.boot; pw = {"open": pwin_open(), "expiresIn": pwin_left()}
+        send({"type": "hello", "seq": last, "boot": boot, "pairWindow": pw}); last_ping = time.time()
         try:
             while True:
                 r, _, _ = select.select([sock], [], [], 0.2)
@@ -939,8 +1134,12 @@ class H(BaseHTTPRequestHandler):
                     if op == 9:
                         if mask: data = bytes(c ^ mask[i % 4] for i, c in enumerate(data))
                         sock.sendall(bytes([0x8A, len(data)]) + data)
-                with D.lock: ev = [e for e in D.events if e["seq"] > last]
+                with D.lock:
+                    ev = [e for e in D.events if e["seq"] > last]
+                    revoked = not any(c["th"] == th for c in D.clients.values())
+                if revoked: sock.sendall(bytes([0x88, 0])); break   # v1.1：撤销后设备主动关闭
                 for e in ev: send(e); last = e["seq"]
+                if time.time() - last_ping >= 20: send({"type": "ping", "seq": last}); last_ping = time.time()
         except OSError:
             pass
         self.close_connection = True
