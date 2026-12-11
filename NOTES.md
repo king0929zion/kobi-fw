@@ -1,4 +1,47 @@
-# Kobi OS 固件 r4.1 · 状态说明
+# Kobi OS 固件 r4.2 · 状态说明
+
+## r4.2（2026-12-12）：AI 工具、温湿度、桌面气泡、供应商抽象层、资源分区、正式 OTA、诊断页、交互还原 + 协议 v1.2
+
+> 设计：`docs/DESIGN-r4.2.md`（§9 发布前实测）；交互还原：`docs/INTERACTION-PARITY-r4.2.md`；OTA：`docs/OTA.md`；协议：`protocol/CHANGES-r4.2.md`（v1.2 D3）+ `API.md` §17。
+> **分区表变了（ota 7 MiB ×2 + res 6 MiB @0xE20000，nvs/storage 不动），r4.1 → r4.2 必须 USB 刷一次**，用 `upgrade-to-r4.2.sh/.bat` 保数据，勿全擦（FLASHING.md）。**仍未真机验证**。
+
+- 功能：内置应用 AI 工具 35 个（App 也可调，破坏性操作机身确认）；温湿度应用（板载发热补偿、舒适度、24 h 趋势）；桌面大圆角气泡（日程/温湿度/天气/AI 念头/App/工具，频率三档、夜间静默）；供应商抽象层（LLM 11 个预设：OpenAI 兼容 / Anthropic / Gemini；ASR、TTS 各 dashscope / OpenAI 兼容 / 火山）；Key 改存 NVS；16 个中文大字库移到资源分区（开机 mmap，缺失/损坏用内置字库降级并提示）；正式 OTA（设备拉取，清单 v2，RSA-3072 正式 + 开发 ECDSA 双认，防降级、分区表核对、全程 HTTPS）；ESP-IDF 5.5.4 → 5.5.6。
+- 体积（目标板干净重编）：app **4,370,864 B**（0x42B1B0），7 MiB 分区 **59.55%**（92% 上限 6,752,829 B，余量 2,381,965 B）；res 5,409,557 B / 6 MiB；内部 SRAM 静态余量 **38,080 B**（r4.1 39,152 B，下限 32 KB）；PSRAM XIP 关闭，check_xip 通过。r4.1→r4.2 map 对比见 DESIGN §9。
+- 测试（`tests/last_run.txt`）：test_core 171/0、r3 453/0、r41 176/0、r42 878/0、voice 212/0、api unit 78/0、日程格式 19/0、三方一致性 350×3/0（含 1.2 新增 84 步）、App 1.0.2 兼容 0 不兼容、模拟器 e2e 77/0、sim_r41 65/0、sim_r42 32/0、ota 46/0、kres 21/0、交互轨迹 10 场景 0 超阈值、无阴影审计 134 状态 6049 对象 0 违规、44 页对照浅 9.07 / 深 10.06 不劣化。
+- 收尾修复：旧客户端（App 1.0.2）的 `GET /capabilities` 曾露出 1.2 新设置枚举与 6 个新 LLM 预设，改为与 `GET /settings` 一样按版本过滤（CHANGES-r4.2 D2）。
+
+### 诊断页（设置 › 启动与诊断）
+
+在 r3「启动与诊断」页（固件版本、上次启动停在、复位原因、连续异常、崩溃转储）之后追加（`components/kobi_ui/src/r42_diag.c`，模拟器命令 `go diag`）。分组：
+1. **内存与帧率**：内部 RAM 当前 / 开机以来最低、内部最大块；帧率（当前 fps · 动画期间 fps）、单帧渲染平均 / 最长 ms（LVGL 刷新事件计时）。
+2. **网络与存储**：Wi-Fi 状态、数据分区（/data，异常时标「停写」）、SD 卡。
+3. **温湿度传感器**：读数 / 补偿中 / 未检测到。
+4. **供应商连通性**：对话模型、语音识别、语音合成各一行，「点按测试」逐项发最小请求（LLM 1 token、ASR 1 秒静音 WAV、TTS「你好」），显示「通过 · 延迟」或「失败 · 原因」；同一时刻只测一项。
+5. **固件分区与资源**：运行分区、应用镜像大小、资源包版本与状态。
+6. **导出诊断包到 SD**：脱敏 JSON（无任何 Key / Token / 密码 / 配对密钥；SSID 只给 SHA-256 前 8 位与长度、IP 只给前两段、MAC 只给后 3 字节；不含便签 / 日程 / 聊天正文）；同一份内容经 `GET /api/v1/diag` 给 App。
+截图（模拟器）：`sim/shots-r42/r42-diag-1.png` … `r42-diag-6.png`（浅色逐屏）、`r42-diag-dark.png`（深色）、`r42-update.png`（系统更新页）。帧率读数在模拟器上无意义，**真机基线待第一次上板记录**。
+
+### 交互还原
+
+`docs/INTERACTION-PARITY-r4.2.md`：基准 `kobi-os-m3e.html`；桌面三向转场、通知中心、速度估计、弹簧、惯性、长按、slop 逐项与原型一致；轨迹对比 10 场景跟手 0 px、松手后 ≤ 0.49 px；保留差异 2 处（拖 Kobi 本体预显 + 80 px 提交；顶边下拉区 24 px 仅桌面）；帧率未真机测量。
+
+### App 需配合的接口（协议 v1.2，请求头 `X-Kobi-Proto: 1.2`）
+
+`GET /tools`、`POST /tools/call`（202 + 机身确认任务 `kind:"tool"`）；`GET /env`、`GET /env/history`；`GET/PATCH /providers`、`PUT/DELETE /providers/{llm|asr|tts}/{id}`（Key 用 ks1 密封，只回 `keyMask`）、`POST /providers/test`；`POST/GET /bubbles`、`DELETE /bubbles/{id}`；设置新组 `bubble`、`env` 与 `ai.tools`、`voice.asrProvider/ttsProvider`、`device.perfStats`；事件 `tool.called`、`env.update`、`bubble.shown/dismissed`、`providers.changed`；`GET /diag`；`GET/PUT /ota/source`、`POST /ota/check`、`POST /ota/install`。旧 App 1.0.2 不需要改动。
+
+### 未真机验证（第一次上板逐项确认，FLASHING §7）
+
+全部。尤其：USB 升级后的数据保留与 Key 迁移、资源分区 mmap 与大字显示、SHTC3 读数与补偿系数（未标定，预计误差 ±1.5 °C / ±8 %RH）、气泡与桌面手势在真触摸屏上的手感、AI 工具在真实模型上的调用（录制响应回放之外）、火山 / OpenAI 兼容语音的真实接口、OTA 拉取（RSA 验签、HTTPS 跳转、写入与回滚）、诊断页帧率 / 渲染耗时 / 内存低水位、各家默认模型名。
+
+### 已知未做 / 待决定
+
+- 默认更新源是私有仓库发布页，设备匿名读不到（docs/OTA.md §1 三个方案待定）。
+- App 直推 OTA 仍是开发 ECDSA 签名（r4.3 计划收口）；Flash / NVS 加密与 Secure Boot v2（RSA-3072）只在路线图。
+- 火山引擎流式 ASR/TTS 未做（用整句 HTTP 接口，延迟高 0.5–1.5 s）。
+
+---
+
+# Kobi OS 固件 r4.1 · 状态说明（历史）
 
 ## r4.1（2026-12-09）：按评审《Kobi 需要修复与改进》修固件侧 + 协议 v1.1
 
