@@ -131,7 +131,9 @@ typedef struct {
     bool (*coredump_raw)(uint8_t **buf, size_t *n);        /* 读出整份转储（PSRAM，调用者 free）；没有 false */
     void (*coredump_erase)(void);
     int  (*secrets)(char **out, int max);                  /* 设备已知秘密明文（Key / Wi-Fi 密码 / 令牌），转储脱敏用；返回条数，调用者逐个 memset+free */
+    void (*app_connected)(void);                           /* App「刚连上」：本次开机后某台手机第一次带令牌请求，或距它上次请求 ≥ KAPI_APP_RECONNECT_S（情绪 → 好奇） */
 } kapi_host_t;
+#define KAPI_APP_RECONNECT_S 600
 
 void kapi_init(const kapi_host_t *h);
 int  kapi_client_count(void);                            /* 已配对手机数（0..4） */

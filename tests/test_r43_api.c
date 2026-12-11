@@ -317,15 +317,35 @@ static void t_coredump(void)
     g_cd_on = true; s1 = kapi_seq(); G13("/api/v1/events", NULL); CHECK(has_event(s1, "coredump.available", NULL, NULL), "擦除后再有新转储：再推一次");
 }
 
+/* App「刚连上」：开机后第一次带令牌请求、或距上次 ≥ 600 秒才算；期间连续请求不重复触发；未配对请求不算 */
+static int g_appc;
+static void f_appc(void) { g_appc++; }
+static void t_app_connected(void)
+{
+    CASE("App 刚连上 → 宿主回调（情绪好奇）");
+    fresh("appc"); g_now = T0; g_appc = 0;
+    J("GET", "/api/v1/hello", NULL, NULL); CHECK(g_appc == 0, "未鉴权请求不算");
+    CHECK(pair("cli-appc"), "配对");
+    J("GET", "/api/v1/status", NULL, NULL); CHECK(g_appc == 1, "配对后第一次带令牌请求触发（%d）", g_appc);
+    g_now += 5; J("GET", "/api/v1/settings", NULL, NULL); g_now += 30; J("GET", "/api/v1/events", NULL, NULL);
+    CHECK(g_appc == 1, "轮询中不重复触发（%d）", g_appc);
+    g_now += 599; J("GET", "/api/v1/events", NULL, NULL); CHECK(g_appc == 1, "间隔 599 秒不算重连（%d）", g_appc);
+    g_now += 600; J("GET", "/api/v1/events", NULL, NULL); CHECK(g_appc == 2, "间隔 ≥ 600 秒再次触发（%d）", g_appc);
+    char keep[96]; snprintf(keep, sizeof keep, "%s", g_auth);
+    kapi_init(&HOST); snprintf(g_auth, sizeof g_auth, "%s", keep); g_now += 3;   /* 模拟重启：令牌落盘保留，运行时记录清零 */
+    J("GET", "/api/v1/status", NULL, NULL); CHECK(g_appc == 3, "重启后第一次请求触发（%d）", g_appc);
+    g_auth[0] = 0; J("GET", "/api/v1/status", NULL, NULL); CHECK(g_appc == 3, "无令牌 401 不算");
+}
+
 int main(void)
 {
     tz("CST-8"); srand(43);
     if (system("mkdir -p build-host/r43")) {}
     cl_init(&g_cl);
     HOST.chatlog = f_chatlog; HOST.chat_open_id = f_open; HOST.coredump = f_coredump; HOST.coredump_raw = f_cdraw; HOST.coredump_erase = f_cderase;
-    HOST.secrets = f_secrets; HOST.power_get = f_power; HOST.mood_get = f_mood; HOST.changed = f_changed;
+    HOST.secrets = f_secrets; HOST.power_get = f_power; HOST.mood_get = f_mood; HOST.changed = f_changed; HOST.app_connected = f_appc;
     g_now = utc(2026, 12, 9, 4, 0);
-    t_version_settings(); t_chats(); t_coredump();
+    t_version_settings(); t_chats(); t_coredump(); t_app_connected();
     printf("r4.3 协议验收：通过 %d 项，失败 %d 项\n", passes, fails);
     return fails ? 1 : 0;
 }

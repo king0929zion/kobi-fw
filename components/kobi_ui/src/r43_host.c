@@ -47,7 +47,7 @@ static void kp_cfg_now(kp_cfg_t *c)
 static void set_state(kp_state_t st)
 {
     if (st == s_pst) return;
-    s_pst = st; s_psince = (int64_t)time(NULL);
+    s_pst = st; s_psince = hal_unix_now();
     cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "state", kpower_state_id(st)); cJSON_AddNumberToObject(d, "backlight", s_bl < 0 ? g_set.brightness : s_bl);
     kapi_emit("power.state", d);
 }
@@ -93,11 +93,12 @@ static void power_get(cJSON *o)
 }
 
 /* ======================= 情绪 ======================= */
+static char s_bored_bub[12];
 static km_t s_km; static bool s_km_init; static const char *s_kexpr; static int64_t s_mood_ev_at; static km_state_t s_mood_ev_st = KM_N;
 static void km_ctx(km_ctx_t *x)
 {
-    time_t t = time(NULL); struct tm tm; hal_time_now(&tm);
-    x->now = (int64_t)t; x->idle_s = (int)((lv_tick_get() - kui_last_act()) / 1000u);
+    struct tm tm; hal_time_now(&tm);
+    x->now = hal_unix_now(); x->idle_s = (int)((lv_tick_get() - kui_last_act()) / 1000u);
     x->night = s_pst == KP_NIGHT || s_pst == KP_NIGHT_WAKE;
     x->dnd = kapi_dnd_now(); x->paused = s_pst == KP_DIM || s_pst == KP_OFF || kui_screen_is_off();
     x->on_desktop = !strcmp(nav_top_id(), "desktop"); x->hour = tm.tm_hour; x->yday = tm.tm_yday;
@@ -113,13 +114,18 @@ static void mood_apply(const km_ctx_t *x, km_state_t prev)
         const char *e = kmood_expr(&s_km, KAPI_EXPR5[g_ext.expression]);
         if (e != s_kexpr) { s_kexpr = e; kobi_set_base(KOBI, e); }
     } else s_kexpr = NULL;
+    if (prev == KM_BORED && s_km.st != KM_BORED) {   /* 不再无聊：收起还挂着的「好无聊」气泡（开心时不该还说无聊） */
+        /* 事件 how 用已有枚举 expired（协议 1.2 定的 tap|swipe|expired|api|nav，不新增值以免旧 App 解析失败）；还在排队的同样撤掉 */
+        if (s_bored_bub[0]) { char id[12]; snprintf(id, sizeof id, "%s", s_bored_bub); kbub_dismiss(id, KB_EXPIRED, "expired"); }
+        s_bored_bub[0] = 0;
+    }
     km_bub_t b = kmood_take_bubble(&s_km);
-    if (b) { char t[96]; kmood_bubble_text(b, g_ext.call_user, t, sizeof t); if (t[0]) kbub_post(KB_SRC_MOOD, t, 6, false, NULL, NULL, 0); }
+    if (b) { char t[96]; kmood_bubble_text(b, g_ext.call_user, t, sizeof t); if (t[0]) { const kb_item_t *it = kbub_post(KB_SRC_MOOD, t, 6, false, NULL, NULL, 0); if (b == KM_BUB_BORED) snprintf(s_bored_bub, sizeof s_bored_bub, "%s", it ? it->id : ""); } }
 }
 /* 每秒：返回 true = 情绪接管表情（调用方跳过 r4.0 打盹逻辑） */
 bool r43_mood_tick(void)
 {
-    if (!s_km_init) { kmood_init(&s_km, (int64_t)time(NULL)); s_km_init = true; }
+    if (!s_km_init) { kmood_init(&s_km, hal_unix_now()); s_km_init = true; }
     km_cfg_t c; km_cfg(&c); km_ctx_t x; km_ctx(&x);
     km_state_t prev = s_km.st;
     kmood_tick(&s_km, &c, &x);
@@ -130,7 +136,7 @@ bool r43_mood_tick(void)
 void r43_mood_event(int ev)
 {
     if (!g_ext.mood) return;
-    if (!s_km_init) { kmood_init(&s_km, (int64_t)time(NULL)); s_km_init = true; }
+    if (!s_km_init) { kmood_init(&s_km, hal_unix_now()); s_km_init = true; }
     km_cfg_t c; km_cfg(&c); km_ctx_t x; km_ctx(&x); x.idle_s = 0;
     km_state_t prev = s_km.st;
     kmood_event(&s_km, &c, &x, (km_ev_t)ev);
@@ -168,7 +174,7 @@ char *r43_build_msgs(const char *const *texts, const int *roles, int n)
                 cJSON_ArrayForEach(x, stars) { const cJSON *w = cJSON_GetObjectItem(x, "what"), *im = cJSON_GetObjectItem(x, "importance"), *at = cJSON_GetObjectItem(x, "createdAt");
                     st[k].text = cJSON_IsString(w) ? w->valuestring : ""; st[k].importance = cJSON_IsNumber(im) ? im->valueint : 1; st[k].at = cJSON_IsNumber(at) ? (int64_t)at->valuedouble : 0; k++; }
                 const char *q = ""; for (int i = n - 1; i >= 0; i--) if (!roles[i]) { q = texts[i]; break; }
-                int got = kctx_pick_stars(st, k, q, g_ext.mem_topk, g_set.ctx_budget * 15 / 100, (int64_t)time(NULL), idx);
+                int got = kctx_pick_stars(st, k, q, g_ext.mem_topk, g_set.ctx_budget * 15 / 100, hal_unix_now(), idx);
                 for (int i = 0; i < got && nm < 40; i++) mem[nm++] = st[idx[i]].text;
             }
             free(st); free(idx);
@@ -201,7 +207,7 @@ static void sum_cb(const char *delta, bool done, int err, void *ud)
     cl_session_t *s = cl_find(&g_chats, s_sum_sess);
     if (s && kui_chat_sess_load(s)) {
         const char *t = s_sbuf ? s_sbuf : ""; while (*t == ' ' || *t == '\n') t++;
-        if (!err && !kctx_sum_check(t)) { cl_set_summary(s, t, s_sum_upto, (int64_t)time(NULL)); kui_chat_sess_save(s); kapi_chats_changed(s->id, "summary"); }
+        if (!err && !kctx_sum_check(t)) { cl_set_summary(s, t, s_sum_upto, hal_unix_now()); kui_chat_sess_save(s); kapi_chats_changed(s->id, "summary"); }
         else if (!err) { if (s->sum_fail < 255) s->sum_fail++; kui_chat_sess_save(s); }   /* 不合格：丢弃，保留旧摘要；联网失败不计数，下轮再试 */
     }
     free(s_sbuf); s_sbuf = NULL; s_slen = s_scap = 0;
@@ -229,7 +235,12 @@ void r43_after_reply(void)
 /* ======================= kapi 宿主回调 ======================= */
 static chatlog_t *chatlog(void) { kui_chats_load(); return &g_chats; }
 static uint32_t chat_open(void) { cl_session_t *s = ai_cur_sess(); return s ? s->id : 0; }
+static void app_connected(void) { r43_mood_event(KM_EV_APP); }   /* App 刚连上 → 好奇（DESIGN §5.1） */
+#ifdef KOBI_SIM
+void r43_debug_app_connected(void) { app_connected(); }
+#endif
 void r43_host_fill(kapi_host_t *h)
 {
     h->power_get = power_get; h->mood_get = mood_get; h->chatlog = chatlog; h->chat_open_id = chat_open;
+    h->app_connected = app_connected;
 }

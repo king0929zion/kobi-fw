@@ -79,14 +79,25 @@ check(c, 'GET /power 报 night 且 nightWindow', k and k[-1][0] == 200 and k[-1]
 # ---------- 4 情绪（自动息屏设为「从不」：熄屏 / 暗屏期间情绪暂停，不会在黑屏里变无聊） ----------
 c = '4·情绪状态机'
 o = run(BOOT + 'r43set {"display":{"screenOffSec":0}}\nr43state\nskip 361000\nr43state\nbubstate\nshot r43-mood-bored\n'
-        'press 160 120\nrelease 160 120\nwait 300\nr43state\nshot r43-mood-happy\n'
+        'press 160 120\nrelease 160 120\nwait 300\nr43state\nbubstate\nshot r43-mood-happy\n'
         'r43set {"kobi":{"mood":false}}\nwait 1200\nr43state\n')
 s = st(o)
 check(c, '开机平静', s and s[0].get('mood') == 'calm', str(s[:1]))
 check(c, '闲置 6 分钟 → 无聊（blase）', len(s) > 1 and s[1].get('mood') == 'bored' and s[1].get('expr') == 'blase', str(s[1:2]))
 check(c, '无聊冒情绪气泡', re.search(r'^BUBST shown=1 text=.*无聊', o, re.M) is not None, o[o.find('BUBST'):o.find('BUBST') + 120])
 check(c, '摸 Kobi → 开心', len(s) > 2 and s[2].get('mood') == 'happy', str(s[2:3]))
+bs = re.findall(r'^BUBST shown=(\d)', o, re.M)
+check(c, '不再无聊 → 「好无聊」气泡收起', len(bs) > 1 and bs[1] == '0', str(bs))
 check(c, '关闭情绪 → calm（默认表情）', len(s) > 3 and s[3].get('mood') == 'calm', str(s[3:4]))
+
+# ---------- 4b App 刚连上 → 好奇 ----------
+c = '4b·App 刚连上'
+o = run(BOOT + 'r43set {"display":{"screenOffSec":0}}\nr43state\nappconn\nwait 300\nr43state\nshot r43-mood-curious\nskip 61000\nr43state\n'
+        'r43set {"kobi":{"mood":false}}\nappconn\nwait 300\nr43state\n')
+s = st(o)
+check(c, 'App 连上 → 好奇（curieux）', len(s) > 1 and s[1].get('mood') == 'curious' and s[1].get('expr') == 'curieux', str(s[1:2]))
+check(c, '1 分钟后回到平静', len(s) > 2 and s[2].get('mood') == 'calm', str(s[2:3]))
+check(c, '情绪关闭时不变', len(s) > 3 and s[3].get('mood') == 'calm', str(s[3:4]))
 
 # ---------- 5 设置页 ----------
 c = '5·设置页'

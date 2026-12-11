@@ -615,6 +615,7 @@ void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg
 #define NCLI 4
 typedef struct { char id[68]; char name[36]; uint8_t th[32]; uint8_t seal[32]; int64_t paired, seen; bool used; } client_t;
 static client_t s_cli[NCLI];
+static int64_t s_cli_rt[NCLI];   /* r4.3：本次开机内各槽最近一次带令牌请求（不落盘；判断「App 刚连上」） */
 static struct { bool on; char cid[68], name[36], code[8]; uint8_t nonce[16]; int64_t exp; int fails; } s_pair;
 static int64_t s_last_start = -100;
 static int s_cur = -1;   /* 当前请求的客户端 */
@@ -663,7 +664,7 @@ static void cli_save(void)
 }
 static void cli_load(void)
 {
-    memset(s_cli, 0, sizeof s_cli);
+    memset(s_cli, 0, sizeof s_cli); memset(s_cli_rt, 0, sizeof s_cli_rt);
     if (!H->kv) return;
     for (int i = 0; i < NCLI; i++) {
         char k[8], buf[400]; snprintf(k, sizeof k, "x_cl%d", i);
@@ -1651,7 +1652,7 @@ static void h_pair_finish(const kapi_req_t *rq, kapi_resp_t *rs)
     int slot = -1; for (int i = 0; i < NCLI; i++) if (s_cli[i].used && !strcmp(s_cli[i].id, s_pair.cid)) slot = i;
     if (slot < 0) for (int i = 0; i < NCLI; i++) if (!s_cli[i].used) { slot = i; break; }
     if (slot < 0) { slot = 0; for (int i = 1; i < NCLI; i++) if (s_cli[i].seen < s_cli[slot].seen) slot = i; }
-    client_t *c = &s_cli[slot]; memset(c, 0, sizeof *c); c->used = true;
+    client_t *c = &s_cli[slot]; memset(c, 0, sizeof *c); s_cli_rt[slot] = 0; c->used = true;
     cpy(c->id, sizeof c->id, s_pair.cid); cpy(c->name, sizeof c->name, s_pair.name);
     kc_sha256(ts, strlen(ts), c->th); kapi_rand(c->seal, 32); c->paired = c->seen = NOW();
     cli_save();
@@ -1671,7 +1672,7 @@ static void h_pair_finish(const kapi_req_t *rq, kapi_resp_t *rs)
 static void cli_remove(int i)
 {
     cJSON *ev = cJSON_CreateObject(); cJSON_AddStringToObject(ev, "clientId", s_cli[i].id); cJSON_AddStringToObject(ev, "clientName", s_cli[i].name); cJSON_AddStringToObject(ev, "action", "removed");
-    memset(&s_cli[i], 0, sizeof s_cli[i]); cli_save(); kapi_emit("pair", ev);
+    memset(&s_cli[i], 0, sizeof s_cli[i]); s_cli_rt[i] = 0; cli_save(); kapi_emit("pair", ev);
 }
 
 #if defined(KOBI_SIM) || defined(KAPI_TEST)
@@ -1716,6 +1717,8 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         s_cur = tok_find(a);
         if (s_cur < 0) { err(rs, 401, "unauthorized", "需要配对令牌", NULL); return; }
         s_cli[s_cur].seen = NOW();
+        { int64_t pv = s_cli_rt[s_cur]; s_cli_rt[s_cur] = s_cli[s_cur].seen;
+          if ((pv == 0 || s_cli_rt[s_cur] - pv >= KAPI_APP_RECONNECT_S) && H->app_connected) H->app_connected(); }
         SK = s_cli[s_cur].seal;
     }
     if (route_r43(rq, rs, p)) return;

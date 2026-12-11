@@ -181,9 +181,10 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "time")) { extern int sim_hour, sim_min; sscanf(line, "%*s %d:%d", &sim_hour, &sim_min); }   /* r3.2：冻结时间与原型参考截图的拍摄时刻一致 */
         else if (!strcmp(cmd, "rlead")) { extern kapi_ext_t g_ext; sscanf(line, "%*s %d", &x); g_ext.remind_lead = x; }   /* r4.1：设置 sched.remindLead（公平对照：原型的模拟数据是「提前 15 分钟」） */
         else if (!strcmp(cmd, "shootmode")) { sscanf(line, "%*s %d", &x); kui_shoot_mode = x != 0; }   /* r3.2：等同原型 ?shoot=1 */
+        else if (!strcmp(cmd, "appconn")) { extern void r43_debug_app_connected(void); r43_debug_app_connected(); step(100); }   /* r4.3：模拟 App 刚连上（kapi 判定见 test_r43_api） */
         else if (!strcmp(cmd, "r43set")) { const char *j = strchr(line, '{'); cJSON *o = NULL; int st = j ? kapi_internal("PATCH", "/api/v1/settings", NULL, j, &o) : 400; printf("R43SET %d\n", st); cJSON_Delete(o); step(100); }
         else if (!strcmp(cmd, "kapiget")) { sscanf(line, "%*s %127s", a); char *q = strchr(a, '?'); if (q) *q++ = 0; cJSON *o = NULL; int st = kapi_internal("GET", a, q, NULL, &o); char *s = o ? cJSON_PrintUnformatted(o) : NULL; printf("KAPI %d %s\n", st, s ? s : "null"); free(s); cJSON_Delete(o); }
-        else if (!strcmp(cmd, "skip")) { sscanf(line, "%*s %d", &x); vt += x; step(1100); }   /* r4.3：时间快进（闲置计时） */
+        else if (!strcmp(cmd, "skip")) { extern int64_t sim_skip_s; sscanf(line, "%*s %d", &x); vt += x; sim_skip_s += x / 1000; step(1100); }   /* r4.3：时间快进（闲置计时） */
         else if (!strcmp(cmd, "r43state")) { cJSON *p = NULL, *m = NULL; kapi_internal("GET", "/api/v1/power", NULL, NULL, &p); kapi_internal("GET", "/api/v1/kobi/mood", NULL, NULL, &m);
             printf("R43 power=%s bl=%d mood=%s expr=%s top=%s\n", cJSON_GetStringValue(cJSON_GetObjectItem(p, "state")), sim_brightness, cJSON_GetStringValue(cJSON_GetObjectItem(m, "state")), cJSON_GetStringValue(cJSON_GetObjectItem(m, "expression")), nav_top_id()); cJSON_Delete(p); cJSON_Delete(m); }
         else if (!strcmp(cmd, "kapi")) { extern void kapi_dev_debug(const char *w); sscanf(line, "%*s %127s", a); kapi_dev_debug(a); step(200); }   /* r4.0 新界面状态 */

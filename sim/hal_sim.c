@@ -48,12 +48,13 @@ int hal_time_source(void) { return sim_ntp_on ? 2 : 1; }
 void hal_time_set_tz(int m) { (void)m; }
 bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }
 /* r4.1：kapi 的闹钟 / 任务时限按 Unix 秒算，必须与模拟时钟（sim_hour:sim_min）一致：模拟时钟被拨动时重新对齐，之后按真实秒数流逝 */
+int64_t sim_skip_s;   /* r4.3：脚本 skip 快进的秒数（情绪衰减等按 Unix 秒计时的逻辑跟着快进） */
 int64_t hal_unix_now(void)
 {
     static int lh = -1, lm = -1; static time_t set_real;
     if (sim_hour != lh || sim_min != lm) { lh = sim_hour; lm = sim_min; set_real = time(NULL); }
     struct tm t; hal_time_now(&t); t.tm_isdst = -1;
-    return (int64_t)mktime(&t) + (int64_t)(time(NULL) - set_real);
+    return (int64_t)mktime(&t) + (int64_t)(time(NULL) - set_real) + sim_skip_s;
 }
 bool hal_env_read(float *t, float *h) { if (getenv("KOBI_SIM_NOENV")) return false; *t = 22.4f; *h = 46; return true; }   /* r4.2：KOBI_SIM_NOENV=1 模拟没有温湿度传感器 */
 bool hal_imu_read(float *x, float *y, float *z) { *x = 0; *y = 0; *z = 1; return true; }
