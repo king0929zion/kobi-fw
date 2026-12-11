@@ -5,9 +5,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 static char *dup(const char *s) { size_t n = strlen(s ? s : ""); char *d = (char *)malloc(n + 1); if (d) memcpy(d, s ? s : "", n + 1); return d; }
-static void sess_free(cl_session_t *s) { if (!s) return; for (int i = 0; i < s->n; i++) free(s->m[i].text); free(s); }
+static void sess_free(cl_session_t *s) { if (!s) return; for (int i = 0; i < s->n; i++) free(s->m[i].text); free(s->sum); free(s); }
 
 void cl_init(chatlog_t *c) { memset(c, 0, sizeof *c); c->next_id = 1; }
 void cl_free(chatlog_t *c) { for (int i = 0; i < c->n; i++) sess_free(c->s[i]); c->n = 0; }
@@ -16,7 +17,7 @@ cl_session_t *cl_new_session(chatlog_t *c, int64_t ts)
 {
     cl_session_t *s = (cl_session_t *)calloc(1, sizeof *s);
     if (!s) return NULL;
-    s->id = c->next_id++; s->ts = ts;
+    s->id = c->next_id++; s->ts = ts; s->created = ts;
     if (c->n == CL_MAX_SESS) { sess_free(c->s[c->n - 1]); c->n--; }
     memmove(&c->s[1], &c->s[0], sizeof(c->s[0]) * c->n);
     c->s[0] = s; c->n++;
@@ -41,7 +42,8 @@ void cl_add(cl_session_t *s, bool ai, const char *text, int64_t ts)
 {
     if (!s || !text) return;
     if (s->n == CL_MAX_MSG) { free(s->m[0].text); memmove(&s->m[0], &s->m[1], sizeof(cl_msg_t) * (CL_MAX_MSG - 1)); s->n--; }
-    s->m[s->n].ai = ai; s->m[s->n].text = dup(text);
+    s->m[s->n].ai = ai; s->m[s->n].cut = false; s->m[s->n].text = dup(text); s->m[s->n].q = ++s->next_q; s->m[s->n].ts = ts;
+    if (!s->created) s->created = ts;
     if (s->m[s->n].text && strlen(s->m[s->n].text) > CL_MSG_MAX) {   /* r3：单条上限，保证会话文件读写大小对称 */
         char *t = s->m[s->n].text; size_t k = CL_MSG_MAX; while (k && (t[k] & 0xC0) == 0x80) k--; t[k] = 0;
     }
@@ -178,9 +180,14 @@ static cJSON *sess_obj(const cl_session_t *s, bool msgs)
             cJSON_AddStringToObject(y, "r", s->m[k].ai ? "a" : "u");
             cJSON_AddStringToObject(y, "t", s->m[k].text ? s->m[k].text : "");
             if (s->m[k].cut) cJSON_AddBoolToObject(y, "cut", 1);
+            cJSON_AddNumberToObject(y, "q", s->m[k].q); cJSON_AddNumberToObject(y, "ts", (double)s->m[k].ts);
             cJSON_AddItemToArray(m, y);
         }
-    }
+        cJSON_AddNumberToObject(x, "nq", s->next_q);
+        if (s->sum && s->sum[0]) { cJSON *u = cJSON_AddObjectToObject(x, "sum"); cJSON_AddStringToObject(u, "x", s->sum); cJSON_AddNumberToObject(u, "u", s->sum_upto); cJSON_AddNumberToObject(u, "at", (double)s->sum_at); cJSON_AddNumberToObject(u, "v", 1); }
+        if (s->sum_fail) cJSON_AddNumberToObject(x, "sf", s->sum_fail);
+    } else cJSON_AddNumberToObject(x, "bytes", s->bytes);
+    if (s->created) cJSON_AddNumberToObject(x, "cr", (double)s->created);
     return x;
 }
 char *cl_sess_to_json(const cl_session_t *s) { cJSON *x = sess_obj(s, true); char *r = cJSON_PrintUnformatted(x); cJSON_Delete(x); return r; }
@@ -196,8 +203,25 @@ bool cl_sess_load_json(cl_session_t *s, const char *json)
         if (!cJSON_IsString(t) || s->n >= CL_MAX_MSG) continue;
         s->m[s->n].ai = cJSON_IsString(r) && r->valuestring[0] == 'a';
         s->m[s->n].cut = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(y, "cut"));
+        const cJSON *q = cJSON_GetObjectItemCaseSensitive(y, "q"), *tt = cJSON_GetObjectItemCaseSensitive(y, "ts");
+        uint32_t prevq = s->n ? s->m[s->n - 1].q : 0;
+        uint32_t qq = cJSON_IsNumber(q) && q->valuedouble > prevq ? (uint32_t)q->valuedouble : prevq + 1;   /* r4.2 旧文件：按顺序补序号 */
+        s->m[s->n].q = qq; s->m[s->n].ts = cJSON_IsNumber(tt) ? (int64_t)tt->valuedouble : s->ts;
         s->m[s->n].text = dup(t->valuestring); s->n++;
     }
+    const cJSON *tl = cJSON_GetObjectItemCaseSensitive(x, "title");
+    if (!s->title[0] && cJSON_IsString(tl)) snprintf(s->title, sizeof s->title, "%s", tl->valuestring);
+    const cJSON *nq = cJSON_GetObjectItemCaseSensitive(x, "nq"), *cr = cJSON_GetObjectItemCaseSensitive(x, "cr"), *su = cJSON_GetObjectItemCaseSensitive(x, "sum"), *sf = cJSON_GetObjectItemCaseSensitive(x, "sf");
+    s->next_q = s->n ? s->m[s->n - 1].q : 0;
+    if (cJSON_IsNumber(nq) && nq->valuedouble > s->next_q) s->next_q = (uint32_t)nq->valuedouble;
+    if (cJSON_IsNumber(cr)) s->created = (int64_t)cr->valuedouble; else if (!s->created) s->created = s->ts;
+    free(s->sum); s->sum = NULL; s->sum_upto = 0; s->sum_at = 0;
+    if (cJSON_IsObject(su)) {
+        const cJSON *sx = cJSON_GetObjectItemCaseSensitive(su, "x"), *u = cJSON_GetObjectItemCaseSensitive(su, "u"), *at = cJSON_GetObjectItemCaseSensitive(su, "at");
+        if (cJSON_IsString(sx) && sx->valuestring[0] && strlen(sx->valuestring) <= CL_SUM_MAX && cJSON_IsNumber(u))
+            cl_set_summary(s, sx->valuestring, (uint32_t)u->valuedouble, cJSON_IsNumber(at) ? (int64_t)at->valuedouble : 0);
+    }
+    s->sum_fail = cJSON_IsNumber(sf) ? (uint8_t)sf->valueint : 0;
     s->loaded = true; s->cnt = s->n;
     cJSON_Delete(x);
     return true;
@@ -224,6 +248,9 @@ bool cl_index_from_json(chatlog_t *c, const char *json)
         s->id = (uint32_t)id->valuedouble; s->ts = cJSON_IsNumber(ts) ? (int64_t)ts->valuedouble : 0;
         if (cJSON_IsString(ti)) snprintf(s->title, sizeof s->title, "%s", ti->valuestring);
         s->cnt = cJSON_IsNumber(cn) ? cn->valueint : 0;
+        const cJSON *by = cJSON_GetObjectItemCaseSensitive(x, "bytes"), *cr = cJSON_GetObjectItemCaseSensitive(x, "cr");
+        s->bytes = cJSON_IsNumber(by) && by->valuedouble > 0 ? (uint32_t)by->valuedouble : 0;
+        s->created = cJSON_IsNumber(cr) ? (int64_t)cr->valuedouble : s->ts;
         if (s->id > maxid) maxid = s->id;
         c->s[c->n++] = s;
     }
@@ -267,7 +294,9 @@ int cl_store_save_sess(const chatlog_t *c, const cl_session_t *s, const char *di
     if (cl_store_readonly) return KFS_READONLY;
     if (!s->loaded) return KFS_INVALID;          /* 未成功读取的会话绝不写回（避免空历史覆盖原档） */
     char p[160]; sess_path(p, sizeof p, dir, s->id);
-    char *j = cl_sess_to_json(s); kfs_err_t e = j ? kfs_write_str(p, j) : KFS_IOERR; free(j);
+    char *j = cl_sess_to_json(s); kfs_err_t e = j ? kfs_write_str(p, j) : KFS_IOERR;
+    if (j && !e) ((cl_session_t *)s)->bytes = (uint32_t)strlen(j);   /* r4.3：记录文件大小供轮转 */
+    free(j);
     if (e) return e;
     char *ix = cl_index_to_json(c); sp(p, sizeof p, dir, "index.json"); e = ix ? kfs_write_str(p, ix) : KFS_IOERR; free(ix);
     return e;
@@ -308,4 +337,101 @@ int cl_store_migrate(const char *dir)
     if (e) return -1;
     snprintf(d, sizeof d, "%s/chats.json.migrated", dir); remove(d); rename(p, d);
     return n;
+}
+
+/* ================= r4.3：分页 / 搜索 / 导出 / 轮转 / 单条删除 / 摘要 ================= */
+int cl_page(const cl_session_t *s, uint32_t before, int limit, int *from)
+{
+    int end = s->n;
+    if (before) { end = 0; while (end < s->n && s->m[end].q < before) end++; }
+    if (limit < 1) limit = 1;
+    int st = end - limit < 0 ? 0 : end - limit;
+    if (from) *from = st;
+    return end - st;
+}
+bool cl_delete_msg(cl_session_t *s, uint32_t q)
+{
+    for (int i = 0; i < s->n; i++) if (s->m[i].q == q) {
+        free(s->m[i].text);
+        memmove(&s->m[i], &s->m[i + 1], sizeof(cl_msg_t) * (s->n - i - 1));
+        s->n--; s->cnt = s->n;
+        return true;
+    }
+    return false;
+}
+static int lc(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static const char *ci_find(const char *h, const char *n)
+{
+    size_t nl = strlen(n); if (!nl) return NULL;
+    for (; *h; h++) { size_t i = 0; while (i < nl && h[i] && lc((unsigned char)h[i]) == lc((unsigned char)n[i])) i++; if (i == nl) return h; }
+    return NULL;
+}
+static void snippet(char *o, size_t cap, const char *t, const char *hit)
+{
+    /* 命中处往前退最多 20 字，共取最多 60 字 */
+    const char *b = hit; int back = 0;
+    while (b > t && back < 20) { b--; while (b > t && ((unsigned char)*b & 0xC0) == 0x80) b--; back++; }
+    size_t n = 0; int ch = 0;
+    if (b > t && n + 3 < cap) { memcpy(o, "\xE2\x80\xA6", 3); n = 3; }
+    const char *p = b;
+    while (*p && ch < 60) {
+        unsigned char c = (unsigned char)*p; int l = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+        if (n + l + 4 > cap) break;
+        if (c == '\n' || c == '\r') { o[n++] = ' '; p++; ch++; continue; }
+        memcpy(o + n, p, l); n += l; p += l; ch++;
+    }
+    if (*p && n + 3 < cap) { memcpy(o + n, "\xE2\x80\xA6", 3); n += 3; }
+    o[n] = 0;
+}
+int cl_search_sess(const cl_session_t *s, const char *q, cl_hit_t *h, int max)
+{
+    int k = 0;
+    if (!q || !q[0]) return 0;
+    for (int i = s->n - 1; i >= 0 && k < max; i--) {       /* 新的在前 */
+        const char *t = s->m[i].text; if (!t) continue;
+        const char *f = ci_find(t, q); if (!f) continue;
+        h[k].q = s->m[i].q; h[k].ai = s->m[i].ai; h[k].ts = s->m[i].ts; snippet(h[k].snip, sizeof h[k].snip, t, f); k++;
+    }
+    return k;
+}
+size_t cl_total_bytes(const chatlog_t *c) { size_t t = 0; for (int i = 0; i < c->n; i++) t += c->s[i]->bytes; return t; }
+int cl_rotate(chatlog_t *c, uint32_t keep, size_t max, uint32_t *rm, int maxr)
+{
+    int k = 0;
+    while (cl_total_bytes(c) > max && k < maxr) {
+        int v = -1;
+        for (int i = 0; i < c->n; i++) { if (c->s[i]->id == keep) continue; if (v < 0 || c->s[i]->ts < c->s[v]->ts) v = i; }   /* 最后更新最早的 */
+        if (v < 0) break;
+        rm[k++] = c->s[v]->id; cl_delete(c, c->s[v]->id);
+    }
+    return k;
+}
+char *cl_export_md(const cl_session_t *s, const char *kname)
+{
+    size_t cap = 256; for (int i = 0; i < s->n; i++) cap += (s->m[i].text ? strlen(s->m[i].text) : 0) + 48;
+    if (s->sum) cap += strlen(s->sum) + 32;
+    char *o = (char *)malloc(cap); if (!o) return NULL;
+    size_t n = 0;
+    n += snprintf(o + n, cap - n, "# %s\n\n", s->title[0] ? s->title : "对话");
+    if (s->sum && s->sum[0]) n += snprintf(o + n, cap - n, "> 摘要：%s\n\n", s->sum);
+    for (int i = 0; i < s->n && n < cap; i++) {
+        char tb[24] = ""; time_t tt = (time_t)s->m[i].ts; struct tm tm;
+        if (tt > 0 && gmtime_r(&tt, &tm)) strftime(tb, sizeof tb, "%Y-%m-%d %H:%M", &tm);
+        n += snprintf(o + n, cap - n, "**%s**（%s UTC）\n\n%s\n\n", s->m[i].ai ? (kname && kname[0] ? kname : "Kobi") : "我", tb, s->m[i].text ? s->m[i].text : "");
+    }
+    return o;
+}
+int cl_covered(const cl_session_t *s)
+{
+    if (!s->sum || !s->sum_upto) return 0;
+    int i = 0; while (i < s->n && s->m[i].q <= s->sum_upto) i++;
+    return i;
+}
+void cl_set_summary(cl_session_t *s, const char *text, uint32_t upto, int64_t at)
+{
+    free(s->sum); s->sum = NULL; s->sum_upto = 0; s->sum_at = 0;
+    if (!text || !text[0]) return;
+    size_t l = strlen(text); if (l > CL_SUM_MAX) { l = CL_SUM_MAX; while (l && (text[l] & 0xC0) == 0x80) l--; }
+    s->sum = (char *)malloc(l + 1); if (!s->sum) return;
+    memcpy(s->sum, text, l); s->sum[l] = 0; s->sum_upto = upto; s->sum_at = at; s->sum_fail = 0;
 }

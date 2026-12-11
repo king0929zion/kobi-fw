@@ -28,6 +28,11 @@ R42SRCS=$(echo "$R41SRCS" | sed 's#tests/test_r41.c#tests/test_r42.c#')
 $CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -D_GNU_SOURCE -Icomponents/kobi_core/include -I$CJSON $R42SRCS -lm -lpthread -o build-host/test_r42_dbg
 ./build-host/test_r42_dbg > build-host/test_r42.out 2>&1 || { cat build-host/test_r42.out; exit 1; }
 tail -1 build-host/test_r42.out
+# r4.3 验收（纯逻辑）：息屏与夜间、情绪、人设与称呼、上下文组装与摘要、对话记录扩展、崩溃转储脱敏
+R43SRCS="tests/test_r43.c components/kobi_core/src/kr43.c $(echo "$SRCS" | sed 's#tests/test_core.c##; s#components/kobi_core/src/pinyin.c##; s#components/kobi_core/src/pinyin_data.c##')"
+$CC -O0 -g -Wall -Wno-unused-result -D_GNU_SOURCE -Icomponents/kobi_core/include -I$CJSON $R43SRCS -lm -o build-host/test_r43_dbg
+./build-host/test_r43_dbg > build-host/test_r43.out 2>&1 || { cat build-host/test_r43.out; exit 1; }
+tail -1 build-host/test_r43.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
 VSRCS="components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r3_store.c tests/stub_rand.c tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -Icomponents/kobi_core/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg

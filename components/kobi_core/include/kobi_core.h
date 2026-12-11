@@ -157,8 +157,10 @@ int  ai_parse_models(const char *json, char (*out)[64], int max);
 #define CL_MAX_MSG  60
 #define CL_MSG_MAX  8192      /* 单条消息上限（字节），会话文件 ≤ 60×8 KiB，读取上限 1 MiB */
 #define CL_SESS_READ_MAX (1024 * 1024)
-typedef struct { bool ai, cut; char *text; } cl_msg_t;
-typedef struct { uint32_t id; int64_t ts; char title[64]; int n; int cnt; bool loaded; cl_msg_t m[CL_MAX_MSG]; } cl_session_t;
+typedef struct { bool ai, cut; char *text; uint32_t q; int64_t ts; } cl_msg_t;   /* r4.3：q 会话内序号（单调、不复用），ts 时间 */
+typedef struct { uint32_t id; int64_t ts; char title[64]; int n; int cnt; bool loaded; cl_msg_t m[CL_MAX_MSG];
+                 uint32_t next_q; int64_t created; uint32_t bytes;                         /* r4.3：已发序号、创建时间、会话文件字节数 */
+                 char *sum; uint32_t sum_upto; int64_t sum_at; uint8_t sum_fail; } cl_session_t;   /* r4.3：上下文摘要（覆盖到序号 sum_upto） */
 typedef struct { cl_session_t *s[CL_MAX_SESS]; int n; uint32_t next_id; } chatlog_t;   /* s[0] 为最新 */
 void cl_init(chatlog_t *c);
 void cl_free(chatlog_t *c);
@@ -182,6 +184,18 @@ int  cl_store_save_sess(const chatlog_t *c, const cl_session_t *s, const char *d
 int  cl_store_save_index(const chatlog_t *c, const char *dir);
 void cl_store_delete_sess(const char *dir, uint32_t id);
 int  cl_store_migrate(const char *dir);
+/* ---- r4.3：对话记录同步（分页 / 搜索 / 导出 / 轮转 / 单条删除 / 摘要） ---- */
+#define CL_MAX_BYTES (1536 * 1024)      /* 全部会话文件总量上限 */
+#define CL_SUM_MAX   1200               /* 摘要最多字节（≈400 字） */
+int  cl_page(const cl_session_t *s, uint32_t before, int limit, int *from);   /* q < before（0 = 最新）的最新 limit 条：返回条数，*from = 起始下标 */
+bool cl_delete_msg(cl_session_t *s, uint32_t q);
+typedef struct { uint32_t q; bool ai; int64_t ts; char snip[200]; } cl_hit_t;
+int  cl_search_sess(const cl_session_t *s, const char *q, cl_hit_t *hits, int max);   /* 不区分大小写子串；snippet ≤ 60 字 */
+int  cl_rotate(chatlog_t *c, uint32_t keep_id, size_t max_bytes, uint32_t *removed, int maxr);   /* 超量时从最旧整会话删除（不含 keep_id）；返回删除数（调用者删文件） */
+size_t cl_total_bytes(const chatlog_t *c);
+char *cl_export_md(const cl_session_t *s, const char *kobi_name);
+int  cl_covered(const cl_session_t *s);       /* 被摘要覆盖的消息条数（下标 < 返回值） */
+void cl_set_summary(cl_session_t *s, const char *text, uint32_t upto, int64_t at);   /* text NULL = 清除 */
 
 /* ===================== 拼音输入法 ===================== */
 typedef struct { char text[40]; int consume; } py_cand_t;

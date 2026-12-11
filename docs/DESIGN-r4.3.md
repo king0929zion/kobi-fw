@@ -82,7 +82,7 @@ r4.2 气泡夜间静默依赖 `kapi_night_now()`，而它只在 `kobi.nightSleep
   - 校验：空、> 600 字、含链接或「作为 AI」类套话 → 丢弃，保持旧摘要，下一轮再试（同一会话失败 3 次后本会话停止尝试，`sumState = failed`）。
   - **未配置 AI / 离线 / `ai.autoSummary = false`**：不生成摘要，退回 r4.2 的截断；绝不用规则拼出「假摘要」。
   - 摘要存进会话文件（`"sum":{"text","upto","at","v":1}`；`upto` = 被覆盖的最后一条消息序号）。旧固件读到未知字段忽略。会话被删除时摘要一并删除。
-- **星星召回**：`ai.useMemory` 时，从已保留星星里按「与最近一条用户消息的字符二元组重合度 × 2 + 重要度 + 新近度」打分，取前 `ai.memoryTopK`（默认 6，0..12）条且不超 15% 预算；用户问「你还记得…」时重合度项自然升高。没有星星时这一段为空。
+- **星星召回**：`ai.useMemory` 时，从已保留星星里按「与最近一条用户消息的字符二元组重合度（≤5）× 4 + 重要度（1..3）+ 新近度（7 天内 1、30 天内 0.5）」打分，取前 `ai.memoryTopK`（默认 6，0..12）条且不超 15% 预算；用户问「你还记得…」时重合度项自然升高。没有星星时这一段为空。
 - **RAM / 存储**：组装缓冲在 PSRAM（`kui_big_alloc`，上限 = 预算 × 3 字节 + 4 KB）；摘要 ≤ 1.2 KB / 会话，只常驻当前会话；落盘随会话文件原子写。最坏 24 会话 × 1.2 KB ≈ 29 KB /data。
 - 新设置（1.3）：`ai.autoSummary`（bool，默认 true）、`ai.memoryTopK`（int 0..12，默认 6）。
 - 协议：`GET /api/v1/chats/{id}` 返回 `summary`；`DELETE /api/v1/chats/{id}/summary` 清掉摘要（下轮重新生成）。
@@ -144,7 +144,7 @@ r4.2 气泡夜间静默依赖 `kapi_night_now()`，而它只在 `kobi.nightSleep
 | `calm` 平静 | 用户设的默认表情 | 基线 | — |
 | `happy` 开心 | `heureux` / `excite` | 触摸、摸头、和 Kobi 对话；**久别重逢**（离开 ≥ 4 小时后第一次触摸）→ `excite` + 问候气泡 | 2 分钟衰减回基线 |
 | `curious` 好奇 | `curieux` | 有新通知 / 气泡 / App 刚连上 | 1 分钟 |
-| `bored` 无聊 | `blase` | 桌面闲置 ≥ 20 分钟（白天、非勿扰） | 有互动 → `happy` |
+| `bored` 无聊 | `blase` | 桌面闲置 ≥ 6 分钟（low 12 / high 3；≥ 打盹阈值时跳过，直接犯困） | 有互动 → `happy` |
 | `sleepy` 犯困 | `somnolent` | 闲置达 `kobi.sleepIdleMin`（r4.0 逻辑并入） | 互动 |
 | `sleeping` 睡着 | `ferme` | 夜间模式 §1 | 时段结束 / 唤醒（短暂 `somnolent`） |
 | `shy` 害羞 | `timide` | 5 秒内连戳 ≥ 6 次 | 20 秒 |
