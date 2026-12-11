@@ -1,6 +1,6 @@
-# Kobi 设备管理协议 v1 / v1.1（局域网 HTTP + JSON）
+# Kobi 设备管理协议 v1 / v1.1 / v1.2（局域网 HTTP + JSON）
 
-> 适用固件：r4.0 起（v1）；**r4.1 起 v1.1**（`protoMinor:1`，客户端请求头 `X-Kobi-Proto: 1.1`）。配套 App：`bond.zzion.kobi`（1.0.2 起按 v1.1）。
+> 适用固件：r4.0 起（v1）；r4.1 起 v1.1（`protoMinor:1`，客户端请求头 `X-Kobi-Proto: 1.1`）；**r4.2 起 v1.2**（`protoMinor:2`，`X-Kobi-Proto: 1.2`，增量见 §17 与 `CHANGES-r4.2.md`）。配套 App：`bond.zzion.kobi`（1.0.2 起按 v1.1）。
 > **v1.1 的完整规范是同目录 `CHANGES-r4.1.md`（D3 定稿）**；本文正文仍是 v1，v1.1 的增量在 §16 汇总，错误码已并入 §0.1。本文件冻结后（`.frozen` 存在）只做**向后兼容**的修改，并记入文末 CHANGELOG。
 > 设置字段的唯一定义是 `spec.py`；本文的「设置字段」一节、`openapi.json` 都由 `gen_docs.py` 从它生成。
 > 联调替身：`python3 mock_server.py --port 8787`（纯 Python、带状态、严格按本文实现）。固件模拟器：`sim --http 8787`（同一套 C 实现）。
@@ -512,6 +512,21 @@ App 本地设置（不进设备）：
 | 时限 | 读请求体总时限 15 秒；UI 线程超时后排队任务取消、只回收一次 | §13 |
 | 测试替身 | `/__mock/confirm`（GET `?yes=` 或 POST `{"accept"}`）、`/__mock/pairwindow`（不给 `open` = 打开）三方都有 | D3 |
 
+## 17. v1.2 增量汇总（固件 r4.2；规范全文见 `CHANGES-r4.2.md` D3）
+
+只加不改：v1 / v1.1 的字段、路径、状态码含义不变。新内容只对请求头 `X-Kobi-Proto: 1.2` 的客户端可见；App 1.0.2（发 `1.1`）与 1.0.1（不发）看到的与 r4.1 相同（新预设报 `custom`，`/ai` 另加只读 `providerV12`）。
+
+| 范围 | 增量 | CHANGES 章节 |
+|---|---|---|
+| 版本 | `hello.protoMinor = 2`、`fw = "r4.2"`；`capabilities.features` 加 `tools`、`env`、`bubbles`、`providers`、`otaPull`、`diag`（只给 1.2 客户端） | §1、D2 |
+| AI 工具 | `GET /api/v1/tools`（35 个，JSON Schema 参数，`perm`/`confirm`/`ai`/`app`）、`POST /api/v1/tools/call`（`400 bad_args`、`404 unknown_tool`、`403 forbidden`、破坏性工具 `202` + 机身确认任务 `kind:"tool"`、`409 busy`）；事件 `tool.called` | §2 |
+| 温湿度 | `GET /api/v1/env`（`state`：`ok`/`missing`/`warming`/`unknown`，补偿后与原始读数、舒适度、日内高低与趋势）、`GET /api/v1/env/history?hours=1..24`（10 分钟一段）；事件 `env.update` | §3、D2 |
+| 供应商 | `GET/PATCH /api/v1/providers`、`PUT/DELETE /api/v1/providers/{llm\|asr\|tts}/{id}`、`POST /api/v1/providers/test`；LLM 11 个预设（OpenAI 兼容 / Anthropic / Gemini），ASR·TTS 各 3 个（dashscope / openai / volc）；Key 只收 ks1 密封、只回 `keyMask`；事件 `providers.changed` | §4 |
+| 桌面气泡 | `POST/GET /api/v1/bubbles`、`DELETE /api/v1/bubbles/{id}`（`reason`：`disabled`/`source_off`/`rate`/`quiet`/`busy`）；事件 `bubble.shown`、`bubble.dismissed` | §5 |
+| 设置 | 新组 `bubble`（`enabled`/`freq`/`quietNight`/`srcSched`/`srcEnv`/`srcWeather`/`srcThought`/`srcApp`）、`env`（`offset` −5.0..2.0 步 0.1、`alerts`）；新字段 `ai.tools`、`voice.asrProvider`/`ttsProvider`、`device.perfStats`；旧客户端看不到，PATCH 报 `unknown_field` | §6 |
+| 诊断 / OTA | `GET /api/v1/diag`（脱敏诊断包，同设备「启动与诊断」页导出）；设备拉取式 OTA：`GET/PUT /api/v1/ota/source`、`POST /api/v1/ota/check`、`POST /api/v1/ota/install`（机身确认）；清单签名与防降级见 `docs/OTA.md` | OTA.md |
+| 测试 | `api_conformance.py` 350 步（含 v1.2 84 步），mock / 主机 kapi / 模拟器逐条相同；`tools-r4.2.json` 为工具表快照 | D2 |
+
 ---
 
 ## CHANGELOG
@@ -524,3 +539,4 @@ App 本地设置（不进设备）：
   - **日程**（§11）：对外字段不变（`date` / `time` / `remind` / `repeat` 字符串）。设备读档时隔离的损坏条目不出现在列表里，按 id 访问返回 `404 not_found`。备份里的 `events.json` 是设备内部格式（`repeat` 为 0..3）；恢复时设备也接受 `repeat` 写成 `none` / `daily` / `weekly` / `monthly`。
   - **请求体超限**（§0）：设备先读完并丢弃请求体，再回 `413 too_large`，客户端不会在发送途中被断开。
 - **v1.1（2026-12-09，r4.1，`protoMinor:1`）**：新增内容见 §16 与 `CHANGES-r4.1.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；§0.1 并入 7 个新错误码（`locked` 扩展用途）；`openapi.json` 版本 `1.1`，加 `tasks`、`memory/extract`、`restore` 查询路径与 `X-Kobi-Proto` 头、便签块 `cont`、闹钟 `lastRing`、日程 `lastRemind` 等字段。App 1.0.2 兼容性见 `CHANGES-r4.1.md` §15。
+- **v1.2（2026-12-12，r4.2，`protoMinor:2`）**：新增内容见 §17 与 `CHANGES-r4.2.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；只对 `X-Kobi-Proto: 1.2` 可见；`openapi.json` 版本 `1.2`（新接口的完整定义以 CHANGES-r4.2.md 为准）。

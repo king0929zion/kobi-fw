@@ -1,12 +1,13 @@
 # Kobi 设备管理协议 v1.2 变更（固件 r4.2 ⇄ App 下一版）
 
-> 状态：**D1（2026-12-11 CST，动代码前发布）**。以后 App 子代理按本文件实现；固件实现中的补充记为 D2，发布定稿记为 D3。变更日志最新的在上。
+> 状态：**D3 定稿（2026-12-12 CST，随固件 r4.2 发布）**；D1（2026-12-11，动代码前发布）、D2（实现补充）见变更日志。以后 App 子代理按本文件实现；固件实现中的补充记为 D2，发布定稿记为 D3。变更日志最新的在上。
 > 原则（与 v1.1 相同）：**v1 / v1.1 的对外字段、路径、状态码含义一律不删不改**，只「加字段 / 加路径 / 加事件类型 / 加错误码 / 加设置项」。
 > 版本协商：新客户端发请求头 `X-Kobi-Proto: 1.2`；设备 `hello.protoMinor = 2`。App 1.0.2（发 `1.1`）与 App 1.0.1（不发）行为与 r4.1 完全相同（§7 列出对它们可见的全部差异）。
 > 所有新接口都要配对令牌（`Authorization: Bearer …`），错误体沿用 `{"error":{"code","message","field?"}}`。
 
 ## 变更日志
 
+- **D3 2026-12-12 CST（定稿）**：与固件 r4.2 实现逐条核对，无新增；API.md §17 汇总、openapi 版本 1.2。
 - **D2 2026-12-12 CST（固件实现补充）**：§3.1 `state` 增加 `unknown`（开机后第一次采样之前，约 30 秒内；数值字段为 `null`，`capabilities.features.env` 此时为 `true`）；§1 旧客户端（`X-Kobi-Proto` < 1.2）的 `GET /capabilities` 不含 1.2 新能力与新设置枚举，`enums["ai.provider"]` 只列 v1/v1.1 的 6 个值；`capabilities.features` 另有 `otaPull`、`diag`（见 docs/OTA.md 与 `GET /api/v1/diag`）。mock_server 已实现 1.2（tools / env / bubbles / providers / diag / ota/source），一致性用例 +84（共 350 步，mock / 主机 kapi / 模拟器三份记录逐条相同）。
 - **D1 2026-12-11 CST**：新增 §1 能力声明、§2 AI 工具、§3 温湿度、§4 供应商、§5 桌面气泡、§6 新设置组与事件、§7 兼容性、§8 新错误码。
 
