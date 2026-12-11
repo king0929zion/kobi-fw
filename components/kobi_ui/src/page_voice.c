@@ -64,11 +64,8 @@ bool kvui_ready(void)
 static void sys_prompt(char *out, size_t cap)
 {
     out[0] = 0;
-    char *m = ai_build_messages3(g_set.kobi_name, g_set.personality, g_set.lang, NULL, 0, NULL, NULL, 0, 0);
-    cJSON *a = m ? cJSON_Parse(m) : NULL;
-    const cJSON *c = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(a, 0), "content");
-    if (cJSON_IsString(c)) snprintf(out, cap, "%s", c->valuestring);
-    cJSON_Delete(a); free(m);
+    extern int r43_persona_sys(char *out, size_t cap);
+    r43_persona_sys(out, cap > 200 ? cap - 200 : cap);   /* r4.3：实时模式同一份人设与称呼（留出下面语音附加说明的空间） */
     strncat(out, " 你在用语音和用户对话：回答口语化、简短（一般不超过三句），不要用 Markdown、列表或表情符号。需要调音量、亮度、外观、番茄钟/计时、打开天气日历时钟、换装饰时调用工具。", cap - strlen(out) - 1);
 }
 void kvui_speech_load(kp_speech_t *sp)

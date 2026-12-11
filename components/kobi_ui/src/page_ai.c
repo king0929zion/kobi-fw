@@ -384,7 +384,7 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         if (!err && !m->text[0] && s_tcalls) { free(m->text); m->text = strdup(s_tcalls == 1 ? "好了。" : "都办好了。"); }
         if (err == AE_CUT && m->text[0]) { m->cut = true; log_msg(true, m->text, true); }      /* 中断：保留文字并标「中断」，不当成功 */
         else if (err) m->err = err;
-        else log_msg(true, m->text, false);
+        else { log_msg(true, m->text, false); extern void r43_after_reply(void); r43_after_reply(); }   /* r4.3：回复完成后按需后台摘要 */
         if (!err && s_gen_voice && s_visible) { s_final_speak = true; on_visible_text(); }
         if (ST != S_SPEAK) ST = S_IDLE;
         s_gen_idx = -1;
@@ -445,6 +445,7 @@ static void restore_session(void)
     s_sess = s->id;
     for (int i = cl_restore_from(s->n, MAXMSG); i < s->n; i++) { msg_t *m = &M[NM++]; memset(m, 0, sizeof *m); m->ai = s->m[i].ai; m->cut = s->m[i].cut; m->text = strdup(s->m[i].text); }
 }
+cl_session_t *ai_cur_sess(void) { cl_session_t *s = s_sess ? cl_find(&g_chats, s_sess) : NULL; return s && s->loaded ? s : NULL; }   /* r4.3 */
 void ai_session_deleted(uint32_t id) { if (id == s_sess) { ai_clear(); } }
 int ai_msg_count(void) { return NM; }
 const char *ai_msg_text(int i, bool *ai) { *ai = M[i].ai; return M[i].text; }
@@ -473,11 +474,10 @@ static void ask2(const char *q, bool voice, bool retry)
     ST = S_THINK;
     const char *texts[MAXMSG]; int roles[MAXMSG]; int n = 0;
     for (int i = 0; i < NM - 1; i++) { if (M[i].err) continue; texts[n] = M[i].text; roles[n] = M[i].ai; n++; }
-    extern int ltm_list(const char **out, int max);
-    const char *mem[28]; int nm = g_set.ltm_on ? ltm_list(mem, 20) : 0;   /* 关闭记忆：请求不带任何条目 */
-    extern int kapi_dev_mem_add(const char **mem, int nm, int max); extern char *kapi_dev_persona(char *msgs);
-    if (g_set.ltm_on) nm = kapi_dev_mem_add(mem, nm, 28);   /* r4.0：已保留的星星也作为共同记忆 */
-    char *msgs = kapi_dev_persona(ai_build_messages3(g_set.kobi_name, g_set.personality, g_set.lang, mem, nm, texts, roles, n, (size_t)g_set.ctx_budget));   /* r4.0 人设提示词 */
+    extern char *r43_build_msgs(const char *const *texts, const int *roles, int n);
+    char *msgs = r43_build_msgs(texts, roles, n);   /* r4.3：人设与称呼 + 本地记忆 + 召回的星星 + 会话摘要 + 按预算的最近消息（关闭记忆时不带任何条目） */
+    if (!msgs) msgs = strdup("[]");
+    { extern void r43_mood_event(int ev); r43_mood_event(1); }   /* 和 Kobi 聊天 → 情绪（KM_EV_CHAT） */
     /* r4.2：经供应商层 + 工具循环（见 tl_*） */
     tl_reset(); ++s_seq;
     ai_prov_t *pv = tl_prov();
@@ -543,11 +543,8 @@ char *ai_voice_build_msgs(const char *q)
         texts[n] = M[i].text; roles[n] = M[i].ai; n++;
     }
     texts[n] = q; roles[n] = 0; n++;
-    extern int ltm_list(const char **out, int max);
-    const char *mem[28]; int nm = g_set.ltm_on ? ltm_list(mem, 20) : 0;
-    extern int kapi_dev_mem_add(const char **mem, int nm, int max); extern char *kapi_dev_persona(char *msgs);
-    if (g_set.ltm_on) nm = kapi_dev_mem_add(mem, nm, 28);
-    return kapi_dev_persona(ai_build_messages3(g_set.kobi_name, g_set.personality, g_set.lang, mem, nm, texts, roles, n, (size_t)g_set.ctx_budget));
+    extern char *r43_build_msgs(const char *const *texts, const int *roles, int n);
+    return r43_build_msgs(texts, roles, n);   /* r4.3：与文字聊天同一套组装 */
 }
 void ai_voice_defer_page(const kui_page_def_t *pg) { s_vpage = pg; }
 void ai_voice_theme_change(bool dark) { s_vrebuild = true; kui_set_theme(dark); s_vrebuild = false; }
@@ -609,7 +606,7 @@ void ai_voice_event(const kv_event_t *e)
         m->streaming = false; m->thinking = false;
         bool cut = e->detail && !strcmp(e->detail, "cut");
         if (cut || (e->err == KV_E_NET && m->text[0])) { m->cut = true; if (m->text[0]) log_msg(true, m->text, true); }
-        else if (!e->err && m->text[0]) log_msg(true, m->text, false);
+        else if (!e->err && m->text[0]) { log_msg(true, m->text, false); extern void r43_after_reply(void); r43_after_reply(); }
         if (!m->text[0] && cut) { free(m->text); m->text = strdup("…"); }
         s_gen_idx = -1;
         if (s_flush) { lv_timer_delete(s_flush); s_flush = NULL; }

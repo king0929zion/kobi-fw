@@ -151,8 +151,63 @@ bool hal_coredump_export(const char *path)
         ok = esp_partition_read(p, addr - p->address + o, buf, n) == ESP_OK && fwrite(buf, 1, n, f) == n;
     }
     free(buf); fclose(f);
-    if (ok) esp_core_dump_image_erase();
+    (void)ok;   /* r4.3：导出到 SD 不再自动擦除（App 上交后用 DELETE /coredump 擦除） */
     return ok;
+}
+
+/* r4.3：崩溃转储回传（docs/DESIGN-r4.3 §6）。摘要来自 esp_core_dump_get_summary：RISC-V 上设备端没有完整回溯，只给 PC 与 RA */
+#include "kr43.h"
+#include "kobi_r3.h"
+#include "cJSON.h"
+#include "esp_app_desc.h"
+static int cd_state(size_t *size)
+{
+    size_t addr = 0, sz = 0; esp_err_t e = esp_core_dump_image_get(&addr, &sz);
+    if (size) *size = e == ESP_OK ? sz : 0;
+    if (e == ESP_ERR_NOT_FOUND || (e == ESP_OK && !sz)) return 0;      /* none */
+    if (e == ESP_ERR_INVALID_SIZE) return 2;                            /* overflow：分区写不下 */
+    if (e != ESP_OK || esp_core_dump_image_check() != ESP_OK) return 3; /* corrupt */
+    return 1;
+}
+bool hal_coredump_raw(uint8_t **b, size_t *n)
+{
+    *b = NULL; *n = 0;
+    size_t addr = 0, size = 0;
+    if (cd_state(NULL) != 1 || esp_core_dump_image_get(&addr, &size) != ESP_OK || !size || size > 0x10000) return false;
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    if (!p) return false;
+    uint8_t *buf = heap_caps_malloc(size, MALLOC_CAP_SPIRAM); if (!buf) return false;
+    if (esp_partition_read(p, addr - p->address, buf, size) != ESP_OK) { free(buf); return false; }
+    *b = buf; *n = size; return true;
+}
+void hal_coredump_erase(void) { esp_core_dump_image_erase(); s_boot.coredump = false; }
+void hal_coredump_info(void *obj)
+{
+    cJSON *o = (cJSON *)obj; size_t size = 0; int st = cd_state(&size);
+    static const char *const SN[] = {"none", "ok", "overflow", "corrupt"};
+    cJSON_AddBoolToObject(o, "present", st != 0);
+    if (!st) { cJSON_AddStringToObject(o, "state", "none"); return; }
+    cJSON_AddStringToObject(o, "reason", hal_reset_reason_text(s_boot.reset_reason));
+    cJSON_AddStringToObject(o, "state", SN[st]); cJSON_AddNumberToObject(o, "size", (double)size);
+    int32_t at = 0; nvs_handle_t h;
+    if (nvs_open("kobiboot", NVS_READWRITE, &h) == ESP_OK) {   /* 第一次发现这份转储的时刻（崩溃本身没有时间戳） */
+        if (nvs_get_i32(h, "cd_at", &at) != ESP_OK || !at) { time_t now = time(NULL); if (now > 1700000000) { at = (int32_t)now; nvs_set_i32(h, "cd_at", at); nvs_commit(h); } }
+        nvs_close(h);
+    }
+    if (at) cJSON_AddNumberToObject(o, "at", at); else cJSON_AddNullToObject(o, "at");
+    esp_core_dump_summary_t *s = heap_caps_calloc(1, sizeof *s, MALLOC_CAP_SPIRAM);
+    if (s && st == 1 && esp_core_dump_get_summary(s) == ESP_OK) {
+        kcrash_sum_t k; memset(&k, 0, sizeof k);
+        memcpy(k.task, s->exc_task, sizeof k.task); k.pc = s->exc_pc; k.cause = s->ex_info.mcause;
+        k.bt[0] = s->exc_pc; k.bt[1] = s->ex_info.ra; k.nbt = 2;
+        char *j = kcrash_summary_json(&k); cJSON *sj = j ? cJSON_Parse(j) : NULL; free(j);
+        if (sj) { cJSON_DeleteItemFromObject(sj, "elfSha256"); cJSON_AddNumberToObject(sj, "mtval", s->ex_info.mtval); cJSON_AddItemToObject(o, "summary", sj); }
+        char es[APP_ELF_SHA256_SZ + 1]; memcpy(es, s->app_elf_sha256, APP_ELF_SHA256_SZ); es[APP_ELF_SHA256_SZ] = 0;
+        cJSON_AddStringToObject(o, "elfSha256", es);
+        char mine[APP_ELF_SHA256_SZ + 1]; esp_app_get_elf_sha256(mine, sizeof mine);
+        cJSON_AddStringToObject(o, "fw", !strncmp(mine, es, strlen(es)) ? KOBI_FW_VERSION : "unknown");   /* 崩溃的是不是当前版本 */
+    } else cJSON_AddNullToObject(o, "summary");
+    free(s);
 }
 
 /* ================= 显示 / 声音 ================= */

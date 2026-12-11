@@ -2,6 +2,7 @@
  * 白日梦/星星生成等设备侧能力。真机与模拟器共用；所有回调都在 UI 线程。 */
 #include "kui.h"
 #include "kapi.h"
+#include "kprov.h"
 #include "kobi_r41.h"
 #include "kobi_voice.h"
 #include <string.h>
@@ -143,6 +144,7 @@ void kapi_dev_wifi_current(cJSON *c)
 }
 extern bool kvui_busy_state(int *st);
 static const char *s_ring_id;
+bool kapi_dev_ringing(void) { return s_ring_id != NULL; }   /* r4.3：夜间模式里闹钟点亮屏幕 */
 static void status(cJSON *o)
 {
     cJSON_AddTrueToObject(o, "online");
@@ -302,7 +304,22 @@ static void weather_search(const char *q, cJSON *items)   /* HTTP 任务里调�
 /* ---------------- 自检 / 维护 ---------------- */
 extern int selftest_api_start(void);
 extern void selftest_api_get(cJSON *o);
-static void coredump(cJSON *o) { hal_bootinfo_t b; hal_boot_info(&b); cJSON_AddBoolToObject(o, "present", b.coredump); if (b.coredump) cJSON_AddStringToObject(o, "reason", hal_reset_reason_text(b.reset_reason)); }
+static void coredump(cJSON *o) { hal_coredump_info(o); }   /* r4.3：present/reason + state/size/at/fw/elfSha256/summary（kapi 对旧客户端只留前两项） */
+/* r4.3：转储脱敏用的已知秘密明文（只在 UI 线程、只交给 kcrash_redact，用完由 kapi 清零释放） */
+static int secrets(char **out, int max)
+{
+    int k = 0; char b[200];
+    for (int i = 0; i < g_ai.n && k < max; i++) if (g_ai.p[i].key[0]) out[k++] = strdup(g_ai.p[i].key);
+    for (int i = 0; i < g_ai.n && k < max; i++) if (kp_key_get(0, g_ai.p[i].id, b, sizeof b) && b[0]) out[k++] = strdup(b);
+    static const char *const SP[] = {"dashscope", "openai", "volc"};
+    for (int kind = 1; kind <= 2; kind++) for (int i = 0; i < 3 && k < max; i++) if (kp_key_get(kind, SP[i], b, sizeof b) && b[0]) out[k++] = strdup(b);
+    if (k < max && hal_wifi_sta_pass(b, sizeof b)) out[k++] = strdup(b);
+    if (k < max && hal_softap_pass() && hal_softap_pass()[0]) out[k++] = strdup(hal_softap_pass());
+    memset(b, 0, sizeof b);
+    return k;
+}
+static bool cd_raw(uint8_t **b, size_t *n) { return hal_coredump_raw(b, n); }
+static void cd_erase(void) { hal_coredump_erase(); }
 static void reboot_cb(lv_timer_t *t) { (void)t; hal_restart(); }
 static void reboot(int ms) { lv_timer_t *t = lv_timer_create(reboot_cb, (uint32_t)ms, NULL); lv_timer_set_repeat_count(t, 1); }
 static void factory_cb(lv_timer_t *t) { (void)t; if (!hal_factory_reset()) { kapi_task_done("factory_reset", false, "io_error", "清除后核对未通过，设备未重启", NULL); kui_toast("恢复出厂核对未通过，请重试"); } }
@@ -599,7 +616,9 @@ void kapi_dev_init(void)
         .rng_ok = hal_rng_ok, .confirm_request = confirm_request, .pair_window_changed = pair_window_changed, .memory_status = memory_status, .ai_test_fail = ai_test_fail,
         .provider_test = r42_provider_test, .perf_get = r42_perf_get,   /* r4.2 */
         .diag_get = r42_diag_json, .ota_pull_check = ota_pull_check, .ota_pull_install = ota_pull_install,
+        .coredump_raw = cd_raw, .coredump_erase = cd_erase, .secrets = secrets,   /* r4.3 */
     };
+    { extern void r43_host_fill(kapi_host_t *h); r43_host_fill(&HOST); }
     mx_load();
     (void)rnd;
     kapi_init(&HOST);

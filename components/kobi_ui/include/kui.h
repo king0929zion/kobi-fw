@@ -284,6 +284,7 @@ extern const kui_page_def_t PAGE_SPPROV;      /* r4.2 语音供应商（param = 
 void env_page_refresh(void);
 extern const kui_page_def_t PAGE_ALARMS;      /* r4.0 闹钟 */
 extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED, PAGE_DECO;
+extern const kui_page_def_t PAGE_PERSONA_CALL, PAGE_POWER;   /* r4.3 人设与称呼、息屏与夜间 */
 /* r3：跨页数据接口（网页管理 / 语音备忘 / 备份恢复后重载） */
 char *notes_export_json(void);
 bool  notes_import_json(const char *json, int *count);

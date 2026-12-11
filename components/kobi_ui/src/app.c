@@ -22,6 +22,7 @@ static void (*s_boot_done)(void);
 
 bool boot_running(void) { return s_boot; }
 void kui_user_activity(void) { s_last_act = lv_tick_get(); }
+uint32_t kui_last_act(void) { return s_last_act; }
 
 /* ---------------- 开机动画约 1.6 秒：亮起 → 闭眼出现 → 睁眼 → 舒展 → 桌面 ---------------- */
 typedef struct { int step; } boot_t;
@@ -113,10 +114,14 @@ static void idle_check(lv_timer_t *t)
     if (s_screen_off) { aod_draw(); return; }
     if (s_boot) return;
     uint32_t idle = lv_tick_get() - s_last_act;
-    /* r4.0：桌面闲置 N 分钟 Kobi 打盹（不改变活跃度设定，只是换成困倦表情）；有操作恢复默认表情 */
+    extern bool r43_mood_tick(void), r43_power_handle(void);
+    /* r4.0：桌面闲置 N 分钟 Kobi 打盹（不改变活跃度设定，只是换成困倦表情）；有操作恢复默认表情。r4.3：情绪开启时由情绪状态机接管 */
     static bool napping;
-    bool nap = g_ext.sleep_idle_min && idle > (uint32_t)g_ext.sleep_idle_min * 60000u && !strcmp(nav_top_id(), "desktop");
-    if (KOBI && nap != napping) { napping = nap; kobi_set_base(KOBI, nap ? "sleepy" : KAPI_EXPR5[g_ext.expression]); }
+    if (!r43_mood_tick()) {
+        bool nap = g_ext.sleep_idle_min && idle > (uint32_t)g_ext.sleep_idle_min * 60000u && !strcmp(nav_top_id(), "desktop");
+        if (KOBI && nap != napping) { napping = nap; kobi_set_base(KOBI, nap ? "sleepy" : KAPI_EXPR5[g_ext.expression]); }
+    } else napping = false;
+    if (r43_power_handle()) return;   /* r4.3：暗屏 / 夜间模式开启时接管（两项都关 = r4.2 行为） */
     if (g_set.keep_on_timer && tools_timer_running()) return;   /* 计时常亮（可选） */
     if (kapi_night_now() && idle > 60000u) { kui_screen_off(true); return; }   /* r4.0 夜间休眠时段：闲置 1 分钟息屏 */
     if (!g_set.idle_off_s) return;
@@ -179,6 +184,7 @@ static void notify_core(int kind, const char *icon, const char *title, const cha
     bool face = false;
     if (remind_way >= 0) { face = kapi_remind_face(remind_way) && (p.wake || p.banner); p.sound = p.sound && kapi_remind_sound(remind_way); }
     if (p.list) notif_add2(icon, title, text, page, param);
+    { extern void r43_mood_event(int ev); r43_mood_event(2); }   /* r4.3：新通知 → 好奇（KM_EV_NOTIFY） */
     if (p.wake && s_screen_off) kui_screen_off(false);
     if (p.banner) {
         nq_item_t it; memset(&it, 0, sizeof it);

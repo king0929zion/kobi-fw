@@ -3,6 +3,7 @@
  * 聊天记录：多会话，存 /data/chats.json，可查看、删除、清空。 */
 #include "kprov.h"
 #include "kui.h"
+#include "kapi.h"
 #include "kobi_voice.h"
 #include <string.h>
 #include <stdio.h>
@@ -71,7 +72,14 @@ void kui_chats_load(void)
     if (cl_store_load_index(&g_chats, hal_data_dir()) < 0) kui_toast("聊天记录索引损坏，已停止写入以保护原档");
 }
 void kui_chats_save(void) { cl_store_save_index(&g_chats, hal_data_dir()); }
-bool kui_chat_sess_save(cl_session_t *s) { return cl_store_save_sess(&g_chats, s, hal_data_dir()) == KFS_OK; }
+bool kui_chat_sess_save(cl_session_t *s)
+{
+    extern kapi_ext_t g_ext;
+    if (!g_ext.save_chats) return true;   /* r4.3 memory.saveChats=false：新对话不落盘（只在内存） */
+    bool ok = cl_store_save_sess(&g_chats, s, hal_data_dir()) == KFS_OK;
+    if (ok) { kapi_chats_changed(s->id, s->n <= 1 ? "created" : "updated"); kapi_chats_rotate(); }   /* r4.3：推 chats.changed，超总量轮转 */
+    return ok;
+}
 bool kui_chat_sess_load(cl_session_t *s) { return cl_store_load_sess(s, hal_data_dir()); }
 void chats_reload(void) { cl_free(&g_chats); s_chats_loaded = false; kui_chats_load(); }
 

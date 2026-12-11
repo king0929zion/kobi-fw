@@ -1,3 +1,4 @@
+#include <math.h>
 /* Kobi OS 无头模拟器：与固件同一份 UI 代码，虚拟时钟驱动，按脚本截图（PPM）并统计刷新数据量。
  * 用法：kobi_sim <script.txt> <outdir> */
 #include "kobi_voice.h"
@@ -57,8 +58,9 @@ static void shot(const char *dir, const char *name)
     FILE *f = fopen(p, "wb");
     if (!f) { printf("无法写 %s\n", p); return; }
     fprintf(f, "P6\n320 240\n255\n");
-    float k = sim_brightness / 100.f; k = .4f + .6f * k;   /* 近似背光（仅供观感） */
-    k = 1;
+    float k = 1;
+    { extern int r43_power_state_i(void); int ps = r43_power_state_i();   /* r4.3：暗屏 / 夜间截图按背光近似压暗（感知亮度 ≈ sqrt），其余截图不变 */
+      if (ps == 1 || ps == 3) { k = sim_brightness / 100.f; if (k < 0) k = 0; k = sqrtf(k); } }
     for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) {
         uint16_t c = FB[y][x];
         uint8_t r = (uint8_t)(((c >> 11) & 31) * 255 / 31 * k), g = (uint8_t)(((c >> 5) & 63) * 255 / 63 * k), b = (uint8_t)((c & 31) * 255 / 31 * k);
@@ -179,6 +181,11 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "time")) { extern int sim_hour, sim_min; sscanf(line, "%*s %d:%d", &sim_hour, &sim_min); }   /* r3.2：冻结时间与原型参考截图的拍摄时刻一致 */
         else if (!strcmp(cmd, "rlead")) { extern kapi_ext_t g_ext; sscanf(line, "%*s %d", &x); g_ext.remind_lead = x; }   /* r4.1：设置 sched.remindLead（公平对照：原型的模拟数据是「提前 15 分钟」） */
         else if (!strcmp(cmd, "shootmode")) { sscanf(line, "%*s %d", &x); kui_shoot_mode = x != 0; }   /* r3.2：等同原型 ?shoot=1 */
+        else if (!strcmp(cmd, "r43set")) { const char *j = strchr(line, '{'); cJSON *o = NULL; int st = j ? kapi_internal("PATCH", "/api/v1/settings", NULL, j, &o) : 400; printf("R43SET %d\n", st); cJSON_Delete(o); step(100); }
+        else if (!strcmp(cmd, "kapiget")) { sscanf(line, "%*s %127s", a); char *q = strchr(a, '?'); if (q) *q++ = 0; cJSON *o = NULL; int st = kapi_internal("GET", a, q, NULL, &o); char *s = o ? cJSON_PrintUnformatted(o) : NULL; printf("KAPI %d %s\n", st, s ? s : "null"); free(s); cJSON_Delete(o); }
+        else if (!strcmp(cmd, "skip")) { sscanf(line, "%*s %d", &x); vt += x; step(1100); }   /* r4.3：时间快进（闲置计时） */
+        else if (!strcmp(cmd, "r43state")) { cJSON *p = NULL, *m = NULL; kapi_internal("GET", "/api/v1/power", NULL, NULL, &p); kapi_internal("GET", "/api/v1/kobi/mood", NULL, NULL, &m);
+            printf("R43 power=%s bl=%d mood=%s expr=%s top=%s\n", cJSON_GetStringValue(cJSON_GetObjectItem(p, "state")), sim_brightness, cJSON_GetStringValue(cJSON_GetObjectItem(m, "state")), cJSON_GetStringValue(cJSON_GetObjectItem(m, "expression")), nav_top_id()); cJSON_Delete(p); cJSON_Delete(m); }
         else if (!strcmp(cmd, "kapi")) { extern void kapi_dev_debug(const char *w); sscanf(line, "%*s %127s", a); kapi_dev_debug(a); step(200); }   /* r4.0 新界面状态 */
         else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }
         else if (!strcmp(cmd, "theme")) { sscanf(line, "%*s %127s", a); kui_set_theme(!strcmp(a, "dark")); step(50); }

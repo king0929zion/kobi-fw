@@ -1065,3 +1065,11 @@ void hal_net_post_ui(bool safe_mode)
     if (safe_mode) { ESP_LOGW(TAG, "安全模式：不自动联网"); s_wifi_on = g_set.wifi_on; return; }
     hal_wifi_enable(g_set.wifi_on);
 }
+
+/* r4.3：只给崩溃转储脱敏用（kapi_dev secrets），不进日志、接口 */
+bool hal_wifi_sta_pass(char *out, size_t cap)
+{
+    wifi_config_t c; if (esp_wifi_get_config(WIFI_IF_STA, &c) != ESP_OK) return false;
+    snprintf(out, cap, "%.*s", (int)sizeof c.sta.password, (char *)c.sta.password); memset(&c, 0, sizeof c);
+    return out[0] != 0;
+}

@@ -230,6 +230,11 @@ bool hal_factory_reset(void) { return true; }
 void hal_boot_info(hal_bootinfo_t *o) { memset(o, 0, sizeof *o); o->last_stage = 12; o->reset_reason = 1; o->heap_min_int = 120000; o->heap_min_psram = 6900000; o->largest_int = 90000; }
 const char *hal_reset_reason_text(int r) { (void)r; return "上电"; }
 bool hal_coredump_export(const char *p) { (void)p; return false; }
+bool hal_coredump_raw(uint8_t **b, size_t *n) { *b = NULL; *n = 0; return false; }
+void hal_coredump_erase(void) { }
+#include "cJSON.h"
+void hal_coredump_info(void *o) { cJSON_AddBoolToObject((cJSON *)o, "present", false); cJSON_AddStringToObject((cJSON *)o, "state", "none"); }
+bool hal_wifi_sta_pass(char *out, size_t cap) { if (cap) out[0] = 0; return false; }
 /* r4.2：模拟器不联网。更新源是默认占位（私有仓库）时如实报不可读；其它地址报已是最新 */
 void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud)
 {

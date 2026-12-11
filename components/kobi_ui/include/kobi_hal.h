@@ -150,6 +150,11 @@ typedef struct { int last_stage; int reset_reason; int crash_streak; bool safe_m
 void hal_boot_info(hal_bootinfo_t *o);
 const char *hal_reset_reason_text(int r);
 bool hal_coredump_export(const char *path);
+/* r4.3 崩溃转储回传：整份读出（PSRAM，调用者 free）、擦除、摘要（present/reason/state/size/fw/elfSha256/summary，不含内存内容） */
+bool hal_coredump_raw(uint8_t **buf, size_t *n);
+void hal_coredump_erase(void);
+void hal_coredump_info(void *cjson_obj);
+bool hal_wifi_sta_pass(char *out, size_t cap);   /* 当前 STA 密码（只用于转储脱敏，不外传） */
 /* r3：OTA */
 typedef void (*hal_ota_cb_t)(int stage, int pct, const char *msg, void *ud);   /* stage 0 检查结果 1 下载中 2 完成（将重启）-1 失败 */
 void hal_ota_check_async(const char *meta_url, hal_ota_cb_t cb, void *ud);

@@ -83,6 +83,7 @@ static void personal_create(lv_obj_t *root, void *p)
     kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
     /* r3：第 5 张卡「角色装饰」在下方，页面可上下滑动（首屏保持原型的 2×2） */
     kui_bcard(root, "sparkle", "角色装饰", 'r', &PAGE_DECO, 12, 240 + 4, 296, 56, true);   /* 放在首屏之下（上滑可见），首屏与原型一致 */
+    { extern const kui_page_def_t PAGE_PERSONA_CALL; kui_bcard(root, "badge", "人设与称呼", 't', &PAGE_PERSONA_CALL, 12, 240 + 4 + 64, 296, 56, true); }   /* r4.3 */
     lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_pad_bottom(root, 12, 0);
 }
@@ -665,6 +666,7 @@ static void d_vol(lv_event_t *e)
 static const char *const THEMES[] = {"浅色", "深色"};
 static const char *const THEME_IC[] = {"sun", "moon"};
 static void theme_cb(int i) { kui_set_theme(i == 1); }
+static void pw_open(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
 static void display_create(lv_obj_t *root, void *p)
 {
     (void)p;
@@ -681,6 +683,10 @@ static void display_create(lv_obj_t *root, void *p)
     /* r3.2：量尺校正（原型滑条与分段按钮低 1px、「主题」高 1px） */
     lv_obj_set_style_translate_y(s1, 1, 0); lv_obj_set_style_translate_y(s2, 1, 0); lv_obj_set_style_translate_y(l3, -1, 0);
     if (sg) lv_obj_set_style_translate_y(sg, 1, 0);
+    /* r4.3：息屏与夜间（首屏之下，上滑可见；首屏与原型一致） */
+    { extern const kui_page_def_t PAGE_POWER; lv_obj_t *gap = kui_obj(b); lv_obj_set_size(gap, 10, 6);
+      lv_obj_t *l = kui_list(b); char v[32]; snprintf(v, sizeof v, "%s%s", g_ext.dim_after_min ? "暗屏" : "", g_ext.night_mode ? (g_ext.dim_after_min ? " · 夜间" : "夜间") : (g_ext.dim_after_min ? "" : "关"));
+      kui_row(l, "moon", "息屏与夜间", v, true, pw_open, (void *)&PAGE_POWER); kui_list_done(l); }
 }
 static void display_destroy(void) { }
 const kui_page_def_t PAGE_DISPLAY = {"display", display_create, display_destroy, false};

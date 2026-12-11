@@ -287,6 +287,7 @@ static void touch_ev(lv_event_t *e)
         if (bubble_hit(pt) && pt.y >= 24) { TS.on_bub = true; bubble_press(pt); return; }
         float cx, cy; kobi_get_center(KOBI, &cx, &cy);
         TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 14;
+        if (TS.on_kobi) { extern void r43_mood_event(int ev); r43_mood_event(0); }   /* r4.3：摸 Kobi → 情绪（KM_EV_TOUCH） */
         if (!TS.on_kobi) kobi_look(KOBI, (pt.x - cx) / 140, (pt.y - cy) / 100, 1100, .35f);   /* 注意力：看向点按位置 */
     } else if (c == LV_EVENT_PRESSING && TS.down && TS.on_bub) {
         bubble_drag(pt);
