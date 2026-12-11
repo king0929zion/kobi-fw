@@ -95,6 +95,12 @@ char *kctx_build(const char *persona_sys, const char *const *mem, int nmem, cons
 /* ===================== 崩溃转储（§6） ===================== */
 /* 在 buf 中把每个 secret（长度 ≥ 6）的出现处覆盖为 '*'，并把 Bearer / Authorization: / x-api-key: / api-key= 之后到行尾（或 NUL / 最多 200 字节）覆盖。返回覆盖处数 */
 int  kcrash_redact(uint8_t *buf, size_t n, const char *const *secrets, int ns);
+/* 设备下载的是 ESP-IDF 闪存转储原样：24 字节头（data_len 等）+ ELF + 4 字节 CRC32（CONFIG_ESP_COREDUMP_CHECKSUM_CRC32，覆盖头 + ELF）。
+ * esp-coredump 解析前会核对这个 CRC，所以脱敏后必须重算：kcrash_redact_image 只在 ELF 区内覆盖、不碰头和校验字，
+ * 原 CRC 正确时重算并写回（*crc = 1）；原 CRC 就不对 → 照样脱敏但不重算（*crc = -1，不替坏数据「洗白」）；
+ * 不是这种布局（例如裸 ELF）→ 整块脱敏（*crc = 0）。返回覆盖处数 */
+#define KCRASH_HDR_LEN 24
+int  kcrash_redact_image(uint8_t *buf, size_t n, const char *const *secrets, int ns, int *crc);
 typedef struct { char task[16]; uint32_t pc; uint32_t cause; uint32_t bt[16]; int nbt; bool bt_corrupted; uint8_t elf_sha[16]; } kcrash_sum_t;
 const char *kcrash_cause_text(uint32_t mcause);
 /* 摘要 → JSON 对象字符串（不含内存内容），调用者 free */

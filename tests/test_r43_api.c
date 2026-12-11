@@ -142,6 +142,7 @@ static void f_coredump(cJSON *o)
     cJSON_AddNumberToObject(o, "at", 1765462800); cJSON_AddStringToObject(o, "fw", "r4.3"); cJSON_AddStringToObject(o, "elfSha256", "9f3c00000000000000000000000000aa");
     cJSON *s = cJSON_AddObjectToObject(o, "summary"); cJSON_AddStringToObject(s, "task", "lvgl"); cJSON_AddStringToObject(s, "pc", "0x4200abcd");
 }
+uint32_t crc32_buf(uint32_t crc, const void *d, size_t n);
 static bool f_cdraw(uint8_t **b, size_t *n) { if (!g_cd_on) return false; *b = malloc(g_cdn); memcpy(*b, g_cd, g_cdn); *n = g_cdn; return true; }
 static void f_cderase(void) { g_cd_on = false; g_cd_erased++; }
 static int f_secrets(char **o, int max) { int k = 0; if (max > 0) o[k++] = strdup("sk-live-0123456789abcdef"); if (max > 1) o[k++] = strdup("wifi-pass-xyz"); return k; }
@@ -309,12 +310,23 @@ static void t_coredump(void)
     CHECK(P("1.3", "GET", "/api/v1/coredump/file", NULL, NULL, NULL, NULL, &raw, &rn) == 200 && rn == 1024, "下载");
     CHECK(!memmem(raw, rn, "sk-live-0123456789abcdef", 24) && !memmem(raw, rn, "wifi-pass-xyz", 13) && !memmem(raw, rn, "tok_SECRET_1", 12) && !memcmp(raw, "\x7f" "ELF", 4), "明文秘密已覆盖，ELF 头不动");
     CHECK(strstr(g_xh, "X-Kobi-Redacted: 3") && strstr(g_xh, "X-Kobi-Sha256: ") && strstr(g_xh, "X-Kobi-Elf-Sha256: 9f3c") && strstr(g_xh, "kobi-coredump-r4.3-"), "响应头 [%s]", g_xh);
+    CHECK(strstr(g_xh, "X-Kobi-Format: elf") != NULL, "裸 ELF（无闪存头）标为 elf");
     { uint8_t d[32]; char hex[65]; kc_sha256(raw, rn, d); for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]); CHECK(strstr(g_xh, hex) != NULL, "X-Kobi-Sha256 = 脱敏后文件"); }
     free(raw);
     CHECK(memmem(g_cd, g_cdn, "sk-live-0123456789abcdef", 24) != NULL, "宿主原始转储不被改动（脱敏在副本上）");
     g_cd_state = "overflow"; CHECK(G13("/api/v1/coredump/file", &o) == 409 && seq(ecode(o), "corrupt"), "溢出 409"); cJSON_Delete(o); g_cd_state = "ok";
     CHECK(P("1.3", "DELETE", "/api/v1/coredump", NULL, NULL, NULL, NULL, NULL, NULL) == 204 && g_cd_erased == 1 && !g_cd_on, "擦除");
     g_cd_on = true; s1 = kapi_seq(); G13("/api/v1/events", NULL); CHECK(has_event(s1, "coredump.available", NULL, NULL), "擦除后再有新转储：再推一次");
+    /* 真实设备布局：24 字节头 + ELF + CRC32 —— 下载件的 CRC 必须仍然有效（esp-coredump 会核对） */
+    { size_t N = 1024; memset(g_cd, 'A', N); uint32_t w[6] = {(uint32_t)N, 0x201, 3, 0x158, 0, 0x17};
+      for (int i = 0; i < 6; i++) for (int k = 0; k < 4; k++) g_cd[i * 4 + k] = (uint8_t)(w[i] >> (8 * k));
+      memcpy(g_cd + 24, "\x7f" "ELF", 4); memcpy(g_cd + 300, "sk-live-0123456789abcdef", 24);
+      uint32_t c0 = crc32_buf(0, g_cd, N - 4); for (int k = 0; k < 4; k++) g_cd[N - 4 + k] = (uint8_t)(c0 >> (8 * k)); g_cdn = N;
+      CHECK(P("1.3", "GET", "/api/v1/coredump/file", NULL, NULL, NULL, NULL, &raw, &rn) == 200 && rn == N, "下载（闪存布局）");
+      uint32_t c1 = crc32_buf(0, raw, rn - 4), st = (uint32_t)(uint8_t)raw[rn - 4] | (uint32_t)(uint8_t)raw[rn - 3] << 8 | (uint32_t)(uint8_t)raw[rn - 2] << 16 | (uint32_t)(uint8_t)raw[rn - 1] << 24;
+      CHECK(!memmem(raw, rn, "sk-live-0123456789abcdef", 24) && c1 == st && !memcmp(raw, g_cd, 28), "已脱敏、CRC 重算有效、头不动");
+      CHECK(strstr(g_xh, "X-Kobi-Format: idf-raw-crc32") != NULL, "响应头 X-Kobi-Format [%s]", g_xh);
+      free(raw); }
 }
 
 /* App「刚连上」：开机后第一次带令牌请求、或距上次 ≥ 600 秒才算；期间连续请求不重复触发；未配对请求不算 */

@@ -7,7 +7,7 @@
 
 ## 变更日志
 
-- **D2 2026-12-12 CST（固件实现补充，只加不改）**：§4 列表项（`GET /chats`）不含 `firstQ`/`lastQ` 与 `summary.text/upto`（只有 `summary.state/at`），读详情 `GET /chats/{id}` 才有；`summary.state` 在 AI 未配置或 `ai.autoSummary=false` 时为 `off`（已有摘要仍报 `ok`）；导出类响应带 `Content-Disposition`。§4 删除一条**已被摘要覆盖**的消息时，摘要一并清除（不保留被删内容），下一轮按需重新生成。§7 `coredump.available` 在 App 拉 `GET /events`（或 WebSocket 连上）时推送，每次开机 / 每次擦除后最多一次；`GET /coredump` 对 1.3 客户端总有 `state`（无转储 = `none`）。
+- **D2 2026-12-12 CST（固件实现补充，只加不改）**：§4 列表项（`GET /chats`）不含 `firstQ`/`lastQ` 与 `summary.text/upto`（只有 `summary.state/at`），读详情 `GET /chats/{id}` 才有；`summary.state` 在 AI 未配置或 `ai.autoSummary=false` 时为 `off`（已有摘要仍报 `ok`）；导出类响应带 `Content-Disposition`。§4 删除一条**已被摘要覆盖**的消息时，摘要一并清除（不保留被删内容），下一轮按需重新生成。§7 `coredump.available` 在 App 拉 `GET /events`（或 WebSocket 连上）时推送，每次开机 / 每次擦除后最多一次；`GET /coredump` 对 1.3 客户端总有 `state`（无转储 = `none`）。§7 `/coredump/file` 的内容是 **ESP-IDF 闪存转储原样**（24 字节头 + ELF + CRC32），不是裸 ELF：设备只在 ELF 区内脱敏并**重算 CRC32**，`esp-coredump` 用 `--core-format raw` 直接解析；新增响应头 `X-Kobi-Format`（`idf-raw-crc32` 正常 / `idf-raw-badcrc` 原转储 CRC 就不对、未重算 / `elf` 非闪存布局）。文件名仍是 `.elf`（D1 定的，不改）。§6 `curious` 的 `cause=app`：某台已配对手机本次开机后第一次带令牌请求，或距它上次请求 ≥ 600 秒。
 - **D1 2026-12-12 CST**：§1 能力、§2 息屏与夜间（`power` 组）、§3 人设与称呼、§4 对话记录、§5 上下文摘要、§6 情绪、§7 崩溃转储、§8 事件、§9 兼容、§10 错误码。
 
 ---
@@ -108,12 +108,12 @@
 ```
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/coredump/file` | 脱敏后的 ELF 转储（`application/octet-stream`，`Content-Disposition: attachment; filename="kobi-coredump-r4.3-<时间>.elf"`）；头 `X-Kobi-Sha256`（脱敏后文件）、`X-Kobi-Redacted`（覆盖处数）、`X-Kobi-Elf-Sha256`。无转储 404 `not_found`；`state=overflow/corrupt` 时 409 `corrupt` |
+| GET | `/api/v1/coredump/file` | 脱敏后的 ELF 转储（`application/octet-stream`，`Content-Disposition: attachment; filename="kobi-coredump-r4.3-<时间>.elf"`）；头 `X-Kobi-Sha256`（脱敏后文件）、`X-Kobi-Redacted`（覆盖处数）、`X-Kobi-Elf-Sha256`、`X-Kobi-Format`（D2）。内容是 IDF 闪存转储原样（头 + ELF + CRC32，脱敏后 CRC 已重算）。无转储 404 `not_found`；`state=overflow/corrupt` 时 409 `corrupt` |
 | DELETE | `/api/v1/coredump` | 擦除转储分区与摘要 → 204（App 上传成功后调用） |
 
 - 脱敏：设备已知的全部秘密（供应商 / 语音 Key、Wi-Fi 密码、配对令牌、会话密钥）在转储中的明文出现处覆盖为 `*`；`Bearer `、`Authorization:`、`x-api-key:`、`api-key=` 之后到行尾覆盖。**摘要不含任何内存内容。**
 - 事件 `coredump.available`（§8）：设备有未上交转储时，App 订阅事件通道后推一次（每次连接最多一次）。
-- 解析：用同版本发布附带的 `kobi_os_fw.elf`（Release 附件，SHA-256 前 16 字节应等于 `elfSha256`），`esp-coredump info_corefile --core <文件> --core-format elf kobi_os_fw.elf`。详见固件仓库 `docs/COREDUMP.md`。
+- 解析：用同版本发布附带的 `kobi_os_fw.elf`（Release 附件，SHA-256 前 16 字节应等于 `elfSha256`），`esp-coredump info_corefile --core <文件> --core-format raw kobi_os_fw.elf`（D2 更正：D1 写的 `elf` 不对）。详见固件仓库 `docs/COREDUMP.md`。
 
 ## §8 新事件
 

@@ -373,6 +373,18 @@ int kcrash_redact(uint8_t *buf, size_t n, const char *const *sec, int ns)
     }
     return hits;
 }
+uint32_t crc32_buf(uint32_t crc, const void *d, size_t n);   /* r3_store.c：与 zlib / esp_rom_crc32_le(0, …) 相同 */
+static uint32_t rd32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+int kcrash_redact_image(uint8_t *buf, size_t n, const char *const *sec, int ns, int *crc)
+{
+    if (crc) *crc = 0;
+    if (!buf || n < KCRASH_HDR_LEN + 4 + 4 || rd32le(buf) != n || memcmp(buf + KCRASH_HDR_LEN, "\x7f" "ELF", 4)) return kcrash_redact(buf, n, sec, ns);
+    bool ok = crc32_buf(0, buf, n - 4) == rd32le(buf + n - 4);
+    int hits = kcrash_redact(buf + KCRASH_HDR_LEN, n - KCRASH_HDR_LEN - 4, sec, ns);
+    if (ok) { uint32_t c = crc32_buf(0, buf, n - 4); buf[n - 4] = (uint8_t)c; buf[n - 3] = (uint8_t)(c >> 8); buf[n - 2] = (uint8_t)(c >> 16); buf[n - 1] = (uint8_t)(c >> 24); }
+    if (crc) *crc = ok ? 1 : -1;
+    return hits;
+}
 const char *kcrash_cause_text(uint32_t c)
 {
     static const char *const T[] = {"Instruction address misaligned", "Instruction access fault", "Illegal instruction", "Breakpoint", "Load address misaligned",

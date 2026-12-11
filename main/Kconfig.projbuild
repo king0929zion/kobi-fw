@@ -20,4 +20,11 @@ menu "Kobi OS"
         int "Touch mirror_y (0/1)"
         range 0 1
         default 0
+    config KOBI_OTA_PULL_RELEASE_ONLY
+        bool "OTA pull channel: accept only release (RSA-3072) signatures"
+        default n
+        help
+            r4.3: when enabled, updates fetched by the device (/ota/check, settings > update)
+            must carry a valid release RSA-3072 signature; development ECDSA signatures are rejected.
+            Default off so development boards can still be tested with dev-signed builds (docs/OTA.md 5).
 endmenu

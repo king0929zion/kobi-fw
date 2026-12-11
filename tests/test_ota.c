@@ -52,6 +52,13 @@ int main(int argc, char **argv)
     CHECK(decide("m_dev.json", &key, &why) == 0 && key == KOTA_KEY_DEV, "key=%d", key);
     CASE("签名正确 · 双签名时优先认正式密钥");
     CHECK(decide("m_both.json", &key, &why) == 0 && key == KOTA_KEY_RELEASE, "key=%d", key);
+    CASE("r4.3 拉取通道密钥策略（KOBI_OTA_PULL_RELEASE_ONLY）");
+    CHECK(kota_key_policy(KOTA_KEY_RELEASE, false) == NULL && kota_key_policy(KOTA_KEY_RELEASE, true) == NULL, "正式签名两种模式都接受");
+    CHECK(kota_key_policy(KOTA_KEY_DEV, false) == NULL, "默认（双认）接受开发签名");
+    { const char *w = kota_key_policy(KOTA_KEY_DEV, true); CHECK(w && strstr(w, "开发签名"), "只认正式：开发签名拒绝 [%s]", w ? w : ""); }
+    CHECK(kota_key_policy(KOTA_KEY_NONE, false) && kota_key_policy(KOTA_KEY_NONE, true), "验签失败两种模式都拒绝");
+    CHECK(decide("m_dev.json", &key, &why) == 0 && kota_key_policy(key, true) != NULL, "开发签名清单在只认正式模式下被拒");
+    CHECK(decide("m_both.json", &key, &why) == 0 && kota_key_policy(key, true) == NULL, "双签名清单在只认正式模式下接受");
 
     CASE("签名错误 · 其它 RSA-3072 密钥签的");
     CHECK(decide("m_other.json", &key, &why) == -1 && key == 0, "key=%d", key);
@@ -78,9 +85,9 @@ int main(int argc, char **argv)
       CHECK(!kota_verify_one("rsa-pss-3072", REL, RELn, msg, (size_t)n, "!!!notbase64"), "坏 base64 被接受");
       CHECK(!kota_verify_one("rsa-pss-3072", "garbage", 7, msg, (size_t)n, m.sig[0].sig), "坏 PEM 被接受"); }
 
-    CASE("防降级 · 更旧版本 r4.1 → 不安装（已是最新）");
+    CASE("防降级 · 更旧版本 r4.2 → 不安装（已是最新）");
     CHECK(decide("m_old.json", &key, &why) == 1, "old r=%s", why ? why : "");
-    CASE("防降级 · 同版本 r4.2 → 已是最新");
+    CASE("防降级 · 同版本 r4.3 → 已是最新");
     CHECK(decide("m_same.json", &key, &why) == 1, "same");
     CASE("防降级 · secureVersion 低于本机 → 拒绝（不是「已是最新」）");
     CHECK(decide("m_secure0.json", &key, &why) == -1 && why && strstr(why, "防降级"), "why=%s", why ? why : "");

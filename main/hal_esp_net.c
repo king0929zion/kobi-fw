@@ -589,7 +589,12 @@ static void ota_meta_got(int st, const char *body, size_t len, void *ud)
     const char *e = kota_check(s_km, KOBI_BOARD_ID, KOBI_FW_VERSION, KOBI_SECURE_VERSION, hal_ptab_id(), nx ? nx->size : 0, false, &none);
     if (e) { cb(none ? 0 : -1, 0, e, uud); return; }   /* stage 0 + pct 0 = 无更新；pct 100 = 发现新版本 */
     int k = kota_verify(s_km, ota_rel_pem_start, ota_rel_pem_end - ota_rel_pem_start, ota_pub_pem_start, ota_pub_pem_end - ota_pub_pem_start);
-    if (!k) { cb(-1, 0, "签名校验失败，已拒绝", uud); return; }
+#ifdef CONFIG_KOBI_OTA_PULL_RELEASE_ONLY
+    const char *pe = kota_key_policy(k, true);
+#else
+    const char *pe = kota_key_policy(k, false);   /* r4.3 默认仍双认（开发板测试需要），见 docs/OTA.md §5 */
+#endif
+    if (pe) { cb(-1, 0, pe, uud); return; }
     s_km_ok = true; s_km_key = k;
     char m[96]; snprintf(m, sizeof m, "发现新版本 %s（%.1f MB）%s", s_km->version, s_km->size / 1048576.0, k == KOTA_KEY_DEV ? " · 开发签名" : "");
     cb(0, 100, m, uud);

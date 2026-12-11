@@ -90,6 +90,12 @@ int kota_verify(const kota_manifest_t *m, const char *rp, size_t rl, const char 
     for (int i = 0; i < m->nsig; i++) if (dp && !strcmp(m->sig[i].alg, "ecdsa-p256") && kota_verify_one("ecdsa-p256", dp, dl, msg, (size_t)n, m->sig[i].sig)) return KOTA_KEY_DEV;
     return KOTA_KEY_NONE;
 }
+const char *kota_key_policy(int key, bool release_only)
+{
+    if (key == KOTA_KEY_RELEASE) return NULL;
+    if (key == KOTA_KEY_DEV) return release_only ? "开发签名的更新已拒绝（本固件只认正式签名）" : NULL;
+    return "签名校验失败，已拒绝";
+}
 bool kota_key_fp(const char *pem, size_t plen, char out[65])
 {
     mbedtls_pk_context pk; mbedtls_pk_init(&pk);

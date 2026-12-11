@@ -317,6 +317,7 @@ static void t_chatlog(void)
 }
 
 /* ---------------- kcrash ---------------- */
+uint32_t crc32_buf(uint32_t crc, const void *d, size_t n);
 static void t_crash(void)
 {
     CASE("crash: 脱敏已知秘密与鉴权头");
@@ -337,6 +338,29 @@ static void t_crash(void)
     char f[16]; memcpy(f, "xxsk-abcdef01234", 16); const char *s2[] = {"sk-abcdef0123456789"};
     CHECK(kcrash_redact((uint8_t *)f, sizeof f, s2, 1) == 0, "跨边界（被截断）的秘密：不越界");
     char g[32] = "toktoktoktok"; const char *s3[] = {"toktok"}; CHECK(kcrash_redact((uint8_t *)g, 12, s3, 1) == 2 && !strchr(g, 't'), "相邻重复");
+
+    CASE("crash: IDF 闪存转储布局（头 + ELF + CRC32）脱敏后重算 CRC");
+    { enum { N = 600 }; uint8_t im[N]; memset(im, 'B', N);
+      uint32_t w[6] = {N, 0x00000201u, 3, 0x158, 0, 0x17}; for (int i = 0; i < 6; i++) for (int k = 0; k < 4; k++) im[i * 4 + k] = (uint8_t)(w[i] >> (8 * k));
+      memcpy(im + 24, "\x7f" "ELF", 4); memcpy(im + 200, k1, strlen(k1)); memcpy(im + 300, "Bearer abcSECRETdef\n", 20);
+      uint32_t c0 = crc32_buf(0, im, N - 4); for (int k = 0; k < 4; k++) im[N - 4 + k] = (uint8_t)(c0 >> (8 * k));
+      uint8_t hdr0[24]; memcpy(hdr0, im, 24);
+      const char *sx[] = {k1}; int crc = 9;
+      int h = kcrash_redact_image(im, N, sx, 1, &crc);
+      uint32_t c1 = crc32_buf(0, im, N - 4), st = (uint32_t)im[N - 4] | (uint32_t)im[N - 3] << 8 | (uint32_t)im[N - 2] << 16 | (uint32_t)im[N - 1] << 24;
+      CHECK(h == 2 && crc == 1, "命中 2、CRC 已重算（h=%d crc=%d）", h, crc);
+      CHECK(c1 == st && c1 != c0, "新 CRC 与内容一致且不同于原 CRC");
+      CHECK(!memcmp(im, hdr0, 24) && !memcmp(im + 24, "\x7f" "ELF", 4) && !memmem(im, N, k1, strlen(k1)) && !memmem(im, N, "abcSECRETdef", 12), "头与 ELF 魔数不动，明文消失");
+      /* 原 CRC 就坏：照样脱敏，但不重算 */
+      memcpy(im + 200, k1, strlen(k1)); im[N - 1] ^= 0xFF; uint32_t bad = (uint32_t)im[N - 4] | (uint32_t)im[N - 3] << 8 | (uint32_t)im[N - 2] << 16 | (uint32_t)im[N - 1] << 24;
+      h = kcrash_redact_image(im, N, sx, 1, &crc);
+      uint32_t st2 = (uint32_t)im[N - 4] | (uint32_t)im[N - 3] << 8 | (uint32_t)im[N - 2] << 16 | (uint32_t)im[N - 1] << 24;
+      CHECK(h == 1 && crc == -1 && st2 == bad && !memmem(im, N, k1, strlen(k1)), "原 CRC 不对：脱敏但不洗白（crc=%d）", crc);
+      /* 秘密横跨在校验字里的不会被改（不碰最后 4 字节） */
+      uint8_t raw[64]; memset(raw, 'C', sizeof raw); memcpy(raw, "\x7f" "ELF", 4); memcpy(raw + 20, k1, strlen(k1));
+      h = kcrash_redact_image(raw, sizeof raw, sx, 1, &crc);
+      CHECK(h == 1 && crc == 0 && !memmem(raw, sizeof raw, k1, strlen(k1)), "裸 ELF（无头）：整块脱敏 crc=0");
+    }
 
     CASE("crash: 摘要 JSON（无内存内容）");
     kcrash_sum_t s; memset(&s, 0, sizeof s);

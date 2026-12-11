@@ -143,7 +143,7 @@ r4.2 气泡夜间静默依赖 `kapi_night_now()`，而它只在 `kobi.nightSleep
 |---|---|---|---|
 | `calm` 平静 | 用户设的默认表情 | 基线 | — |
 | `happy` 开心 | `heureux` / `excite` | 触摸、摸头、和 Kobi 对话；**久别重逢**（离开 ≥ 4 小时后第一次触摸）→ `excite` + 问候气泡 | 2 分钟衰减回基线 |
-| `curious` 好奇 | `curieux` | 有新通知 / 气泡 / App 刚连上 | 1 分钟 |
+| `curious` 好奇 | `curieux` | 有新通知 / 气泡 / App 刚连上（某台已配对手机本次开机后第一次带令牌请求，或距它上次请求 ≥ 600 秒；`host.app_connected`） | 1 分钟 |
 | `bored` 无聊 | `blase` | 桌面闲置 ≥ 6 分钟（low 12 / high 3；≥ 打盹阈值时跳过，直接犯困） | 有互动 → `happy` |
 | `sleepy` 犯困 | `somnolent` | 闲置达 `kobi.sleepIdleMin`（r4.0 逻辑并入） | 互动 |
 | `sleeping` 睡着 | `ferme` | 夜间模式 §1 | 时段结束 / 唤醒（短暂 `somnolent`） |
@@ -171,7 +171,7 @@ r4.2 气泡夜间静默依赖 `kapi_night_now()`，而它只在 `kobi.nightSleep
 
 - r4.2 已启用 ELF 格式 coredump 写 Flash（`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`、`DATA_FORMAT_ELF`、`MAX_TASKS_NUM=16`），分区 `coredump` 0x12000、**0xE000 = 56 KiB** 已存在。
 - ELF 转储只写每个任务**已用**的栈（`sp → 栈顶`）+ TCB + 注释段。Kobi 约 12–14 个任务，典型已用栈 1–4 KB，估计 30–50 KB，56 KiB 够用；极端（16 任务 × 深栈）可能写不下，IDF 会报 `not enough space` 并放弃（不会损坏其他分区）。
-- 结论：**不改分区表**（改的话 ota_0 起点要后移，等于再强制 USB 一次）。缓解：`CONFIG_ESP_COREDUMP_MAX_TASKS_NUM` 保持 16、校验和改 SHA-256（`CONFIG_ESP_COREDUMP_CHECKSUM_SHA256`，便于和 App 上传的文件核对）；转储写不下时下次开机记 `coredump.state = "overflow"`，仍上报重启原因与摘要（摘要来自 RTC 保留的 panic 信息，若可用）。
+- 结论：**不改分区表**（改的话 ota_0 起点要后移，等于再强制 USB 一次）。缓解：`CONFIG_ESP_COREDUMP_MAX_TASKS_NUM` 保持 16；**校验和保持 CRC32**（`CONFIG_ESP_COREDUMP_CHECKSUM_CRC32`，与 r4.2 相同；实现时定稿，D1 原写 SHA-256）。理由：① 脱敏会改转储内容，内置校验和必须在设备上重算才能被 `esp-coredump` 接受，CRC32 用现成的 `crc32_buf` 即可，不需要在下载路径上再起一次 SHA-256 上下文；② App 核对文件用的是响应头 `X-Kobi-Sha256`（脱敏后整份文件的 SHA-256），与内置校验和无关；③ 改 SHA-256 会让崩溃路径多做哈希、转储多 28 字节，没有收益；④ 不改 sdkconfig 也就不影响 r4.2 → r4.3 OTA 后旧转储的读取；转储写不下时下次开机记 `coredump.state = "overflow"`，仍上报重启原因与摘要（摘要来自 RTC 保留的 panic 信息，若可用）。
 - `nvs` / `storage` 不动，OTA 升级保数据。
 
 ### 6.2 上交流程
@@ -187,13 +187,13 @@ r4.2 气泡夜间静默依赖 `kapi_night_now()`，而它只在 `kobi.nightSleep
 - 转储里只有任务栈和 TCB，不含 PSRAM 堆；但栈上可能短暂出现 Key、Wi-Fi 密码、配对令牌、HTTP 头。
 - 下载前在 PSRAM 里复制一份，对以下**已知秘密的明文**逐一做字节串查找并用 `*` 覆盖（长度 ≥ 6 才查，避免误伤）：所有 NVS 里的供应商 Key（`pk_*`）、语音 Key、Wi-Fi 密码（已保存的全部网络）、配对令牌、ks1 会话密钥、OTA 更新源 URL 中的查询串。
 - 另把 ASCII 片段 `Bearer ` / `Authorization:` / `x-api-key:` / `api-key=` 之后到行尾的字符覆盖。
-- 覆盖后重算 ELF 校验无意义（ELF 本身没有全局校验），`esp-coredump` 仍可解析（只是被覆盖处的内存显示为 `*`）。
+- 下载的是 IDF 闪存转储原样：24 字节头（`data_len` 等）+ ELF + 4 字节 CRC32（覆盖头 + ELF，与 zlib `crc32` 相同）。`esp-coredump` 解析前会核对这个 CRC（`Invalid core dump CRC`），所以 `kcrash_redact_image` **只在 ELF 区内覆盖、不碰头和校验字，覆盖后重算 CRC32 写回**；原 CRC 就不对的转储照样脱敏但不重算（不替坏数据「洗白」，响应头 `X-Kobi-Format: idf-raw-badcrc`）。被覆盖处的内存在解析结果里显示为 `*`。
 - 摘要接口永不返回内存内容。
 
 ### 6.4 解析说明（写入 `docs/COREDUMP.md`）
 
 - 每个发布附带 `kobi_os_fw.elf` 与其 SHA-256；转储摘要的 `elfSha256` 必须与之前缀一致，才能用它解析。
-- 命令：`esp-coredump info_corefile --core kobi-coredump.elf --core-format elf kobi_os_fw.elf`（IDF 5.5.6 环境，`/workspace/kobi-sdk-556/env.sh`）；`dbg_corefile` 进 GDB。
+- 命令：`esp-coredump info_corefile --core kobi-coredump.elf --core-format raw kobi_os_fw.elf`（文件是闪存原样，格式选 raw）（IDF 5.5.6 环境，`/workspace/kobi-sdk-556/env.sh`）；`dbg_corefile` 进 GDB。
 - 不匹配时只能看摘要里的地址，用 `riscv32-esp-elf-addr2line -pfiaC -e <对应版本 elf> <地址…>`。
 
 ### 6.5 测试

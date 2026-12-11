@@ -232,10 +232,11 @@ static bool route_coredump(const kapi_req_t *rq, kapi_resp_t *rs, const char *r)
     uint8_t *b = NULL; size_t n = 0;
     if (!H->coredump_raw || !H->coredump_raw(&b, &n) || !b || !n) { free(b); cJSON_Delete(info); err(rs, 404, "not_found", "没有崩溃转储", NULL); return true; }
     char *sec[24]; int ns = H->secrets ? H->secrets(sec, 24) : 0;
-    int hits = kcrash_redact(b, n, (const char *const *)sec, ns);
+    int crc = 0, hits = kcrash_redact_image(b, n, (const char *const *)sec, ns, &crc);   /* 闪存转储布局：只在 ELF 区覆盖并重算 CRC32，esp-coredump 才能直接解析 */
     for (int i = 0; i < ns; i++) if (sec[i]) { memset(sec[i], 0, strlen(sec[i])); free(sec[i]); }
     uint8_t d[32]; kc_sha256(b, n, d); char hex[65], hb[16]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
     xh_add(rs, "X-Kobi-Sha256", hex); snprintf(hb, sizeof hb, "%d", hits); xh_add(rs, "X-Kobi-Redacted", hb);
+    xh_add(rs, "X-Kobi-Format", crc == 1 ? "idf-raw-crc32" : crc < 0 ? "idf-raw-badcrc" : "elf");
     const char *es = gstr(info, "elfSha256"); if (es) xh_add(rs, "X-Kobi-Elf-Sha256", es);
     char disp[96]; snprintf(disp, sizeof disp, "attachment; filename=\"kobi-coredump-%s-%lld.elf\"", KOBI_FW_VERSION, (long long)gnum(info, "at")); xh_add(rs, "Content-Disposition", disp);
     cJSON_Delete(info);

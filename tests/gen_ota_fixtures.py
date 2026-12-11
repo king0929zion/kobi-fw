@@ -21,7 +21,7 @@ w('rel_pub.pem', pub_pem(rel)); w('other_pub.pem', pub_pem(other)); w('dev_pub.p
 
 img = bytes([0xE9]) + os.urandom(65535)
 w('app.bin', img)
-base = {'sigv': 2, 'board': mr.BOARD, 'version': 'r4.3', 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r42',
+base = {'sigv': 2, 'board': mr.BOARD, 'version': 'r4.4', 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r42',
         'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(), 'url': 'https://example.invalid/kobi_os_fw.bin'}
 
 def sign(m, keys):
@@ -37,15 +37,15 @@ put('m_dev.json', sign(base, ['dev']))
 put('m_both.json', sign(base, ['dev', 'rel']))
 put('m_other.json', sign(base, ['other']))
 put('m_none.json', sign(base, []))
-t = sign(base, ['rel']); t['version'] = 'r4.4'; put('m_tamper_ver.json', t)            # 签名后改字段
+t = sign(base, ['rel']); t['version'] = 'r4.5'; put('m_tamper_ver.json', t)            # 签名后改字段
 t = sign(base, ['rel']); t['sha256'] = '0' * 64; put('m_tamper_sha.json', t)
 t = sign(base, ['rel']); t['size'] += 1; put('m_tamper_size.json', t)
 t = sign(base, ['rel']); t['ptab'] = 'kobi-pt-r41'; put('m_tamper_ptab.json', t)
 t = sign(base, ['rel']); t['channel'] = 'beta'; put('m_tamper_chan.json', t)
 t = sign(base, ['rel']); s = t['sigs'][0]['sig']; t['sigs'][0]['sig'] = s[:10] + ('A' if s[10] != 'A' else 'B') + s[11:]; put('m_badsig.json', t)
 t = sign(base, ['rel']); t['sigs'][0]['alg'] = 'ecdsa-p256'; put('m_algswap.json', t)    # 正式签名冒充开发签名
-put('m_old.json', sign(dict(base, version='r4.1'), ['rel']))
-put('m_same.json', sign(dict(base, version='r4.2'), ['rel']))
+put('m_old.json', sign(dict(base, version='r4.2'), ['rel']))   # r4.3 固件：更旧
+put('m_same.json', sign(dict(base, version='r4.3'), ['rel']))   # 同版本（KOBI_FW_VERSION）
 put('m_secure0.json', sign(dict(base, secureVersion=0), ['rel']))
 put('m_ptab.json', sign(dict(base, ptab='kobi-pt-r41'), ['rel']))
 put('m_board.json', sign(dict(base, board='esp32s3-box'), ['rel']))

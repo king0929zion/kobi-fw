@@ -28,6 +28,9 @@ const char *kota_check(const kota_manifest_t *m, const char *board, const char *
 /* 验签：任一签名用对应公钥验过即通过。返回 1 正式密钥、2 开发密钥、0 失败 */
 enum { KOTA_KEY_NONE = 0, KOTA_KEY_RELEASE = 1, KOTA_KEY_DEV = 2 };
 int  kota_verify(const kota_manifest_t *m, const char *release_pem, size_t rlen, const char *dev_pem, size_t dlen);
+/* r4.3：拉取通道的密钥策略。release_only = true（Kconfig KOBI_OTA_PULL_RELEASE_ONLY）时只认正式 RSA-3072，开发 ECDSA 拒绝；
+ * false（r4.3 默认，与 r4.2 相同）两者都认，开发签名在界面标出。NULL = 接受，否则一句中文原因。理由见 docs/OTA.md §5 */
+const char *kota_key_policy(int key, bool release_only);
 /* 通用：公钥 PEM 对 msg 验签（alg = "rsa-pss-3072" / "ecdsa-p256"），sig 为 Base64 */
 bool kota_verify_one(const char *alg, const char *pem, size_t plen, const char *msg, size_t mlen, const char *sig_b64);
 /* 公钥指纹：DER SubjectPublicKeyInfo 的 SHA-256 十六进制（前 16 位作 kid） */
