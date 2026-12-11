@@ -47,12 +47,16 @@ static const char *reason(int st)
     switch (st) { case 200: return "OK"; case 201: return "Created"; case 202: return "Accepted"; case 400: return "Bad Request"; case 401: return "Unauthorized"; case 404: return "Not Found";
     case 405: return "Method Not Allowed"; case 409: return "Conflict"; case 413: return "Payload Too Large"; case 423: return "Locked"; case 429: return "Too Many Requests"; case 504: return "Gateway Timeout"; case 507: return "Insufficient Storage"; default: return "Error"; }
 }
-static void respond(int fd, int st, const char *ctype, const char *body, size_t len, const char *xsize)
+static void respond2(int fd, int st, const char *ctype, const char *body, size_t len, const char *xsize, const char *xh)
 {
-    char h[512]; int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%s%s%sConnection: close\r\n\r\n", st, reason(st), ctype ? ctype : "application/json; charset=utf-8", len,
-                                  xsize && *xsize ? "X-Kobi-Size: " : "", xsize && *xsize ? xsize : "", xsize && *xsize ? "\r\n" : "");
+    char xx[400] = ""; size_t k = 0;   /* r4.3：额外响应头 "Name: value\n" → CRLF */
+    for (const char *p = xh ? xh : ""; *p && k + 3 < sizeof xx; p++) { if (*p == '\n') { xx[k++] = '\r'; xx[k++] = '\n'; } else xx[k++] = *p; }
+    xx[k] = 0;
+    char h[1024]; int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%s%s%s%sConnection: close\r\n\r\n", st, reason(st), ctype ? ctype : "application/json; charset=utf-8", len,
+                                  xsize && *xsize ? "X-Kobi-Size: " : "", xsize && *xsize ? xsize : "", xsize && *xsize ? "\r\n" : "", xx);
     send_all(fd, h, (size_t)n); if (len) send_all(fd, body, len);
 }
+static void respond(int fd, int st, const char *ctype, const char *body, size_t len, const char *xsize) { respond2(fd, st, ctype, body, len, xsize, NULL); }
 static bool ws_send(int fd, const char *s)
 {
     size_t n = strlen(s); uint8_t h[10]; int hl;
@@ -146,7 +150,7 @@ static void *conn(void *arg)
     } else {
         kapi_req_t rq = {method, target, q, body, got, au, cf, pv}; kapi_resp_t rs;
         L(); kapi_handle(&rq, &rs); U();
-        respond(fd, rs.status, rs.ctype, rs.body, rs.len, rs.xsize); free(rs.body);
+        respond2(fd, rs.status, rs.ctype, rs.body, rs.len, rs.xsize, rs.xh); free(rs.body);
     }
     free(body);
 hdone:

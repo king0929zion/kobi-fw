@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 #define KAPI_PROTO 1
-#define KAPI_PROTO_MINOR 2                         /* r4.2：协议 v1.2（CHANGES-r4.2.md）；App 用请求头 X-Kobi-Proto: 1.2 声明（1.1 / 无 = 旧客户端） */
+#define KAPI_PROTO_MINOR 3                         /* r4.3：协议 v1.3（CHANGES-r4.3.md）；X-Kobi-Proto: 1.3 才看得到 1.3 字段 */
 #define KAPI_BODY_MAX (512 * 1024)
 #define KAPI_CHUNK_MAX (64 * 1024)
 
@@ -37,6 +37,11 @@ typedef struct {
     int  env_off10; bool env_alerts;                       /* env.offset（0.1 °C，−50..20）、env.alerts */
     bool ai_tools, perf;                                   /* ai.tools、device.perfStats */
     int  asr_prov, tts_prov;                               /* voice.asrProvider / ttsProvider：0 dashscope 1 openai 2 volc */
+    /* ---- r4.3（协议 1.3，DESIGN-r4.3） ---- */
+    int  dim_after_min; bool night_mode; int night_level, night_wake_s;   /* power.* */
+    char call_user[40]; int speech_style; bool emoji;                      /* kobi.callUser / speechStyle / emoji */
+    bool mood; int mood_level; bool bub_src_mood;                          /* kobi.mood / moodLevel、bubble.srcMood */
+    bool auto_sum; int mem_topk; bool save_chats;                          /* ai.autoSummary / memoryTopK、memory.saveChats */
 } kapi_ext_t;
 void kapi_ext_defaults(kapi_ext_t *x);
 void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv);
@@ -118,6 +123,14 @@ typedef struct {
     void (*diag_get)(cJSON *o);                            /* GET /api/v1/diag：脱敏诊断包（与设备导出到 SD 的同一份） */
     int  (*ota_pull_check)(const char *manifest_url);      /* POST /ota/check：0 已开始；409 忙。结果 kapi_task_done("ota_check", …) */
     int  (*ota_pull_install)(void);                        /* 机身确认后调用：0 已开始；412 没有检查通过的更新。进度 kapi_ota_pull_progress */
+    /* ---- r4.3 ---- */
+    void (*power_get)(cJSON *o);                           /* GET /power：state、backlight、nightWindow、since */
+    void (*mood_get)(cJSON *o);                            /* GET /kobi/mood：enabled、state、expression、since、cause */
+    chatlog_t *(*chatlog)(void);                           /* 设备上的会话列表（UI 线程独占）；为空 = 不支持 /chats */
+    uint32_t (*chat_open_id)(void);                        /* 当前在 AI 页打开的会话（轮转时不删），0 = 无 */
+    bool (*coredump_raw)(uint8_t **buf, size_t *n);        /* 读出整份转储（PSRAM，调用者 free）；没有 false */
+    void (*coredump_erase)(void);
+    int  (*secrets)(char **out, int max);                  /* 设备已知秘密明文（Key / Wi-Fi 密码 / 令牌），转储脱敏用；返回条数，调用者逐个 memset+free */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);
@@ -135,6 +148,7 @@ typedef struct {
     char *body; size_t len;              /* malloc，调用者 free */
     const char *ctype;                   /* 默认 application/json */
     char xsize[24];                      /* 非空时加 X-Kobi-Size 头 */
+    char xh[320];                        /* r4.3：额外响应头，每行 "Name: value\n"（Content-Disposition、X-Kobi-Sha256 …） */
 } kapi_resp_t;
 void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs);
 /* r4.2：设备内部请求（AI 工具执行器）：不需要令牌，按 1.2 客户端处理，事件 source 记为 "ai"。
@@ -158,7 +172,10 @@ void kapi_touch(const char *coll);
 /* 每秒调用：闹钟到点、定时勿扰 */
 void kapi_tick(void);
 bool kapi_dnd_now(void);                                 /* 手动勿扰或定时勿扰时段内 */
-bool kapi_night_now(void);                               /* 夜间休眠时段内 */
+bool kapi_night_now(void);                               /* 夜间休眠时段内（r4.3：nightSleep 或 power.nightMode 开启且在时段内） */
+bool kapi_night_window(void);                            /* r4.3：只看 kobi.nightFrom/nightTo 时段 */
+void kapi_chats_changed(uint32_t id, const char *op);
+int  kapi_chats_rotate(void);                             /* r4.3：宿主保存会话后调用；返回轮转删除的会话数 */    /* r4.3：设备侧会话变化（新建 / 追加 / 删除 / 摘要 / 轮转）→ 推 chats.changed */
 
 /* 记忆：设备端 AI 生成后写入 */
 bool kapi_star_add(const char *what, const char *summary, const char *fun, int importance, const char *src_title, const char *src_chat, const char *status);

@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define KOBI_FW_VERSION "r4.2"
+#define KOBI_FW_VERSION "r4.3"
 #define KOBI_BOARD_ID   "esp32c5-touch-lcd-2.8"
 #define KOBI_PTAB_ID    "kobi-pt-r42"     /* r4.2 分区表（7M+7M 应用 + 6M res）；OTA 清单的 ptab 必须与之相同 */
 #define KOBI_SECURE_VERSION 1             /* r4.2 起：OTA 清单 secureVersion 低于它的包一律拒绝（防降级） */

@@ -780,6 +780,11 @@ static esp_err_t api_any(httpd_req_t *r)
     httpd_resp_set_status(r, st_text(j->rs.status));
     httpd_resp_set_type(r, j->rs.ctype ? j->rs.ctype : "application/json");
     if (j->rs.xsize[0]) httpd_resp_set_hdr(r, "X-Kobi-Size", j->rs.xsize);
+    /* r4.3：额外响应头（每行 "Name: value\n"），原地切开；j->rs 在发送完之前一直有效 */
+    for (char *ln = j->rs.xh, *nl; *ln; ln = nl + 1) {
+        nl = strchr(ln, '\n'); if (!nl) break; *nl = 0;
+        char *c = strstr(ln, ": "); if (c) { *c = 0; httpd_resp_set_hdr(r, ln, c + 2); }
+    }
     httpd_resp_send(r, j->rs.body ? j->rs.body : "", j->rs.len);
     kcall_release(c);
     return ESP_OK;

@@ -19,7 +19,7 @@ $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_core/include -I$CJSON $R3S
 mkdir -p build-host/r3data
 ./build-host/test_r3_dbg
 # r4.1 验收（评审《Kobi 需要修复与改进》固件侧场景，每个用例名带评审章节号）：进程内驱动真实 kapi，可控时钟 + 单文件写失败注入
-R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r41_logic.c components/kobi_core/src/settings.c components/kobi_core/src/aicfg.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/chatlog.c components/kobi_core/src/calc.c components/kobi_core/src/ktools.c components/kobi_core/src/ktools_exec.c components/kobi_core/src/kenv.c components/kobi_core/src/kbub.c components/kobi_core/src/kprov.c $CJSON/cJSON.c"
+R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r41_logic.c components/kobi_core/src/settings.c components/kobi_core/src/aicfg.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/chatlog.c components/kobi_core/src/calc.c components/kobi_core/src/ktools.c components/kobi_core/src/ktools_exec.c components/kobi_core/src/kenv.c components/kobi_core/src/kbub.c components/kobi_core/src/kprov.c components/kobi_core/src/kr43.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJSON $R41SRCS -lm -lpthread -o build-host/test_r41_dbg
 ./build-host/test_r41_dbg > build-host/test_r41.out 2>&1 || { cat build-host/test_r41.out; exit 1; }
 tail -1 build-host/test_r41.out
@@ -33,6 +33,11 @@ R43SRCS="tests/test_r43.c components/kobi_core/src/kr43.c $(echo "$SRCS" | sed '
 $CC -O0 -g -Wall -Wno-unused-result -D_GNU_SOURCE -Icomponents/kobi_core/include -I$CJSON $R43SRCS -lm -o build-host/test_r43_dbg
 ./build-host/test_r43_dbg > build-host/test_r43.out 2>&1 || { cat build-host/test_r43.out; exit 1; }
 tail -1 build-host/test_r43.out
+# r4.3 协议 1.3 验收：真实 kapi（版本 / 设置可见性 / 人设预览 / 对话记录 / 轮转 / 崩溃转储脱敏）
+R43ASRCS=$(echo "$R41SRCS" | sed 's#tests/test_r41.c#tests/test_r43_api.c#')
+$CC -O0 -g -Wall -Wno-unused-result -Wno-unused-function -DKAPI_TEST -D_GNU_SOURCE -Icomponents/kobi_core/include -I$CJSON $R43ASRCS -lm -lpthread -o build-host/test_r43_api_dbg
+./build-host/test_r43_api_dbg > build-host/test_r43_api.out 2>&1 || { cat build-host/test_r43_api.out; exit 1; }
+tail -1 build-host/test_r43_api.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
 VSRCS="components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r3_store.c tests/stub_rand.c tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -Icomponents/kobi_core/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg

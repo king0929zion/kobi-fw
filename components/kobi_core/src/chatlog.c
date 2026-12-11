@@ -186,7 +186,7 @@ static cJSON *sess_obj(const cl_session_t *s, bool msgs)
         cJSON_AddNumberToObject(x, "nq", s->next_q);
         if (s->sum && s->sum[0]) { cJSON *u = cJSON_AddObjectToObject(x, "sum"); cJSON_AddStringToObject(u, "x", s->sum); cJSON_AddNumberToObject(u, "u", s->sum_upto); cJSON_AddNumberToObject(u, "at", (double)s->sum_at); cJSON_AddNumberToObject(u, "v", 1); }
         if (s->sum_fail) cJSON_AddNumberToObject(x, "sf", s->sum_fail);
-    } else cJSON_AddNumberToObject(x, "bytes", s->bytes);
+    } else { cJSON_AddNumberToObject(x, "bytes", s->bytes); if (s->sum_at) cJSON_AddNumberToObject(x, "sa", (double)s->sum_at); }
     if (s->created) cJSON_AddNumberToObject(x, "cr", (double)s->created);
     return x;
 }
@@ -251,6 +251,7 @@ bool cl_index_from_json(chatlog_t *c, const char *json)
         const cJSON *by = cJSON_GetObjectItemCaseSensitive(x, "bytes"), *cr = cJSON_GetObjectItemCaseSensitive(x, "cr");
         s->bytes = cJSON_IsNumber(by) && by->valuedouble > 0 ? (uint32_t)by->valuedouble : 0;
         s->created = cJSON_IsNumber(cr) ? (int64_t)cr->valuedouble : s->ts;
+        { const cJSON *sa = cJSON_GetObjectItemCaseSensitive(x, "sa"); s->sum_at = cJSON_IsNumber(sa) ? (int64_t)sa->valuedouble : 0; }
         if (s->id > maxid) maxid = s->id;
         c->s[c->n++] = s;
     }

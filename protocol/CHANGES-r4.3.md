@@ -7,6 +7,7 @@
 
 ## 变更日志
 
+- **D2 2026-12-12 CST（固件实现补充，只加不改）**：§4 列表项（`GET /chats`）不含 `firstQ`/`lastQ` 与 `summary.text/upto`（只有 `summary.state/at`），读详情 `GET /chats/{id}` 才有；`summary.state` 在 AI 未配置或 `ai.autoSummary=false` 时为 `off`（已有摘要仍报 `ok`）；导出类响应带 `Content-Disposition`。§4 删除一条**已被摘要覆盖**的消息时，摘要一并清除（不保留被删内容），下一轮按需重新生成。§7 `coredump.available` 在 App 拉 `GET /events`（或 WebSocket 连上）时推送，每次开机 / 每次擦除后最多一次；`GET /coredump` 对 1.3 客户端总有 `state`（无转储 = `none`）。
 - **D1 2026-12-12 CST**：§1 能力、§2 息屏与夜间（`power` 组）、§3 人设与称呼、§4 对话记录、§5 上下文摘要、§6 情绪、§7 崩溃转储、§8 事件、§9 兼容、§10 错误码。
 
 ---

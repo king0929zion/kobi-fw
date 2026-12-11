@@ -14,12 +14,12 @@ int kapi_internal(const char *method, const char *path, const char *query, const
     if (resp) *resp = NULL;
     if (!H) return 500;
     kapi_req_t rq; memset(&rq, 0, sizeof rq);
-    rq.method = method; rq.path = path; rq.query = query; rq.body = body; rq.body_len = body ? strlen(body) : 0; rq.proto = "1.2";
+    rq.method = method; rq.path = path; rq.query = query; rq.body = body; rq.body_len = body ? strlen(body) : 0; rq.proto = "1.3";
     kapi_resp_t rs;
-    bool was = s_internal, wv = s_v12; int wc = s_cur;
+    bool was = s_internal, wv = s_v12, w3 = s_v13; int wc = s_cur;
     s_internal = true;
     kapi_handle(&rq, &rs);
-    s_internal = was; s_v12 = wv; s_cur = wc;
+    s_internal = was; s_v12 = wv; s_v13 = w3; s_cur = wc;
     if (resp && rs.body && rs.len) *resp = cJSON_ParseWithLength(rs.body, rs.len);
     free(rs.body);
     return rs.status;
@@ -28,7 +28,12 @@ int kapi_internal(const char *method, const char *path, const char *query, const
 /* ---------- 旧客户端视图过滤：去掉 1.2 字段与组；新预设报 custom ---------- */
 static void v12_filter(cJSON *st)
 {
-    if (s_v12 || !st) return;
+    if (!st) return;
+    if (!s_v13) {   /* r4.3：1.2 及更早客户端看不到 1.3 的组与字段 */
+        for (int i = NG_V12; i < NG; i++) cJSON_DeleteItemFromObjectCaseSensitive(st, GROUPS[i]);
+        for (int i = 0; i < NF; i++) if (F[i].v13) cJSON_DeleteItemFromObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(st, F[i].g), F[i].k);
+    }
+    if (s_v12) return;
     for (int i = NG_OLD; i < NG; i++) cJSON_DeleteItemFromObjectCaseSensitive(st, GROUPS[i]);
     for (int i = 0; i < NF; i++) if (F[i].v12) cJSON_DeleteItemFromObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(st, F[i].g), F[i].k);
     cJSON *ai = cJSON_GetObjectItemCaseSensitive(st, "ai"), *pv = cJSON_GetObjectItemCaseSensitive(ai, "provider");
@@ -42,6 +47,7 @@ static void r42_apply(void)
     kb_cfg_t c; kbub_cfg_defaults(&c);
     c.enabled = x->bub_on; c.freq = x->bub_freq; c.quiet_night = x->bub_quiet;
     for (int i = 0; i < 5; i++) c.src[i] = x->bub_src[i];   /* sched env weather thought app；ai（工具）跟随总开关 */
+    c.src[KB_SRC_MOOD] = x->bub_src_mood;                   /* r4.3 */
     kbub_set_cfg(&c);
     kenv_set_offset(x->env_off10 / 10.f); kenv_set_alerts(x->env_alerts);
     ktools_set_enabled(x->ai_tools);

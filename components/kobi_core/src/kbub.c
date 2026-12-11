@@ -19,7 +19,7 @@ static int64_t s_shown[SHOWN_LOG]; static int s_sh;          /* 显示时刻（�
 static int64_t s_last_thought = -1;
 static uint32_t s_idn;
 
-static const char *const SRC[] = {"sched", "env", "weather", "thought", "app", "ai"};
+static const char *const SRC[] = {"sched", "env", "weather", "thought", "app", "ai", "mood"};
 static const char *const ST[] = {"queued", "shown", "dismissed", "expired", "tapped", "dropped"};
 const char *kbub_src_name(int s) { return s >= 0 && s < KB_SRC_N ? SRC[s] : "app"; }
 const char *kbub_state_name(int s) { return s >= 0 && s <= KB_DROPPED ? ST[s] : "dropped"; }

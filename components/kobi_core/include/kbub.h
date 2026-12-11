@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-typedef enum { KB_SRC_SCHED = 0, KB_SRC_ENV, KB_SRC_WEATHER, KB_SRC_THOUGHT, KB_SRC_APP, KB_SRC_AI, KB_SRC_N } kb_src_t;
+typedef enum { KB_SRC_SCHED = 0, KB_SRC_ENV, KB_SRC_WEATHER, KB_SRC_THOUGHT, KB_SRC_APP, KB_SRC_AI, KB_SRC_MOOD, KB_SRC_N } kb_src_t;   /* r4.3：mood 情绪气泡 */
 typedef enum { KB_QUEUED = 0, KB_SHOWN, KB_DISMISSED, KB_EXPIRED, KB_TAPPED, KB_DROPPED } kb_state_t;
 typedef enum { KB_FREQ_LOW = 0, KB_FREQ_NORMAL = 1, KB_FREQ_HIGH = 2 } kb_freq_t;
 /* 静默原因（宿主判断）：0 = 可以显示 */
