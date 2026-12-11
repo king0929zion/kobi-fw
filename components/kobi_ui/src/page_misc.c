@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
+#include <math.h>
 
 extern void nav_back_cb(lv_event_t *e);
 
@@ -219,28 +220,49 @@ void notif_add(const char *icon, const char *title, const char *text)
 }
 static lv_obj_t *s_nl;
 static void nl_draw(void);
-static lv_point_t s_np0; static lv_obj_t *s_ndrag;
+static lv_point_t s_np0, s_nlast; static lv_obj_t *s_ndrag; static uint32_t s_ntl; static float s_nvx, s_nvy; static bool s_nmoved;
+/* r4.2 卡片横滑删除（原型 ui.js swipeDelete）：|dx|>90 或 |vx|>.6 px/ms → 带速度甩出（SPR.def）再收起高度（SPR.fast）；否则弹回 */
+typedef struct { lv_obj_t *c; int idx; time_t ts; int dir; int h; } nfly_t;
+static nfly_t s_fly;
+static void fly_apply(float v, void *ud) { (void)ud; if (!s_fly.c) return; lv_obj_set_style_translate_x(s_fly.c, (int32_t)v, 0); lv_obj_set_style_opa(s_fly.c, (lv_opa_t)(LV_CLAMP(0, 1 - fabsf(v) / 320, 1) * 255), 0); }
+static void col_apply(float v, void *ud) { (void)ud; if (s_fly.c) lv_obj_set_height(s_fly.c, (int32_t)LV_MAX(0, v)); }
+static void col_done(void *ud)
+{
+    (void)ud;
+    int i = s_fly.idx; s_fly.c = NULL;
+    if (i >= 0 && i < NNF && NF[i].ts == s_fly.ts) { memmove(&NF[i], &NF[i + 1], sizeof(notif_t) * (NNF - i - 1)); NNF--; }
+    if (s_nl) nl_draw();
+}
+static void fly_done(void *ud) { (void)ud; if (!s_fly.c || !s_nl) { col_done(NULL); return; } s_fly.h = lv_obj_get_height(s_fly.c); nav_anim(s_fly.h, 0, 0, 1400, .9f, col_apply, col_done, NULL); }
+static void back_apply(float v, void *ud) { lv_obj_t *c = (lv_obj_t *)ud; if (!s_nl || !lv_obj_is_valid(c)) return; lv_obj_set_style_translate_x(c, (int32_t)v, 0); lv_obj_set_style_opa(c, (lv_opa_t)((1 - LV_MIN(.6f, fabsf(v) / 260)) * 255), 0); }
 static void card_ev(lv_event_t *e)
 {
     lv_obj_t *c = lv_event_get_current_target(e);
     lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED) { s_np0 = p; s_ndrag = c; }
-    else if (code == LV_EVENT_PRESSING && s_ndrag == c) { int dx = p.x - s_np0.x; lv_obj_set_style_translate_x(c, dx, 0); lv_obj_set_style_opa(c, (lv_opa_t)LV_CLAMP(60, 255 - LV_ABS(dx), 255), 0); }
-    else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    uint32_t now = lv_tick_get();
+    if (code == LV_EVENT_PRESSED) { s_np0 = p; s_nlast = p; s_ntl = now; s_nvx = s_nvy = 0; s_ndrag = c; s_nmoved = false; }
+    else if (code == LV_EVENT_PRESSING && s_ndrag == c) {
+        nav_vel_update(&s_nvx, &s_nvy, &s_nlast, &s_ntl, p, now);
+        int dx = p.x - s_np0.x;
+        if (!s_nmoved && LV_ABS(dx) >= 7) s_nmoved = true;
+        if (s_nmoved) { lv_obj_set_style_translate_x(c, dx, 0); lv_obj_set_style_opa(c, (lv_opa_t)((1 - LV_MIN(.6f, LV_ABS(dx) / 260.f)) * 255), 0); }
+    }
+    else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && s_ndrag == c) {
         int dx = p.x - s_np0.x;
         s_ndrag = NULL;
-        if (LV_ABS(dx) > 90) {   /* 横滑删除 */
-            int i = (int)(intptr_t)lv_event_get_user_data(e);
-            memmove(&NF[i], &NF[i + 1], sizeof(notif_t) * (NNF - i - 1)); NNF--;
-            nl_draw();
-        } else {
-            lv_obj_set_style_translate_x(c, 0, 0); lv_obj_set_style_opa(c, 255, 0);
-            int i = (int)(intptr_t)lv_event_get_user_data(e);
-            if (LV_ABS(dx) < 8 && i < NNF && NF[i].page[0]) {   /* 点按进入对应事项 */
-                const kui_page_def_t *pg = kui_page_find(NF[i].page); NF[i].read = true;
-                if (pg) nav_go(pg, (void *)(intptr_t)NF[i].param, VIA_SUB);
-            }
+        if (now - s_ntl > NAV_VEL_STALE_MS) s_nvx = 0;
+        int i = (int)(intptr_t)lv_event_get_user_data(e);
+        bool go = code == LV_EVENT_RELEASED && s_nmoved && (LV_ABS(dx) > 90 || fabsf(s_nvx) > .6f);
+        if (go && !s_fly.c && i < NNF) {
+            int dir = dx ? (dx > 0 ? 1 : -1) : (s_nvx > 0 ? 1 : -1);
+            s_fly = (nfly_t){c, i, NF[i].ts, dir, 0};
+            nav_anim(dx, dir * 360, s_nvx * 1000, 700, .9f, fly_apply, fly_done, NULL);
+        } else if (s_nmoved) {
+            nav_anim(dx, 0, s_nvx * 1000, 700, .9f, back_apply, NULL, c);
+        } else if (code == LV_EVENT_RELEASED && i < NNF && NF[i].page[0]) {   /* 点按进入对应事项 */
+            const kui_page_def_t *pg = kui_page_find(NF[i].page); NF[i].read = true;
+            if (pg) nav_go(pg, (void *)(intptr_t)NF[i].param, VIA_SUB);
         }
     }
 }
@@ -265,12 +287,26 @@ static void nl_draw(void)
     if (!NNF) { lv_obj_t *e = kui_obj(s_nl); lv_obj_set_size(e, lv_pct(100), 140); lv_obj_t *i = kui_icon(e, "bell", 24, T.on_surface_var); lv_obj_center(i); lv_obj_set_style_image_opa(i, 140, 0); }
 }
 static void clear_all(lv_event_t *e) { (void)e; NNF = 0; nl_draw(); }
-static lv_point_t s_gp0;
+/* r4.2 上滑收起跟手（原型 NC：空白处 / 标题区 / 底部把手上滑，translateY 跟手，收起 p<.75 或 vy<-.35） */
+static lv_point_t s_gp0, s_glast; static uint32_t s_gtl; static float s_gvx, s_gvy; static bool s_gon;
 static void grip_ev(lv_event_t *e)
 {
+    lv_event_code_t c = lv_event_get_code(e);
     lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
-    if (lv_event_get_code(e) == LV_EVENT_PRESSED) s_gp0 = p;
-    else if (lv_event_get_code(e) == LV_EVENT_RELEASED && (s_gp0.y - p.y > 20 || LV_ABS(p.y - s_gp0.y) < 6)) nav_back();
+    uint32_t now = lv_tick_get();
+    if (c == LV_EVENT_PRESSED) { s_gp0 = p; s_glast = p; s_gtl = now; s_gvx = s_gvy = 0; s_gon = false; return; }
+    if (c == LV_EVENT_PRESSING) {
+        nav_vel_update(&s_gvx, &s_gvy, &s_glast, &s_gtl, p, now);
+        int dx = p.x - s_gp0.x, dy = p.y - s_gp0.y;
+        if (!s_gon && LV_ABS(dy) >= 7 && LV_ABS(dy) > LV_ABS(dx)) { s_gon = true; nav_sheet_drag(&PAGE_NOTIF, 0, 0, 0); }
+        if (s_gon) nav_sheet_drag(&PAGE_NOTIF, 1, dy, 0);
+        return;
+    }
+    if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        if (now - s_gtl > NAV_VEL_STALE_MS) s_gvy = 0;
+        if (s_gon) { s_gon = false; nav_sheet_drag(&PAGE_NOTIF, c == LV_EVENT_RELEASED ? 2 : 3, 0, s_gvy); return; }
+        if (c == LV_EVENT_RELEASED && lv_event_get_user_data(e) && LV_ABS(p.y - s_gp0.y) < 6) nav_back();   /* 点把手 = 收起 */
+    }
 }
 static void notif_create(lv_obj_t *root, void *p)
 {
@@ -282,10 +318,11 @@ static void notif_create(lv_obj_t *root, void *p)
     lv_obj_t *g = kui_obj(root); lv_obj_add_flag(g, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(g, 320, 28); lv_obj_set_pos(g, 0, 212);
     lv_obj_t *gi = kui_obj(g); lv_obj_set_size(gi, 32, 4); lv_obj_set_style_radius(gi, 2, 0); lv_obj_set_style_bg_color(gi, T.outline_var, 0); lv_obj_set_style_bg_opa(gi, LV_OPA_COVER, 0); lv_obj_center(gi);
-    lv_obj_add_event_cb(g, grip_ev, LV_EVENT_PRESSED, NULL); lv_obj_add_event_cb(g, grip_ev, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g, grip_ev, LV_EVENT_ALL, (void *)1);
+    lv_obj_add_event_cb(root, grip_ev, LV_EVENT_ALL, NULL);   /* 标题区等空白处上滑也收起 */
     nl_draw();
 }
-static void notif_destroy(void) { for (int i = 0; i < NNF; i++) NF[i].read = true; s_nl = NULL; }
+static void notif_destroy(void) { for (int i = 0; i < NNF; i++) NF[i].read = true; s_nl = NULL; s_fly.c = NULL; s_ndrag = NULL; s_gon = false; }
 const kui_page_def_t PAGE_NOTIF = {"notif", notif_create, notif_destroy, false};
 
 /* ======================= 对话记忆 ======================= */

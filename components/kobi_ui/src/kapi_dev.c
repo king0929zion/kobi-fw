@@ -558,12 +558,11 @@ static void opc_cb(int stage, int pct, const char *msg, void *ud)
         kapi_task_done("ota_check", true, NULL, NULL, r);
     } else { cJSON_Delete(r); kapi_task_done("ota_check", false, "check_failed", msg, NULL); }
 }
-static char s_opc_url[160];
-static void opc_start(void *p) { (void)p; hal_ota_check_async(s_opc_url, opc_cb, NULL); }
+static void opc_start(void *p) { (void)p; hal_ota_check_async(kapi_ota_url(), opc_cb, NULL); }   /* 总是当前设置的更新源 */
 static int ota_pull_check(const char *url)
 {
     if (s_opc_busy || s_opi_busy) return 409;
-    snprintf(s_opc_url, sizeof s_opc_url, "%s", url ? url : ""); s_opc_busy = true;
+    (void)url; s_opc_busy = true;
     lv_async_call(opc_start, NULL); return 0;
 }
 static void opi_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; if (stage != 1) s_opi_busy = false; kapi_ota_pull_progress(stage, pct, msg); }

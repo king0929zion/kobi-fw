@@ -256,7 +256,7 @@ static void imu_tick(lv_timer_t *t)
 }
 
 /* ---------- 触摸处理 ---------- */
-typedef struct { bool down, on_kobi, on_bub, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
+typedef struct { bool down, on_kobi, on_bub, moved, lp, dragging, sheet; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
 static touch_t TS;
 /* r4.2 桌面气泡（bubble.c）：按在气泡里的手势归气泡，其余不变 */
 extern bool bubble_hit(lv_point_t p); extern void bubble_press(lv_point_t p); extern void bubble_drag(lv_point_t p);
@@ -291,9 +291,9 @@ static void touch_ev(lv_event_t *e)
     } else if (c == LV_EVENT_PRESSING && TS.down && TS.on_bub) {
         bubble_drag(pt);
     } else if (c == LV_EVENT_PRESSING && TS.down) {
-        float dtv = (now - TS.tl) / 1000.f;
-        if (dtv > 0.004f) { TS.vx = TS.vx * .5f + .5f * (pt.x - TS.last.x) / dtv / 1000.f; TS.vy = TS.vy * .5f + .5f * (pt.y - TS.last.y) / dtv / 1000.f; TS.tl = now; TS.last = pt; }
+        nav_vel_update(&TS.vx, &TS.vy, &TS.last, &TS.tl, pt, now);   /* r4.2：与原型 onDrag 同一估计（EMA .7/.3，px/ms） */
         float dx = pt.x - TS.start.x, dy = pt.y - TS.start.y;
+        if (TS.sheet) { nav_sheet_drag(&PAGE_NOTIF, 1, dy, 0); return; }
         if (!TS.moved && !TS.lp && TS.on_kobi && now - TS.t0 > 450 && hypotf(dx, dy) < 8) { TS.lp = true; press_start(); }
         if (!TS.moved && hypotf(dx, dy) >= 12) {
             TS.moved = true;
@@ -301,7 +301,7 @@ static void touch_ev(lv_event_t *e)
             if (TS.lp) { press_end(); TS.lp = false; }
             interrupt();
             float ax = fabsf(dx), ay = fabsf(dy);
-            if (ay > ax && dy > 0 && TS.start.y < 24) { TS.down = false; nav_go(&PAGE_NOTIF, NULL, VIA_FADE); return; }   /* 顶部边缘下拉：通知中心 */
+            if (ay > ax && dy > 0 && TS.start.y < 24) { TS.sheet = true; nav_sheet_drag(&PAGE_NOTIF, 0, 0, 0); nav_sheet_drag(&PAGE_NOTIF, 1, dy, 0); return; }   /* 顶部边缘下拉：通知中心跟手（r4.2，原型 NC.dragOpen） */
             if (ay > ax && dy < 0) TS.tgt = "control";
             else if (ax >= ay && dx < 0) TS.tgt = "ai";
             else if (ax >= ay && dx > 0) TS.tgt = "apps";
@@ -334,6 +334,7 @@ static void touch_ev(lv_event_t *e)
          * 恢复 Kobi 形状与位置、关闭预显、已开始的跟手转场弹回桌面 */
         TS.down = false;
         if (TS.on_bub) { TS.on_bub = false; bubble_cancel(); s_cancels++; return; }
+        if (TS.sheet) { TS.sheet = false; nav_sheet_drag(&PAGE_NOTIF, 3, 0, 0); s_cancels++; return; }
         if (TS.lp) { press_end(); TS.lp = false; }
         kobi_phys_t p = kobi_phys(KOBI);
         p.ox->t = 0; p.oy->t = 0; *p.stretch_x = 1; *p.stretch_y = 1; *p.extra_rot = 0;
@@ -343,6 +344,8 @@ static void touch_ev(lv_event_t *e)
     } else if (c == LV_EVENT_RELEASED && TS.down) {
         TS.down = false;
         if (TS.on_bub) { TS.on_bub = false; bubble_release(pt); return; }
+        if (TS.sheet) { TS.sheet = false; nav_sheet_drag(&PAGE_NOTIF, 2, 0, TS.vy); return; }   /* 原型 main.js 顶边下拉：速度不做停顿归零 */
+        if (now - TS.tl > NAV_VEL_STALE_MS) TS.vx = TS.vy = 0;   /* 停住再松手不算甩（原型 onDrag） */
         kobi_phys_t p = kobi_phys(KOBI);
         if (TS.lp) { press_end(); TS.lp = false; return; }
         if (!TS.moved) {

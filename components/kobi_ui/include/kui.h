@@ -227,6 +227,17 @@ void nav_desk_release(float p, float vel);
 void nav_desk_cancel(void);                  /* r4.1：手势取消（PRESS_LOST）→ 弹回，不提交 */
 bool nav_desk_active(void);
 void nav_desk_back_drag(int phase, float dy, float vy);  /* 控制中心下拉返回 */
+/* r4.2 交互还原（docs/INTERACTION-PARITY-r4.2.md） */
+#define NAV_VEL_STALE_MS 90                         /* 松手前这么久没移动 → 速度按 0（原型 onDrag） */
+void nav_vel_update(float *vx, float *vy, lv_point_t *last, uint32_t *tl, lv_point_t pt, uint32_t now);   /* px/ms，EMA .7/.3 */
+bool nav_desk_grab_armed(void);                     /* 桌面转场动画中：覆盖层接手层是否在 */
+void nav_sheet_drag(const kui_page_def_t *def, int phase, float dy, float vy);   /* 通知中心跟手：0 开始 1 移动 2 松手 3 取消 */
+void nav_sheet_close(void);
+bool nav_sheet_active(void);
+float nav_desk_p(void);                              /* 桌面转场进度（无转场 -1），轨迹测试用 */
+float nav_sheet_p(void);
+void *nav_anim(float from, float to, float vel, float k, float z, void (*apply)(float, void *), void (*done)(void *), void *ud);
+void nav_anim_stop(void *h);
 
 /* 页面定义 */
 extern const kui_page_def_t PAGE_DESKTOP, PAGE_AI, PAGE_APPS, PAGE_CONTROL, PAGE_CLOCK, PAGE_WEATHER,

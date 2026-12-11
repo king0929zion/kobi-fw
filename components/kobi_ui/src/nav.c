@@ -51,6 +51,9 @@ static kanim_t *kanim_start(float from, float to, float vel, float k, float z, v
     return a;
 }
 static void kanim_stop(kanim_t *a) { if (!a) return; lv_timer_delete(a->t); lv_free(a); }
+/* r4.2：给页面用的弹簧动画（与原型 Spring 同一积分；返回句柄可 nav_anim_stop） */
+void *nav_anim(float from, float to, float vel, float k, float z, void (*apply)(float, void *), void (*done)(void *), void *ud) { return kanim_start(from, to, vel, k, z, apply, done, ud); }
+void nav_anim_stop(void *h) { kanim_stop((kanim_t *)h); }
 
 /* ---- 层 ---- */
 lv_obj_t *nav_layer(void) { return s_pages; }
@@ -260,6 +263,7 @@ void nav_back(void)
     if (s_n <= 1) return;
     entry_t cur = s_stack[--s_n];
     entry_t *prev = &s_stack[s_n - 1];
+    if (!strcmp(cur.def->id, "notif")) { s_n++; nav_sheet_close(); return; }   /* r4.2：通知中心按原型上滑收起 */
     if (is_desk_target(cur.def->id) && !strcmp(prev->def->id, "desktop")) {
         /* 从桌面目标页返回：反向连续运动 */
         s_dead = cur;
@@ -290,7 +294,8 @@ void nav_back(void)
         return;
     }
     s_sub = (sub_t){prev, &s_dead, -1, cur.via == VIA_FADE};
-    s_trans = kanim_start(0, 1, 0, 700, .9f, sub_apply, sub_done, &s_sub);
+    /* r4.2：fade 返回与进入同为原型 SPR.fxDef（k800 ζ1）；sub 为 SPR.def（k700 ζ.9） */
+    s_trans = kanim_start(0, 1, 0, cur.via == VIA_FADE ? 800 : 700, cur.via == VIA_FADE ? 1.f : .9f, sub_apply, sub_done, &s_sub);
 }
 
 void nav_home(void)
@@ -352,10 +357,12 @@ void nav_desk_begin(const char *target)
 }
 void nav_desk_drag(float p) { if (D.tgt) desk_apply_p(p, NULL); }
 
+static void catch_arm(void); static void catch_disarm(void);
 static void desk_finish(void *ud)
 {
     (void)ud;
     D.anim = NULL;
+    catch_disarm();
     if (D.p >= .5f) {
         /* 进入目标页 */
         if (D.back_mode) { unmount(D.desk_e); clean(D.tgt_e); }
@@ -386,6 +393,7 @@ void nav_desk_release(float p, float vel)
     if (D.back_mode) commit = p > .5f;
     if (D.anim) kanim_stop(D.anim);
     D.anim = kanim_start(D.p, commit ? 1 : 0, vel * 1000 / dist, 520, .9f, desk_apply_p, desk_finish, NULL);
+    catch_arm();
 }
 /* r4.1：手势被取消（输入被其他控件 / 通知接管，LV_EVENT_PRESS_LOST）：不提交导航，弹回原处 */
 void nav_desk_cancel(void)
@@ -416,5 +424,110 @@ void nav_desk_back_drag(int phase, float dy, float vy)
     bool back = D.p < .7f || vy > .4f;
     if (D.anim) kanim_stop(D.anim);
     D.anim = kanim_start(D.p, back ? 0 : 1, -vy * 1000 / 240, 520, .9f, desk_apply_p, desk_finish, NULL);
+    catch_arm();
 }
 void nav_back_cb(lv_event_t *e) { (void)e; nav_back(); }
+
+/* ================= r4.2 交互还原（docs/INTERACTION-PARITY-r4.2.md） ================= */
+/* ---- 桌面转场动画进行中被新手势接管（原型 main.js：Desk.sp && Desk.t 时 pointerdown → Desk.grab()，p0 = 当前进度） ----
+ * 动画期间在覆盖层放一个全屏透明「接手层」，按下即停住弹簧、从当前进度继续跟手，松手按原型规则完成或回弹。 */
+static lv_obj_t *s_catch;
+static struct { bool on; lv_point_t p0, last; uint32_t tl; float vx, vy, pp; } GR;
+static void catch_ev(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active(); lv_point_t pt = GR.last; if (in) lv_indev_get_point(in, &pt);
+    uint32_t now = lv_tick_get();
+    if (c == LV_EVENT_PRESSED) {
+        if (!D.tgt || !D.anim) return;
+        kanim_stop(D.anim); D.anim = NULL;
+        GR = (typeof(GR)){true, pt, pt, now, 0, 0, D.p};
+        return;
+    }
+    if (!GR.on) return;
+    if (c == LV_EVENT_PRESSING) {
+        nav_vel_update(&GR.vx, &GR.vy, &GR.last, &GR.tl, pt, now);
+        float dx = pt.x - GR.p0.x, dy = pt.y - GR.p0.y, raw = !strcmp(D.tgt->id, "ai") ? -dx : !strcmp(D.tgt->id, "apps") ? dx : -dy;
+        float dist = !strcmp(D.tgt->id, "ai") ? DIST_AI : !strcmp(D.tgt->id, "apps") ? DIST_APPS : DIST_CTRL;
+        float p = LV_CLAMP(-.08f, GR.pp + raw / dist, 1.04f); if (p < 0) p *= .3f;
+        desk_apply_p(p, NULL);
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        GR.on = false;   /* 原型 main.js 接手路径：速度不做停顿归零 */
+        float v = !strcmp(D.tgt->id, "ai") ? -GR.vx : !strcmp(D.tgt->id, "apps") ? GR.vx : -GR.vy;
+        float dist = !strcmp(D.tgt->id, "ai") ? DIST_AI : !strcmp(D.tgt->id, "apps") ? DIST_APPS : DIST_CTRL;
+        bool commit = c == LV_EVENT_RELEASED && ((D.p > .38f && v > -.3f) || v > .45f);
+        if (c == LV_EVENT_PRESS_LOST) commit = D.back_mode;   /* 取消：回到手势开始前的那一边 */
+        D.anim = kanim_start(D.p, commit ? 1 : 0, v * 1000 / dist, 520, .9f, desk_apply_p, desk_finish, NULL);
+    }
+}
+static void catch_arm(void)
+{
+    if (s_catch) return;
+    s_catch = kui_obj(s_overlay); lv_obj_set_size(s_catch, KUI_W, KUI_H); lv_obj_set_pos(s_catch, 0, 0);
+    lv_obj_add_flag(s_catch, LV_OBJ_FLAG_CLICKABLE); lv_obj_remove_flag(s_catch, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_catch, catch_ev, LV_EVENT_ALL, NULL);
+}
+static void catch_disarm(void) { if (s_catch && !GR.on) { lv_obj_delete_async(s_catch); s_catch = NULL; } }
+bool nav_desk_grab_armed(void) { return s_catch != NULL; }
+
+/* ---- 速度估计（原型 ui.js onDrag：每个移动样本 v = .7v + .3·Δ/Δt，px/ms；松手前 90 ms 没有移动 → 速度归零） ---- */
+void nav_vel_update(float *vx, float *vy, lv_point_t *last, uint32_t *tl, lv_point_t pt, uint32_t now)
+{
+    uint32_t dt = now - *tl; if (dt < 1) dt = 1;
+    if (pt.x == last->x && pt.y == last->y) return;   /* LVGL 按住不动也会发 PRESSING：不算样本，保留时间戳给「停顿」判定 */
+    *vx = .7f * *vx + .3f * (pt.x - last->x) / (float)dt;
+    *vy = .7f * *vy + .3f * (pt.y - last->y) / (float)dt;
+    *last = pt; *tl = now;
+}
+
+/* ---- 通知中心：顶边下拉跟手打开 / 上滑跟手收起（原型 services.js NC：translateY((p-1)·240)，SPR.def k700 ζ.9，
+ *      打开 (p>.3 || vy>.4) && vy>-.3；收起 p<.75 || vy<-.35）。拖动期间面板放在覆盖层，盖住 Kobi（原型 ncLayer 在 kobiLayer 之上） ---- */
+static struct { entry_t *e; float p, pb; kanim_t *anim; bool on, opening; } SH;
+static void sheet_apply(float p, void *ud) { (void)ud; SH.p = p; if (SH.e && SH.e->root) lv_obj_set_style_translate_y(SH.e->root, (int32_t)lroundf((p - 1) * KUI_H), 0); }
+static void sheet_done(void *ud)
+{
+    (void)ud; SH.anim = NULL; SH.on = false;
+    entry_t *top = &s_stack[s_n - 1];
+    if (top->root && lv_obj_get_parent(top->root) != s_pages) lv_obj_set_parent(top->root, s_pages);
+    if (SH.p >= .5f) { if (s_n >= 2) unmount(&s_stack[s_n - 2]); clean(top); }
+    else { unmount(top); s_n--; clean(&s_stack[s_n - 1]); }
+    SH.e = NULL;
+    sync_system();
+}
+bool nav_sheet_active(void) { return SH.on; }
+float nav_sheet_p(void) { return SH.on ? SH.p : -1; }
+float nav_desk_p(void) { return D.tgt ? D.p : -1; }
+void nav_sheet_drag(const kui_page_def_t *def, int phase, float dy, float vy)
+{
+    if (phase == 0) {
+        finish_pending();
+        if (SH.anim) { kanim_stop(SH.anim); SH.anim = NULL; SH.pb = SH.p; SH.on = true; return; }   /* 动画中接手 */
+        if (s_n && s_stack[s_n - 1].def == def) {          /* 已打开：收起 */
+            if (s_n < 2) return;
+            entry_t *prev = &s_stack[s_n - 2];
+            if (!prev->root) { mount(prev); lv_obj_move_background(prev->root); }
+            SH.e = &s_stack[s_n - 1]; SH.pb = 1; SH.opening = false;
+            if (!strcmp(prev->def->id, "desktop")) kobi_set_visible(KOBI, true);
+        } else {                                            /* 打开：压栈，先放在覆盖层 */
+            if (s_n >= MAXSTACK) return;
+            entry_t *e = &s_stack[s_n++]; memset(e, 0, sizeof *e); e->def = def; e->via = VIA_FADE;
+            mount(e); SH.e = e; SH.pb = 0; SH.opening = true;
+        }
+        lv_obj_set_parent(SH.e->root, s_overlay); lv_obj_move_background(SH.e->root);
+        SH.on = true; sheet_apply(SH.pb, NULL);
+        return;
+    }
+    if (!SH.on || !SH.e) return;
+    if (phase == 1) { sheet_apply(LV_CLAMP(0, SH.pb + dy / KUI_H, 1), NULL); return; }
+    bool open = SH.opening ? ((SH.p > .3f || vy > .4f) && vy > -.3f) : !(SH.p < .75f || vy < -.35f);
+    if (phase == 3) open = !SH.opening;                     /* 取消（PRESS_LOST）：回到开始前 */
+    SH.anim = kanim_start(SH.p, open ? 1 : 0, vy * 1000 / KUI_H, 700, .9f, sheet_apply, sheet_done, NULL);
+}
+void nav_sheet_close(void)
+{
+    if (s_n < 2) return;
+    nav_sheet_drag(s_stack[s_n - 1].def, 0, 0, 0);
+    if (!SH.on) return;
+    SH.opening = false;
+    SH.anim = kanim_start(SH.p, 0, 0, 700, .9f, sheet_apply, sheet_done, NULL);
+}

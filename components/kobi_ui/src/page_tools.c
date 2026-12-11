@@ -21,7 +21,8 @@ static void ring_render(ring_t *r)
     memset(r->buf, 0, (size_t)S * S * 4);
     float c = S / 2.f, R = c - r->stroke / 2 - r->max_amp - 1, TT = 6.2831853f, gap = 7 / R;
     float f = r->frac < 0 ? 0 : r->frac > 1 ? 1 : r->frac, e = TT * f;
-    static float pts[2 * 2 * 400];
+    static float *pts;   /* 6.4 KB 多边形暂存：首次用时从堆（PSRAM）取，不占内部 SRAM 静态区（r4.2 B） */
+    if (!pts && !(pts = (float *)malloc(sizeof(float) * 2 * 2 * 400))) return;
     /* 带状多边形：沿中心线两侧各偏移 stroke/2；端点用小半圆近似（多取点） */
     #define BAND(t0, t1, amp, col, opa) do { \
         int n = (int)((t1 - t0) / TT * 180) + 2; if (n > 380) n = 380; int m = 0; \

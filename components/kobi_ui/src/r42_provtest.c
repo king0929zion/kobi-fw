@@ -101,11 +101,14 @@ int r42_provider_test_ex(int kind, const char *id, bool api, ptest_ui_cb_t ui)
         kp_req_t r; bool ok; char uuid[37]; snprintf(uuid, sizeof uuid, "%08x-0000-4000-8000-%012x", (unsigned)hal_rand(), (unsigned)(hal_rand() & 0xFFFFFF));
         int api_ = idx == 2 ? KPA_VOLC : KPA_OPENAI;
         if (kind == KP_ASR) {
-            static uint8_t wav[44 + 24000];   /* 0.5 秒 24 kHz 静音 */
-            memset(wav, 0, sizeof wav); memcpy(wav, "RIFF", 4); uint32_t v = sizeof wav - 8; memcpy(wav + 4, &v, 4); memcpy(wav + 8, "WAVEfmt ", 8);
+            /* 0.5 秒 24 kHz 静音：堆上（PSRAM），不占内部 SRAM 静态区（r4.2 B：曾是 24 KB 静态数组，内部余量掉到 7.6 KB） */
+            enum { WAVN = 44 + 24000 };
+            uint8_t *wav = (uint8_t *)calloc(1, WAVN);
+            if (!wav) { memset(key, 0, sizeof key); free(sp); return 409; } memcpy(wav, "RIFF", 4); uint32_t v = WAVN - 8; memcpy(wav + 4, &v, 4); memcpy(wav + 8, "WAVEfmt ", 8);
             v = 16; memcpy(wav + 16, &v, 4); uint16_t w = 1; memcpy(wav + 20, &w, 2); memcpy(wav + 22, &w, 2); v = 24000; memcpy(wav + 24, &v, 4); v = 48000; memcpy(wav + 28, &v, 4);
             w = 2; memcpy(wav + 32, &w, 2); w = 16; memcpy(wav + 34, &w, 2); memcpy(wav + 36, "data", 4); v = 24000; memcpy(wav + 40, &v, 4);
-            ok = kp_asr_request(api_, &sp->a[idx], key, wav, sizeof wav, NULL, uuid, &r);
+            ok = kp_asr_request(api_, &sp->a[idx], key, wav, WAVN, NULL, uuid, &r);
+            free(wav);   /* kp_asr_request 已把音频拷进请求体 */
         } else ok = kp_tts_request(api_, &sp->t[idx], key, "你好", 1.0f, uuid, &r);
         if (!ok) rc = 412;
         else { P.busy = true; hal_http_req_async(&r, 64 * 1024, api_ == KPA_VOLC && kind == KP_ASR ? "X-Api-Status-Code" : NULL, sp_cb, (void *)(intptr_t)kind); kp_req_free(&r); }

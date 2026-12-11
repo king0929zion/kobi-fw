@@ -262,6 +262,11 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "release")) { ptr_down = false; step(20); }
         /* r4.1 测试命令 */
         else if (!strcmp(cmd, "touchlost")) { lv_indev_reset(NULL, NULL); step(20); }   /* 输入被接管（PRESS_LOST / 重置） */
+        else if (!strcmp(cmd, "mark")) printf("MARK t=%u desk=%.5f sheet=%.5f top=%s\n", (unsigned)vt, nav_desk_p(), nav_sheet_p(), nav_top_id());
+        else if (!strcmp(cmd, "navtrace")) {   /* r4.2 轨迹：navtrace <帧数> —— 每 16 ms 打印一次桌面转场 / 通知面板进度 */
+            sscanf(line, "%*s %d", &x);
+            for (int i = 0; i < x; i++) { step(16); printf("NAVP t=%u desk=%.5f sheet=%.5f top=%s\n", (unsigned)vt, nav_desk_p(), nav_sheet_p(), nav_top_id()); }
+        }
         else if (!strcmp(cmd, "deskstate")) { extern int desk_debug_state(char *, size_t); char b[256]; desk_debug_state(b, sizeof b); printf("DESK %s top=%s\n", b, nav_top_id()); }
         else if (!strcmp(cmd, "artsgen")) {   /* artsgen <n>：写 n 幅不同的作品（ts 递增，第 k 幅一条横线在 y=k） */
             sscanf(line, "%*s %d", &x); char pth[256]; snprintf(pth, sizeof pth, "%s/arts.json", hal_data_dir());

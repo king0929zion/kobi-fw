@@ -137,10 +137,11 @@ static void track_ev(lv_event_t *e)
         if (s_anim) { lv_timer_delete(s_anim); s_anim = NULL; }
     } else if (c == LV_EVENT_PRESSING) {
         int dx = p.x - s_p0.x;
-        if (!s_dragging && LV_ABS(dx) > 8) s_dragging = true;
-        if (now != s_lt) { s_vx = .5f * s_vx + .5f * (p.x - s_lastp.x) / (float)(now - s_lt); s_lastp = p; s_lt = now; }
+        if (!s_dragging && LV_ABS(dx) >= 7) s_dragging = true;   /* 原型 onDrag slop 7 */
+        { float vy_ = 0; nav_vel_update(&s_vx, &vy_, &s_lastp, &s_lt, p, now); }   /* r4.2：原型 onDrag 速度估计 */
         if (s_dragging) set_off(LV_CLAMP(-(npages() - 1) * 320.f - 40, s_base + dx, 40.f));
     } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        if (lv_tick_get() - s_lt > NAV_VEL_STALE_MS) s_vx = 0;
         if (s_dragging) { int target = (int)lroundf(-(s_off + s_vx * 180) / 320.f); to_page(target, s_vx * 1000); }
         else if (s_off != -s_page * 320.f) to_page(s_page, 0);
     }
