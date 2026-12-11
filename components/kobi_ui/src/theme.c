@@ -37,7 +37,7 @@ void kui_theme_apply(bool dark)
         t.rose = H(F0B3C6); t.rose_c = H(5D2A3A); t.on_rose_c = H(FFD9E2);
         t.error = H(FFB4AB); t.on_error = H(690005); t.error_c = H(93000A); t.on_error_c = H(FFDAD6);
         t.notif_bg = H(221D2E);
-        t.kobi_body = H(FFFFFF); t.kobi_eye = H(17151C);        /* 深色暂定白身黑眼（主题 token，改这里即可） */
+        t.kobi_body = H(FFFFFF); t.kobi_eye = H(17151C);        /* 2026-12-11 皇上定稿：深色白身（身体 FFFFFF + 眼 17151C；与原型 style.css 深色 token 相同，原型注释仍写「暂定」，以本定稿为准） */
         t.desk_bg = H(1C1A23); t.dd_a = H(28233A); t.dd_b = H(2C2430); t.dd_c = H(1F2A27);
     }
     T = t;
