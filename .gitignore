@@ -19,3 +19,5 @@ dist/r4/*
 !dist/r4/RELEASE-r4.0.json
 !dist/r4/RELEASE-r4.0.1.json
 !dist/r4/RELEASE-r4.1.json
+!dist/r4/RELEASE-r4.2.json
+!dist/r4/SHA256SUMS-r4.2.txt

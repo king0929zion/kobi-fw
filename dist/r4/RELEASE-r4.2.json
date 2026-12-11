@@ -1,0 +1,42 @@
+{
+ "firmware": "r4.2",
+ "board": "esp32c5-touch-lcd-2.8",
+ "built": "2026-12-11T16:46:39",
+ "git": "59b45ec",
+ "sdkconfig_sha256": "b1f0404be31f6e92d3e3d3af4d8e5d218828e0c5d7efc0bed9a4d962199ea697",
+ "partitions_sha256": "5c60b7f11c70fddca7c435aec2bfce92cd1c3095c776b7bf98ff176fd1c35d00",
+ "app_size": 4370864,
+ "app_partition": 7340032,
+ "app_partition_used_pct": 59.55,
+ "app_limit_92pct": 6752829,
+ "res_size": 5409557,
+ "res_partition": 6291456,
+ "res_offset": "0xe20000",
+ "tests": "r4.2 全量回归（2026-12-12 CST，CC=/workspace/kobi-sdk/bin/cc sh tests/run_tests.sh，真实退出码 0；模拟器与主机测试同一 HEAD 源码）：\ntest_core 171/0；r3 回归 40 用例 453 检查/0；r4.1 验收 test_r41 176/0；r4.2 验收 test_r42 878/0；test_voice 212/0；test_api unit 78/0；日程文件格式 19/0；\n一致性 mock / 主机 kapi / 模拟器 各 350/0（含协议 1.2 新增 84 步：tools/env/bubbles/providers/diag/ota/source、版本 r4.2、protoMinor 2），三份记录逐条相同（不一致 0）；App 1.0.2 兼容对照 32 项 OK 29 / MINOR 3 / INCOMPAT 0；\n模拟器端到端 77/0；r4.1 模拟器 65/0；r4.2 模拟器 sim_r42 32/0；test_ota 46/0；test_kres 21/0；交互轨迹对比 tools/parity 10 场景超阈值 0（跟手 0 px、松手后最大 0.49 px）；\n无阴影审计 134 状态 6049 对象 0 违规；对照 44 页 浅 9.07 / 深 10.06，>18 分 0 页，相对 r4.1 无一页变差；\n目标板（IDF v5.5.6 干净重编）app 4,370,864 B（0x42B1B0），7 MiB 分区 59.55%（上限 92% = 6,752,829 B）；res 5,409,557 B / 6 MiB；内部 SRAM 静态余量 38,080 B；check_xip 通过；未真机验证",
+ "hardware_verified": false,
+ "changes": "r4.2：AI 工具 35 个（内置应用 function calling，App 可调，破坏性操作机身确认）、温湿度应用、桌面消息气泡、供应商抽象层（LLM 11 预设 + ASR/TTS 各 3 家，Key 改存 NVS）、资源分区 res（16 个中文大字库外移，ota 10M→7M ×2 + res 6M @0xE20000，nvs/storage 不动）、正式 OTA（设备拉取，清单 v2，RSA-3072 正式 + 开发 ECDSA 双认）、诊断页、交互还原（轨迹误差 ≤0.5 px）、ESP-IDF 5.5.6；协议 v1.2；r4.1→r4.2 必须 USB 刷一次（保数据，勿全擦）",
+ "protocol": "API.md §17 + CHANGES-r4.2.md（设备管理协议 v1.2 D3，proto=1 protoMinor=2；App 1.0.2 兼容：0 不兼容 / 3 小差异，与 r4.1 相同）",
+ "known_not_done": [
+  "未真机验证（USB 升级保数据与 Key 迁移、资源分区 mmap、SHTC3 补偿系数、气泡与手势手感、AI 工具真实模型、火山/OpenAI 兼容语音真实接口、OTA 拉取与回滚、诊断页帧率与内存基线）",
+  "默认 OTA 更新源为私有仓库发布页，设备匿名不可读（docs/OTA.md §1 方案待定）",
+  "App 直推 OTA 仍为开发 ECDSA 签名；Flash/NVS 加密与 Secure Boot v2 只出路线图",
+  "火山引擎流式 ASR/TTS 未做（整句 HTTP）"
+ ],
+ "merged_covers": "0x0-0x1348b15",
+ "merged_overwrites_nvs": true,
+ "merged_overwrites_fat": false,
+ "upgrade_usb_required_from_r41": true,
+ "upgrade": "upgrade-to-r4.2.sh/.bat（USB，分区表变化，不能 OTA 跨版）：写 0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r4.2-app.bin 0xe20000 kobi-res.bin，保留 NVS 与 FAT；勿 erase_flash",
+ "psram_xip": false,
+ "memory_check": [
+  ".text(页对齐) 2,752,512 B  .rodata(页对齐) 1,572,864 B  合计 4,325,376 B",
+  "SPIRAM_XIP_FROM_PSRAM=False FETCH_INSTRUCTIONS=False RODATA=False",
+  "启动时需拷入 PSRAM 0 B / PSRAM 8,388,608 B → 可放下",
+  "PSRAM 留给堆（未扣 ECC/预留）约 8,388,608 B",
+  "内部 SRAM 静态占用 282,848 B，链接上界 0x4084e5a0，静态余量 38,080 B",
+  "IRAM 段 142,592 B"
+ ],
+ "flash_encryption": false,
+ "secure_boot": false,
+ "ota_signing_key": "正式 RSA-3072（main/ota_pub_release.pem）+ 开发 ECDSA-P256（main/ota_pub.pem）双公钥过渡，见 docs/OTA.md；私钥不进 git、不进任何产物"
+}
