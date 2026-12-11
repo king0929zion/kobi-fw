@@ -1,5 +1,6 @@
-# Kobi 安全路线图（固件 r4.1 起草，2026-12-09）
+# Kobi 安全路线图（固件 r4.1 起草，2026-12-09；r4.2 修订，2026-12-11）
 
+> **r4.2 修订**：第 2 项 Secure Boot v2 的签名算法由 ECDSA-P256 改为 **RSA-3072**（原因见 §2「为什么不用 ECDSA」），第 4 项正式 OTA 签名迁移同步调整；本期依旧**不开启** Secure Boot / Flash 加密，**不更换** OTA 开发密钥。
 > 本文只是路线图：**r4.1 一项都没有实施**（r4.1 做的是评审第 5 节前两行的「配对窗口 / 管理码限次 / 机身确认 / 令牌不进 URL / 撤销即时生效」）。
 > 每项写清：现状 → 目标 → 做法 → 对已出货板子和 App 的兼容 → 验收。顺序按「先堵能被同网的人直接利用的，再做一旦开启不可逆的」。
 
@@ -36,7 +37,12 @@
 
 **目标**：设备只运行我们签名的 bootloader 和应用；物理接触也刷不进别的固件。
 
-**做法**：ESP32-C5 支持 Secure Boot v2（`SOC_SECURE_BOOT_V2_ECC/RSA`，3 个密钥摘要槽、可吊销）。选 **ECDSA-P256**（签名小、验签快；与 OTA 签名同算法便于工具统一，但**用不同的密钥**）。
+**做法**：ESP32-C5 支持 Secure Boot v2 的 RSA-PSS（RSA-3072）与 ECDSA 两种方案（3 个密钥摘要槽、可吊销）。**选 RSA-3072**（`CONFIG_SECURE_BOOT_V2_RSA_ENABLED`，`CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME`）。
+
+**为什么不用 ECDSA（r4.2 修订）**：乐鑫安全公告 **AR2026-006**（V1.0 2026-06-24，V1.1 2026-07-28）——ESP32-H2/C5/C61/P4/S31 的 ROM 在做 ECDSA 安全启动验签时，没有检查签名分量 r、s 是否在 [1, n−1] 内；**ESP32-C5 的 ROM 还在验签前没有正确初始化 ECDSA 外设（ECC 外设处于掉电状态）**，两种情况都可能把无效签名判为有效，能改写外部 Flash 的攻击者可以绕过安全启动。受影响的是 **ESP32-C5 芯片版本 v1.2 及以下**；公告明确「目前尚无软件修复方案」，建议**新设备改用 RSA 签名**（RSA 安全启动不受影响），并同时开 Flash 加密（XTS-AES）与安全 UART 下载模式提高门槛。ESP-IDF 自 v5.5.5 起在 C5 等量产芯片上**默认禁用 ECDSA Secure Boot V2**，要用必须显式打开 `CONFIG_SECURE_BOOT_INSECURE` + `CONFIG_SECURE_BOOT_V2_FORCE_ENABLE_ECDSA`；C5 的 Secure Boot v2 文档也写明 ECDSA 方案「not recommended，请使用 RSA」。公告同时说明：**应用层**用 ECDSA 驱动做的验签（会正确初始化外设并检查 r、s）**不受影响**，所以我们现有的应用层 OTA ECDSA-P256 验签不是漏洞，但正式方案统一迁到 RSA（见 §4）。
+- 来源：乐鑫公告 AR2026-006（中文版 https://documentation.espressif.com/AR2026-006_Security_Advisory_Concerning_ECDSA_Secure_Boot_Issue_in_ESP32-H2_ESP32-C5_ESP32-C61_ESP32-P4_ESP32-S31_CN.pdf ；公告列表 https://www.espressif.com/en/support/documents/advisories ）；ESP-IDF v5.5.5 发布说明 https://github.com/espressif/esp-idf/releases/tag/v5.5.5 （「Disabled ECDSA Secure Boot V2 for ESP32-H2, ESP32-C5, and ESP32-P4」）；ESP32-C5 Secure Boot v2 文档 https://docs.espressif.com/projects/esp-idf/en/stable/esp32c5/security/secure-boot-v2.html 。
+- 代价：RSA-3072 签名块比 ECDSA 大（每个签名块 1216 B，与 ECDSA 相同的签名扇区 4 KiB 对齐，bootloader 与 app 末尾各多 1 个 4 KiB 扇区，app 分区占用 +≤4 KiB，可接受）；启动验签约 12 ms@48 MHz（ECDSA-P256 约 5.6 ms，见上述文档表格），可忽略。
+- 等乐鑫出带 ROM 修复的芯片版本（> v1.2）后也**不回切** ECDSA：RSA 在所有版本上都可用，一套方案覆盖新老批次。
 - 开发板：保持关闭，或用「开发模式」（不烧 `DIS_DOWNLOAD_MODE` 等，可重刷）。
 - 正式量产：Release 模式，烧入密钥摘要 + 吊销其余槽位策略 + 关闭 JTAG / ROM 下载模式的不安全功能。**eFuse 不可逆**，先在 3 块以上样板上走完整流程。
 - 签名私钥离线保管（硬件密钥或离线机），CI 只拿到签名服务，不拿私钥。
@@ -64,12 +70,13 @@
 **目标**：线上固件只认正式密钥签名；开发密钥退役；不能降级。
 
 **做法**
-1. 离线生成**正式 ECDSA-P256 密钥对**（硬件密钥保管），公钥进固件；私钥绝不进仓库和 CI 机器。
-2. **过渡版 rN**：固件内置「开发公钥 + 正式公钥」两把，验签任一通过即可；rN 本身用**正式密钥**签名发布。
-3. **rN+1**：删除开发公钥，只认正式密钥；同时在签名内容里加入 `secureVersion`（单调递增），设备拒绝低于已安装版本的包（与第 2 项的 eFuse `secure_version` 对齐）。
-4. 预留**第二把正式公钥槽**用于以后轮换；吊销通过新固件移除旧公钥完成。
-5. 签名格式加版本号（`sigv=2`），签名内容扩展为 `board|version|secureVersion|size|sha256|channel`。
-6. 发布流程：构建 → 主机测试 → 离线签名 → 发布记录（RELEASE-*.json 记录签名公钥指纹）。
+1. 离线生成**正式 RSA-3072 密钥对**（硬件密钥保管，与第 2 项 Secure Boot 签名密钥**可以是同一把**：Secure Boot v2 开启后 IDF 的 OTA 写入流程会用 bootloader 同一套 RSA-PSS 公钥摘要校验新 app 的签名块，这是乐鑫推荐的路径）；私钥绝不进仓库和 CI 机器。
+2. **过渡版 rN**（Secure Boot 尚未开启的阶段）：固件内置「开发 ECDSA 公钥 + 正式 RSA-3072 公钥」，应用层验签（`mbedtls_pk_verify`，ECDSA 与 RSA-PSS 都走 mbedtls，代码改动只是多认一种密钥类型）任一通过即可；rN 本身用**正式 RSA 密钥**签名发布，同时把 app 镜像按 Secure Boot v2 格式附 RSA 签名块（`espsecure.py sign_data --version 2`），为第 2 项做准备。
+3. **rN+1**：删除开发公钥，只认正式 RSA 密钥；签名内容加入 `secureVersion`（单调递增），设备拒绝低于已安装版本的包（与第 2 项的 eFuse `secure_version` 对齐）。
+4. **开启 Secure Boot v2（量产）之后**：应用层验签保留作为第二道检查（元数据：板型、版本、渠道），镜像本身由 bootloader / `esp_ota_ops` 按 Secure Boot v2 RSA-PSS 签名块校验；不再需要单独的应用层公钥。
+5. 预留**第二、第三个 Secure Boot 摘要槽**用于以后轮换（C5 有 3 个槽，可吊销）；应用层预留第二把正式公钥槽。
+6. 签名格式加版本号（`sigv=2`，算法字段 `alg:"rsa-pss-3072"`），签名内容扩展为 `board|version|secureVersion|size|sha256|channel`；`tools/ota_sign.py` 增加 RSA-PSS 签名（cryptography 库 `padding.PSS(MGF1(SHA256), salt_length=32)`，与 Secure Boot v2 一致）。
+7. 发布流程：构建 → 主机测试 → 离线签名 → 发布记录（RELEASE-*.json 记录签名公钥指纹与算法）。
 
 **兼容**：已装 r4.x 的板子只认开发公钥，所以 rN 这一版必须**用开发密钥额外签一份**给存量板子过渡（或要求线刷一次 rN）；rN 之后存量板子就迁到正式密钥。App 的 OTA 页（目前是演示）在接入更新源时只显示设备回报的结果，不自行判断签名。
 
@@ -93,7 +100,8 @@
 
 | 阶段 | 内容 | 是否可逆 |
 |---|---|---|
-| r4.2 | 第 5 项 Wi-Fi 阈值与开放网络限制；第 4 项第 1–2 步（正式密钥生成、双公钥过渡版） | 可逆 |
+| r4.2 | 仅修订本路线图（Secure Boot / OTA 正式签名改 RSA-3072）；IDF 升到 5.5.6（含 Wi-Fi supplicant 上游安全修复）。第 5 项与第 4 项第 1–2 步顺延 | — |
+| r4.3 | 第 5 项 Wi-Fi 阈值与开放网络限制；第 4 项第 1–2 步（正式 RSA-3072 密钥生成、ECDSA 开发 + RSA 正式双公钥过渡版） | 可逆 |
 | r5.0 | 第 1 项协议 v2（PAKE + AEAD + 设备身份），v1.1 明文保留过渡；App 2.0 同步 | 可逆 |
 | r5.1 | 第 4 项第 3–5 步（删除开发公钥、secureVersion）；「仅允许加密连接」默认开 | 可逆（靠新固件） |
 | 量产 | 第 2、3 项 Secure Boot + Flash/NVS 加密 Release 模式（eFuse 烧写） | **不可逆**，先样板验证 |
