@@ -6,6 +6,9 @@
 #include "kapi.h"
 #include "kobi_r3.h"
 #include "cJSON.h"
+#include "kbub.h"
+#include "kenv.h"
+#include "kres.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <time.h>
@@ -262,6 +265,19 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "release")) { ptr_down = false; step(20); }
         /* r4.1 测试命令 */
         else if (!strcmp(cmd, "touchlost")) { lv_indev_reset(NULL, NULL); step(20); }   /* 输入被接管（PRESS_LOST / 重置） */
+        else if (!strcmp(cmd, "aiask")) { extern void ai_debug_ask(const char *); const char *q = strchr(line, ' '); if (q) { char b[200]; snprintf(b, sizeof b, "%s", q + 1); b[strcspn(b, "\r\n")] = 0; ai_debug_ask(b); } step(50); }
+        else if (!strcmp(cmd, "aidump")) { extern int ai_voice_debug_dump(char *, size_t); static char b[4096]; int n = ai_voice_debug_dump(b, sizeof b); printf("AIDUMP n=%d\n%sAIDUMP-END\n", n, b); }
+        else if (!strcmp(cmd, "devstate")) { extern int sim_llm_rounds; printf("DEV bright=%d theme=%d llmRounds=%d top=%s\n", g_set.brightness, g_set.theme, sim_llm_rounds, nav_top_id()); }
+        else if (!strcmp(cmd, "bubble")) {   /* bubble <文字>：经 kbub 正常调度（频率 / 静默规则照常） */
+            const char *q = strchr(line, ' '); char b[200] = "", why[64] = ""; if (q) snprintf(b, sizeof b, "%s", q + 1); b[strcspn(b, "\r\n")] = 0;
+            const kb_item_t *it = kbub_post(KB_SRC_APP, b, 8, false, NULL, why, sizeof why); step(40);
+            const kb_item_t *cur = kbub_current();
+            printf("BUB posted=%d why=%s shown=%d text=%s\n", it != NULL, why, cur != NULL, cur ? cur->text : "");
+        }
+        else if (!strcmp(cmd, "bubstate")) { const kb_item_t *cur = kbub_current(); printf("BUBST shown=%d text=%s\n", cur != NULL, cur ? cur->text : ""); }
+        else if (!strcmp(cmd, "envstate")) { float t = 0, h = 0; bool ok = kenv_now(&t, &h); printf("ENV state=%d ok=%d t=%.1f h=%.0f\n", (int)kenv_state(), ok, t, h); }
+        else if (!strcmp(cmd, "resstate")) printf("RES status=%d fonts=%d\n", (int)kres_status(), kres_font_count());
+        else if (!strcmp(cmd, "themestate")) printf("THEME dark=%d body=%02X%02X%02X eye=%02X%02X%02X\n", T.dark, T.kobi_body.red, T.kobi_body.green, T.kobi_body.blue, T.kobi_eye.red, T.kobi_eye.green, T.kobi_eye.blue);
         else if (!strcmp(cmd, "mark")) printf("MARK t=%u desk=%.5f sheet=%.5f top=%s\n", (unsigned)vt, nav_desk_p(), nav_sheet_p(), nav_top_id());
         else if (!strcmp(cmd, "navtrace")) {   /* r4.2 轨迹：navtrace <帧数> —— 每 16 ms 打印一次桌面转场 / 通知面板进度 */
             sscanf(line, "%*s %d", &x);

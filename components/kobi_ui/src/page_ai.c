@@ -644,6 +644,7 @@ static void vtap_cb(lv_event_t *e)
 #ifdef KOBI_SIM
 /* 模拟器联调用：当前语音状态与对话气泡（只在模拟器编译） */
 int ai_voice_debug_state(void) { return (int)s_vst; }
+void ai_debug_ask(const char *q) { ask(q, false); }   /* r4.2：与键盘提交同一路径（文字聊天 + 工具循环） */
 int ai_voice_debug_dump(char *out, size_t cap)
 {
     size_t o = 0; out[0] = 0;

@@ -945,7 +945,7 @@ static void upd_draw(bool checking)
     kui_list_done(l);
     lv_obj_t *u = kui_label(s_ub, def ? KOBI_OTA_SOURCE_PAGE : g_set.ota_url, F_BODY_S, T.on_surface_var);
     lv_obj_set_width(u, lv_pct(100)); lv_label_set_long_mode(u, LV_LABEL_LONG_WRAP); lv_obj_set_style_margin_top(u, 6, 0); lv_obj_set_style_pad_hor(u, 4, 0);
-    const char *note = def ? "· 默认源是私有仓库，设备无法匿名读取；更新源待定，可改成自己的 https 地址\n"
+    const char *note = def ? "· 默认源是私有仓库，设备无法匿名读取\n· 更新源待定，可改成自己的 https 地址\n"
                              "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本"
                            : "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 仅 HTTPS；板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本\n· USB 烧录始终可用（见烧录说明）";
     lv_obj_t *n = kui_label(s_ub, note, F_BODY_M, T.on_surface_var);
