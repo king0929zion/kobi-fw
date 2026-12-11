@@ -11,7 +11,7 @@
 按 Key 选择场景：sk-ok 正常；sk-bad 401；sk-asrfail 识别 task-failed；sk-ttsfail 合成 task-failed；
 sk-silent 不回 task-started（超时）；sk-tool 对话先返回 tool_calls；sk-cut 流中途断开；sk-rtfail 实时 error 事件。
 """
-import socket, threading, json, base64, hashlib, struct, sys, math, time, os
+import base64, socket, threading, json, base64, hashlib, struct, sys, math, time, os
 
 LOG = sys.argv[2] if len(sys.argv) > 2 else '/tmp/kvmock.log'
 lock = threading.Lock()
@@ -234,6 +234,49 @@ def handle_chat(c, headers, body, key):
     send(chunk('c2', {}, 'stop'))
     d = b'data: [DONE]\n\n'; c.sendall(b'%x\r\n' % len(d) + d + b'\r\n0\r\n\r\n')
 
+# ---------------- r4.2：HTTP 语音供应商（OpenAI 兼容 Whisper / TTS，火山极速识别 / 合成） ----------------
+def http_json(c, code, obj, extra=b''):
+    b = json.dumps(obj, ensure_ascii=False).encode()
+    c.sendall(b'HTTP/1.1 %d X\r\nContent-Type: application/json\r\n' % code + extra + b'Content-Length: %d\r\n\r\n' % len(b) + b)
+def handle_http_speech(c, path, hdr, body, key):
+    if path.endswith('/audio/transcriptions'):
+        ct = hdr.get('content-type', '')
+        if not ct.startswith('multipart/form-data; boundary='): violation('asr multipart content-type ' + ct)
+        bd = ct.split('boundary=', 1)[1].encode()
+        if b'name="model"' not in body or b'filename="rec.wav"' not in body or b'RIFF' not in body or not body.rstrip().endswith(b'--' + bd + b'--'): violation('asr multipart body')
+        i = body.find(b'RIFF'); sr = struct.unpack('<I', body[i + 24:i + 28])[0] if i >= 0 else 0
+        log('oa-asr model=%s bytes=%d rate=%d' % ('whisper-1' if b'whisper-1' in body else '?', len(body), sr))
+        if key == 'sk-bad': http_json(c, 401, {'error': {'message': 'Incorrect API key'}}); return
+        http_json(c, 200, {'text': '你好，我知道了'}); return
+    if path.endswith('/audio/speech'):
+        j = json.loads(body)
+        if j.get('response_format') != 'pcm' or not j.get('input') or not j.get('model'): violation('oa-tts body %r' % j)
+        log('oa-tts text=%s voice=%s speed=%s' % (j.get('input'), j.get('voice'), j.get('speed')))
+        if key == 'sk-bad': http_json(c, 401, {'error': {'message': 'Incorrect API key'}}); return
+        pcm = pcm_tone(300)
+        c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\n\r\n')
+        i = 0; sizes = [1, 7, 333, 4096]
+        while i < len(pcm):                       # 故意用奇数大小的块：检验客户端跨块拼样本
+            n = sizes[(i // 7) % 4]; d = pcm[i:i + n]; i += n
+            c.sendall(b'%x\r\n' % len(d) + d + b'\r\n')
+        c.sendall(b'0\r\n\r\n'); return
+    if '/api/v3/auc/bigmodel/recognize/flash' in path:
+        app, acc = hdr.get('x-api-app-key', ''), hdr.get('x-api-access-key', '')
+        if not app or not acc or hdr.get('x-api-resource-id') != 'volc.bigasr.auc_turbo' or not hdr.get('x-api-request-id'): violation('volc asr headers')
+        j = json.loads(body); a = base64.b64decode(j['audio']['data'])
+        if a[:4] != b'RIFF': violation('volc asr audio not wav')
+        log('volc-asr app=%s bytes=%d' % (app, len(a)))
+        if acc == 'vk-bad': http_json(c, 200, {}, b'X-Api-Status-Code: 45000010\r\n'); return
+        http_json(c, 200, {'result': {'text': '你好，我知道了'}}, b'X-Api-Status-Code: 20000000\r\n'); return
+    if path.endswith('/api/v1/tts'):
+        auth = hdr.get('authorization', '')
+        j = json.loads(body)
+        if not auth.startswith('Bearer;') or j['app'].get('appid') == '' or j['audio'].get('encoding') != 'pcm' or j['audio'].get('rate') != 24000: violation('volc tts req')
+        log('volc-tts text=%s voice=%s' % (j['request'].get('text'), j['audio'].get('voice_type')))
+        if auth == 'Bearer;vk-bad': http_json(c, 200, {'code': 3001, 'message': 'invalid'}); return
+        http_json(c, 200, {'code': 3000, 'message': 'Success', 'data': base64.b64encode(pcm_tone(300)).decode()}); return
+    c.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
+
 # ---------------- 连接分发 ----------------
 def client(c):
     buf = [b'']
@@ -250,7 +293,8 @@ def client(c):
             k, v = l.split(':', 1); hdr[k.strip().lower()] = v.strip()
         auth = hdr.get('authorization', '')
         key = auth[7:] if auth.startswith('Bearer ') else ''
-        if not key: violation('missing Authorization: Bearer on ' + path)
+        volc = '/api/v3/auc/' in path or path.endswith('/api/v1/tts')
+        if not key and not volc: violation('missing Authorization: Bearer on ' + path)
         if method == 'GET' and hdr.get('upgrade', '').lower() == 'websocket':
             if hdr.get('sec-websocket-version') != '13': violation('ws version')
             if key == 'sk-bad':
@@ -262,6 +306,13 @@ def client(c):
                 if not model: violation('realtime model query missing')
                 handle_realtime(c, buf, key, model)
             else: violation('unknown ws path ' + path)
+        elif method == 'POST' and (path.endswith('/audio/transcriptions') or path.endswith('/audio/speech') or volc):
+            n = int(hdr.get('content-length', '0'))
+            while len(buf[0]) < n:
+                d = c.recv(65536)
+                if not d: break
+                buf[0] += d
+            handle_http_speech(c, path, hdr, buf[0][:n], key)
         elif method == 'POST' and path.endswith('/chat/completions'):
             n = int(hdr.get('content-length', '0'))
             while len(buf[0]) < n:

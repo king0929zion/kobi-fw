@@ -2,6 +2,9 @@
  * 真实请求 OpenAI 兼容 API；未配置时显示「未配置」，不伪造回复。 */
 #include "kui.h"
 #include "kobi_voice.h"
+#include "kprov.h"
+#include "ktools.h"
+#include "cJSON.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -209,12 +212,6 @@ static void live_update(void)
 }
 
 /* ================= TTS ================= */
-static hal_ai_cfg_t cfg_from_settings(void)
-{
-    hal_ai_cfg_t c; memset(&c, 0, sizeof c);
-    kui_ai_cfg(&c);
-    return c;
-}
 static bool voice_cfg(bool tts, hal_ai_cfg_t *c)
 {
     kui_ai_load();
@@ -266,6 +263,90 @@ static void on_visible_text(void)
     s_said = tq_feed(&s_tq, m->text, s_said, s_final_speak);
     if (s_tq.n > before && !s_speaking) next_speak();
 }
+/* ================= r4.2 文字聊天的工具循环 =================
+ * 每轮：hal_llm_async（kprov：OpenAI 兼容 / Anthropic / Gemini，带 ktools 工具表）→ 流式正文照常显示；
+ * 本轮结束前 UI 线程收到解析结果（tools_cb）：有工具调用 → 逐个 ktools_call（校验、权限、破坏性先机身确认）→ 结果追加进 messages → 下一轮；
+ * 模型不支持 tools（400 提到 tools/function）→ 该服务商记 toolsFb，改用文本降级协议（系统提示附工具说明，回复里一行 <<tool 名称 {JSON}>>）。
+ * 最多 4 轮；用户打断 / 离开 / 新问题 → 代次 +1，迟到的回调全部丢弃。 */
+#define AI_TOOL_ROUNDS 4
+static char *s_tmsgs;            /* 本轮发出的 messages（OpenAI 格式） */
+static char *s_tnext;            /* 工具执行后要发的下一轮 messages；非空 = done 时续一轮而不是结束 */
+static int s_tround;
+static bool s_tfb;               /* 本问题走文本降级 */
+static bool s_tredo_fb;          /* 本轮因模型不支持 tools 失败：done 时改降级重发 */
+static int s_tcalls;             /* 本问题已执行的工具次数（显示「已执行 N 个操作」） */
+static void tl_reset(void) { free(s_tmsgs); s_tmsgs = NULL; free(s_tnext); s_tnext = NULL; s_tround = 0; s_tfb = false; s_tredo_fb = false; s_tcalls = 0; }
+static ai_prov_t *tl_prov(void)
+{
+    kui_ai_load();
+    const ai_prov_t *d = ai_cfg_default(&g_ai);
+    return (ai_prov_t *)d;
+}
+static bool tl_tools_on(const ai_prov_t *p) { return ktools_enabled() && p && p->tools != 2; }
+/* 降级：把工具说明拼到 system 消息末尾 */
+static char *tl_with_fb_prompt(const char *msgs)
+{
+    cJSON *a = cJSON_Parse(msgs); char *fp = ktools_fallback_prompt();
+    cJSON *s0 = cJSON_GetArrayItem(a, 0); cJSON *c = cJSON_GetObjectItemCaseSensitive(s0, "content");
+    char *r = NULL;
+    if (fp && cJSON_IsString(c) && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(s0, "role")), "system")) {
+        size_t n = strlen(c->valuestring) + strlen(fp) + 4; char *x = malloc(n);
+        if (x) { snprintf(x, n, "%s\n\n%s", c->valuestring, fp); cJSON_SetValuestring(c, x); free(x); }
+        r = cJSON_PrintUnformatted(a);
+    }
+    cJSON_Delete(a); free(fp);
+    return r ? r : strdup(msgs);
+}
+static void chat_cb(const char *delta, bool done, int err, void *ud);
+static void tools_cb(kp_stream_t *ks, int st, const char *eb, void *ud);
+static void tl_send(void)
+{
+    ai_prov_t *p = tl_prov();
+    if (!p) { s_req = -1; return; }
+    char *tools = (!s_tfb && tl_tools_on(p)) ? ktools_openai_json() : NULL;
+    s_req = 1;
+    s_hreq = hal_llm_async(p, s_tmsgs, tools, g_set.max_tokens, false, chat_cb, tools_cb, (void *)(uintptr_t)s_seq);
+    free(tools);
+}
+/* 执行一个工具，返回给模型的结果 JSON（malloc） */
+static char *tl_exec(const char *name, const char *args)
+{
+    char *r = NULL, id[16] = "";
+    kt_status_t st = ktools_call(KT_BY_AI, name, args && *args ? args : "{}", &r, id);
+    s_tcalls++;
+    if (st == KT_AWAIT) { free(r); return strdup("{\"ok\":false,\"status\":\"awaiting_confirm\",\"message\":\"已在 Kobi 屏幕上弹出确认框，用户点确认后才会执行。请告诉用户去屏幕上确认，不要说已经完成。\"}"); }
+    return r ? r : strdup("{\"ok\":false,\"error\":\"internal\"}");
+}
+static void tools_cb(kp_stream_t *ks, int st, const char *eb, void *ud)
+{
+    if ((uint32_t)(uintptr_t)ud != s_seq || s_gen_idx < 0) { if (ks) { kp_stream_free(ks); free(ks); } return; }
+    ai_prov_t *p = tl_prov();
+    if (st >= 400 && eb && !s_tfb && kp_tools_unsupported(st, eb) && p && p->tools == 0) {   /* auto：模型不支持 → 记住，改降级 */
+        p->tools_fb = 1; kui_ai_save(); s_tredo_fb = true;
+    } else if (ks && ks->n_tc > 0 && s_tround + 1 < AI_TOOL_ROUNDS) {
+        char *res[KP_TC_MAX] = {0};
+        for (int i = 0; i < ks->n_tc; i++) res[i] = tl_exec(ks->tc[i].name, ks->tc[i].args);
+        free(s_tnext); s_tnext = kp_msgs_add_tools(s_tmsgs, ks, (const char *const *)res);
+        for (int i = 0; i < ks->n_tc; i++) free(res[i]);
+    }
+    if (ks) { kp_stream_free(ks); free(ks); }
+}
+/* 降级协议：本轮正文里有一行 <<tool …>> → 从显示里去掉，执行，结果作为 user 消息回填 */
+static bool tl_fallback_step(void)
+{
+    if (!s_tfb || !s_raw || s_tround + 1 >= AI_TOOL_ROUNDS) return false;
+    char name[48]; char *args = NULL; size_t a, b;
+    if (!ktools_fallback_parse(s_raw, name, sizeof name, &args, &a, &b)) return false;
+    char *said = strndup(s_raw, a);
+    memmove(s_raw + a, s_raw + b, strlen(s_raw + b) + 1); s_raw_len = strlen(s_raw);
+    char *r = tl_exec(name, args); free(args);
+    char line[1400]; snprintf(line, sizeof line, "工具 %s 的结果：%s", name, r); free(r);
+    char *m1 = kp_msgs_add_text(s_tmsgs, "assistant", said[0] ? said : "(调用工具)"); free(said);
+    char *m2 = m1 ? kp_msgs_add_text(m1, "user", line) : NULL; free(m1);
+    if (!m2) return false;
+    free(s_tnext); s_tnext = m2;
+    return true;
+}
 static void chat_cb(const char *delta, bool done, int err, void *ud)
 {
     if ((uint32_t)(uintptr_t)ud != s_seq) return;   /* 旧请求的迟到回调：不改新回答 */
@@ -282,13 +363,25 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         if (s_raw_len == dl) emo_done = false;
         if (emo && !emo_done) { emo_done = true; aik_emotion(emo); }
         free(m->text); m->text = strdup(pend ? "" : vis);
+        if (s_tfb && m->text) { char *c = strstr(m->text, "<<"); if (c) *c = 0; }   /* 降级协议的工具行不显示、不朗读 */
         if (ST == S_THINK) ST = S_REPLY;
         on_visible_text();
         live_update();
     }
     if (done) {
+        /* r4.2：工具循环——本轮以工具调用结束（或降级行）→ 带结果续一轮；模型不支持 tools → 降级重发 */
+        if (s_tredo_fb) { s_tredo_fb = false; s_tfb = true; char *x = tl_with_fb_prompt(s_tmsgs); free(s_tmsgs); s_tmsgs = x; tl_send(); return; }
+        if (!err && (s_tnext || tl_fallback_step())) {
+            free(s_tmsgs); s_tmsgs = s_tnext; s_tnext = NULL; s_tround++;
+            if (s_raw) { const char *vis; bool pend; ai_strip_emo(s_raw, &vis, &pend); free(m->text); m->text = strdup(pend ? "" : vis); }
+            m->thinking = true; live_update();
+            tl_send();
+            return;
+        }
+        free(s_tnext); s_tnext = NULL;
         s_req = -1;
         m->streaming = false; m->thinking = false;
+        if (!err && !m->text[0] && s_tcalls) { free(m->text); m->text = strdup(s_tcalls == 1 ? "好了。" : "都办好了。"); }
         if (err == AE_CUT && m->text[0]) { m->cut = true; log_msg(true, m->text, true); }      /* 中断：保留文字并标「中断」，不当成功 */
         else if (err) m->err = err;
         else log_msg(true, m->text, false);
@@ -305,6 +398,7 @@ static void cut_gen(void)
     if (s_req < 0 || s_gen_idx < 0) return;
     hal_ai_cancel(s_hreq);
     s_seq++;                       /* 使旧回调失效 */
+    free(s_tnext); s_tnext = NULL; s_tredo_fb = false;
     s_req = -1;
     msg_t *m = &M[s_gen_idx];
     m->streaming = false; m->cut = true; m->thinking = false;
@@ -384,10 +478,13 @@ static void ask2(const char *q, bool voice, bool retry)
     extern int kapi_dev_mem_add(const char **mem, int nm, int max); extern char *kapi_dev_persona(char *msgs);
     if (g_set.ltm_on) nm = kapi_dev_mem_add(mem, nm, 28);   /* r4.0：已保留的星星也作为共同记忆 */
     char *msgs = kapi_dev_persona(ai_build_messages3(g_set.kobi_name, g_set.personality, g_set.lang, mem, nm, texts, roles, n, (size_t)g_set.ctx_budget));   /* r4.0 人设提示词 */
-    hal_ai_cfg_t c = cfg_from_settings();
-    s_req = 1;
-    s_hreq = hal_ai_chat_async(&c, msgs, g_set.max_tokens, chat_cb, (void *)(uintptr_t)(++s_seq));
+    /* r4.2：经供应商层 + 工具循环（见 tl_*） */
+    tl_reset(); ++s_seq;
+    ai_prov_t *pv = tl_prov();
+    s_tfb = pv && tl_tools_on(pv) && pv->tools_fb;   /* 已知该模型不支持原生 tools：直接走降级 */
+    s_tmsgs = s_tfb ? tl_with_fb_prompt(msgs) : strdup(msgs);
     free(msgs);
+    tl_send();
     render();
 }
 static void ask(const char *q, bool voice) { ask2(q, voice, false); }

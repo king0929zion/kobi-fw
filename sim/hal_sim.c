@@ -1,4 +1,6 @@
 /* 模拟器平台层：只用于主机截图自查。数据为模拟器固定样本（不进入固件）。 */
+#include "kprov.h"
+#include "cJSON.h"
 #include "kobi_hal.h"
 #include "kobi_core.h"
 #include "lvgl.h"
@@ -114,6 +116,54 @@ uint32_t hal_ai_chat_async(const hal_ai_cfg_t *c, const char *m, int mt, hal_cha
     cb("今天上海阴转小雨，最高 17°，出门记得带伞哦。", false, 0, ud);
     cb(NULL, true, 0, ud);
     return 1;
+}
+/* r4.2：经供应商层的 LLM 请求（模拟器不联网）：
+ *  - 带工具且最后一条是用户说「亮度 N」→ 回放一个 OpenAI 流式工具调用 set_brightness{level:N}（经 kprov 的真实流解析器）；
+ *  - 最后一条是工具结果 → 「好的，亮度调到 N 了。」；
+ *  - 其它 → 与 hal_ai_chat_async 相同的固定回答。sim_llm_rounds 记录调用次数（/__sim/state 可读）。 */
+int sim_llm_rounds, sim_llm_last_tools;
+static const char *last_role_content(cJSON *a, const char **role)
+{
+    cJSON *m = cJSON_GetArrayItem(a, cJSON_GetArraySize(a) - 1);
+    *role = cJSON_GetStringValue(cJSON_GetObjectItem(m, "role"));
+    return cJSON_GetStringValue(cJSON_GetObjectItem(m, "content"));
+}
+uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, int mt, bool low, hal_chat_cb_t cb, hal_tools_cb_t tcb, void *ud)
+{
+    (void)p; (void)mt; (void)low;
+    static uint32_t seq; seq++;
+    sim_llm_rounds++; sim_llm_last_tools = tools && strstr(tools, "set_brightness") ? 1 : 0;
+    cJSON *a = cJSON_Parse(msgs); const char *role = NULL; const char *c = last_role_content(a, &role);
+    kp_stream_t *ks = (kp_stream_t *)calloc(1, sizeof *ks);
+    kp_stream_init(ks, KPA_OPENAI, NULL, NULL, NULL);
+    char sse[600];
+    if (tools && role && !strcmp(role, "user") && c && strstr(c, "亮度")) {
+        int lv = 50; for (const char *q = c; *q; q++) if (*q >= '0' && *q <= '9') { lv = atoi(q); break; }
+        snprintf(sse, sizeof sse,
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_sim1\",\"type\":\"function\",\"function\":{\"name\":\"set_brightness\",\"arguments\":\"{\\\"level\\\":\"}}]}}]}\n\n"
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\" %d}\"}}]}}]}\n\n"
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n", lv);
+        kp_stream_feed(ks, sse, strlen(sse)); kp_stream_end(ks);
+        cJSON_Delete(a);
+        if (tcb) tcb(ks, 200, NULL, ud); else { kp_stream_free(ks); free(ks); }
+        cb(NULL, true, 0, ud);
+        return seq;
+    }
+    if (role && !strcmp(role, "tool")) {
+        cJSON *r = cJSON_Parse(c ? c : "{}"); cJSON *b = cJSON_GetObjectItem(r, "brightness");
+        char t[80]; snprintf(t, sizeof t, "好的，亮度调到 %d 了。", cJSON_IsNumber(b) ? b->valueint : -1); cJSON_Delete(r);
+        cJSON_Delete(a); kp_stream_free(ks); free(ks);
+        cb("[emo:happy]", false, 0, ud); cb(t, false, 0, ud);
+        if (tcb) { kp_stream_t *e = (kp_stream_t *)calloc(1, sizeof *e); kp_stream_init(e, KPA_OPENAI, NULL, NULL, NULL); tcb(e, 200, NULL, ud); }
+        cb(NULL, true, 0, ud);
+        return seq;
+    }
+    cJSON_Delete(a); kp_stream_free(ks); free(ks);
+    cb("[emo:happy]", false, 0, ud);
+    cb("今天上海阴转小雨，最高 17°，出门记得带伞哦。", false, 0, ud);
+    if (tcb) { kp_stream_t *e = (kp_stream_t *)calloc(1, sizeof *e); kp_stream_init(e, KPA_OPENAI, NULL, NULL, NULL); tcb(e, 200, NULL, ud); }
+    cb(NULL, true, 0, ud);
+    return seq;
 }
 void hal_ai_cancel(uint32_t h) { (void)h; }
 bool hal_rec_start(void) { return true; }

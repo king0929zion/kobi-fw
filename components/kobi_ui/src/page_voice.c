@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "cJSON.h"
+#include "kprov.h"
+#include "ktools.h"
 
 kv_settings_t g_kvset;
 static bool s_kv_ok;
@@ -69,6 +71,17 @@ static void sys_prompt(char *out, size_t cap)
     cJSON_Delete(a); free(m);
     strncat(out, " 你在用语音和用户对话：回答口语化、简短（一般不超过三句），不要用 Markdown、列表或表情符号。需要调音量、亮度、外观、番茄钟/计时、打开天气日历时钟、换装饰时调用工具。", cap - strlen(out) - 1);
 }
+void kvui_speech_load(kp_speech_t *sp)
+{
+    bool bad = false; char *j = kui_load_file("speech.json", 16 * 1024, &bad);
+    if (!kp_speech_from_json(sp, j)) kp_speech_defaults(sp);
+    free(j);
+}
+bool kvui_speech_save(const kp_speech_t *sp)
+{
+    char *j = kp_speech_to_json(sp); if (!j) return false;
+    bool ok = kui_save_file("speech.json", j); free(j); return ok;
+}
 bool kvui_build_cfg(kv_config_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -76,7 +89,22 @@ bool kvui_build_cfg(kv_config_t *c)
     const ai_prov_t *dp = ds_prov();
     if (dp) snprintf(c->ds_key, sizeof c->ds_key, "%s", dp->key);
     const ai_prov_t *p = ai_cfg_default(&g_ai);
-    if (p) { snprintf(c->chat_base, sizeof c->chat_base, "%s", p->base); snprintf(c->chat_key, sizeof c->chat_key, "%s", p->key); snprintf(c->chat_model, sizeof c->chat_model, "%s", p->model); }
+    if (p) { snprintf(c->chat_base, sizeof c->chat_base, "%s", p->base); snprintf(c->chat_key, sizeof c->chat_key, "%s", p->key); snprintf(c->chat_model, sizeof c->chat_model, "%s", p->model); snprintf(c->chat_preset, sizeof c->chat_preset, "%s", p->preset); }
+    /* r4.2：识别 / 合成供应商（/data/speech.json + NVS Key）；dashscope 保持原 WebSocket 流式实现与原设置项 */
+    kp_speech_t *sp = (kp_speech_t *)malloc(sizeof *sp);
+    if (sp) {
+        kvui_speech_load(sp);
+        int ai = kp_speech_index(KP_ASR, sp->asr), ti = kp_speech_index(KP_TTS, sp->tts);
+        c->asr_api = ai == 1 ? KV_SP_OPENAI : ai == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
+        c->tts_api = ti == 1 ? KV_SP_OPENAI : ti == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
+        char kf[16];
+        if (ai > 0) { const kp_speech_cfg_t *x = &sp->a[ai]; kp_speech_ready(sp, &g_ai, KP_ASR, sp->asr, c->asr_key, sizeof c->asr_key, kf, sizeof kf);
+            snprintf(c->asr_base, sizeof c->asr_base, "%s", x->base); snprintf(c->asr_model, sizeof c->asr_model, "%s", x->model); snprintf(c->asr_app, sizeof c->asr_app, "%s", x->app_id); }
+        if (ti > 0) { const kp_speech_cfg_t *x = &sp->t[ti]; kp_speech_ready(sp, &g_ai, KP_TTS, sp->tts, c->tts_key, sizeof c->tts_key, kf, sizeof kf);
+            snprintf(c->tts_base, sizeof c->tts_base, "%s", x->base); snprintf(c->tts_model, sizeof c->tts_model, "%s", x->model);
+            snprintf(c->tts_voice, sizeof c->tts_voice, "%s", x->voice); snprintf(c->tts_app, sizeof c->tts_app, "%s", x->app_id); }
+        free(sp);
+    }
     c->max_tokens = g_set.max_tokens > 0 ? g_set.max_tokens : 400;
     snprintf(c->lang_hint, sizeof c->lang_hint, "%s", g_set.lang == 0 ? "zh" : g_set.lang == 1 ? "en" : "");
     sys_prompt(c->instructions, sizeof c->instructions);
@@ -129,6 +157,16 @@ static char *h_msgs(const char *user, void *ud)
     return r;
 }
 
+/* r4.2：语音也用 ktools 注册表（35 个内置应用工具）；ai.tools 总开关关闭或当前服务商设为不用工具时不下发（返回空 = 组件不带工具） */
+static char *h_tools(void *ud)
+{
+    (void)ud;
+    if (!ktools_enabled()) return strdup("[]");
+    const ai_prov_t *p = ai_cfg_default(&g_ai);
+    if (p && p->tools == 2) return strdup("[]");
+    return ktools_openai_json();
+}
+
 /* ---------------- 事件桥：复制后转投 UI 线程 ---------------- */
 typedef struct { kv_event_t e; char *text, *detail; } evcopy_t;
 static void test_result(const kv_event_t *e);
@@ -153,7 +191,7 @@ static void h_event(const kv_event_t *e, void *ud)
 void kvui_init(void)
 {
     kvui_settings_load();
-    kv_host_t h = {.on_event = h_event, .tool_exec = h_tool, .build_msgs = h_msgs, .ud = NULL};
+    kv_host_t h = {.on_event = h_event, .tool_exec = h_tool, .build_msgs = h_msgs, .ud = NULL, .tools_json = h_tools};
     s_kv_ok = kv_init(&h);
     if (s_kv_ok && g_kvset.wake) kv_wake_enable(true);
 }
@@ -176,6 +214,16 @@ extern void ai_voice_theme_change(bool dark);                           /* page_
 static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 bool ai_voice_tool(const char *name, const char *args, char *res, size_t cap)
 {
+    /* r4.2：注册表里的工具一律经 ktools（参数校验、权限、破坏性操作机身确认、tool.called 事件、经 kapi 改数据并同步界面） */
+    if (ktools_find(name)) {
+        char *r = NULL, id[16] = "";
+        kt_status_t st = ktools_call(KT_BY_VOICE, name, args, &r, id);
+        if (st == KT_AWAIT) snprintf(res, cap, "{\"ok\":false,\"status\":\"awaiting_confirm\",\"message\":\"已在 Kobi 屏幕上弹出确认，用户点确认后才会执行。请告诉用户去屏幕上确认。\"}");
+        else snprintf(res, cap, "%s", r ? r : "{\"ok\":false}");
+        bool ok = st == KT_OK && r && !strstr(r, "\"ok\":false");
+        free(r);
+        return ok || st == KT_AWAIT;
+    }
     cJSON *a = cJSON_Parse(args ? args : "{}");
     const cJSON *lv = cJSON_GetObjectItemCaseSensitive(a, "level");
     bool ok = true;

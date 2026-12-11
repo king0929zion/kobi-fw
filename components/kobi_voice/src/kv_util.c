@@ -65,10 +65,15 @@ void kv_settings_sanitize(kv_settings_t *s)
 kv_err_t kv_config_check(const kv_config_t *c, const char **what)
 {
     const char *w = NULL;
-    if (!c->ds_key[0]) w = "DashScope Key";
+    /* r4.2：只有用到 DashScope（实时模式，或三段式里识别/合成选了 dashscope）才需要百炼 Key */
+    bool need_ds = c->set.mode != KV_MODE_PIPE || c->asr_api == KV_SP_DASHSCOPE || c->tts_api == KV_SP_DASHSCOPE;
+    if (need_ds && !c->ds_key[0]) w = "DashScope Key";
     else if (c->set.mode == KV_MODE_PIPE) {
         if (!c->chat_base[0] || !c->chat_key[0] || !c->chat_model[0]) w = "chat";
-        else if (!c->set.stt_model[0] || !c->set.tts_model[0] || !c->set.tts_voice[0]) w = "stt/tts";
+        else if (c->asr_api == KV_SP_DASHSCOPE && !c->set.stt_model[0]) w = "stt";
+        else if (c->tts_api == KV_SP_DASHSCOPE && (!c->set.tts_model[0] || !c->set.tts_voice[0])) w = "tts";
+        else if (c->asr_api != KV_SP_DASHSCOPE && (!c->asr_key[0] || (c->asr_api == KV_SP_VOLC && !c->asr_app[0]) || (c->asr_api == KV_SP_OPENAI && (!c->asr_base[0] || !c->asr_model[0])))) w = "stt";
+        else if (c->tts_api != KV_SP_DASHSCOPE && (!c->tts_key[0] || (c->tts_api == KV_SP_VOLC && !c->tts_app[0]) || (c->tts_api == KV_SP_OPENAI && (!c->tts_base[0] || !c->tts_model[0])))) w = "tts";
     } else if (!c->set.rt_model[0]) w = "realtime model";
     if (what) *what = w;
     return w ? KV_E_NOCFG : KV_OK;

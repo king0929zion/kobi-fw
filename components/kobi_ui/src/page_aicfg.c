@@ -1,6 +1,7 @@
 /* AI 服务（原型 pages-settings.js：aisvc / models / defmodel / voicesvc / stt / tts / chats）
  * 多个 OpenAI 兼容服务商：添加、编辑、删除、切换默认、获取模型列表、测试连接；配置存 /data/ai.json。
  * 聊天记录：多会话，存 /data/chats.json，可查看、删除、清空。 */
+#include "kprov.h"
 #include "kui.h"
 #include "kobi_voice.h"
 #include <string.h>
@@ -27,6 +28,7 @@ void kui_ai_load(void)
 {
     if (s_ai_loaded) return;
     s_ai_loaded = true;
+    kp_keys_backend(kui_kv());   /* r4.2：Key 后端必须在读 ai.json 之前设好（app.c 先于 kapi 初始化调用本函数），否则 NVS 读写全空、迁移不生效 */
     char *j = kui_load_file("ai.json", 64 * 1024, &s_ai_corrupt);
     if (!j || !ai_cfg_from_json(&g_ai, j)) {
         ai_cfg_defaults(&g_ai);
@@ -36,6 +38,8 @@ void kui_ai_load(void)
         if (ai_cfg_migrate(&g_ai, g_set.ai_base, g_set.ai_key, g_set.ai_model)) kui_ai_save();
     }
     free(j);
+    /* r4.2：r4.1 旧档里的明文 Key → NVS，并把 ai.json 重写为不含 Key 的版本（写 NVS 失败的那项仍留在 JSON，下次再搬） */
+    if (!s_ai_corrupt && g_ai.had_plain_keys) { g_ai.had_plain_keys = false; kui_ai_save(); }
     /* 第 4 节：API Key 唯一存储在 ai.json；旧版 NVS 里的 ai_key 迁移完就擦掉 */
     if (!s_ai_corrupt && kobi_settings_drop_legacy_key(kui_kv())) { /* 已擦除 */ }
     sync_settings();

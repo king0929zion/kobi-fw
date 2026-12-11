@@ -180,23 +180,46 @@ void kv_ws_close(kv_ws_t *ws)
 int kv_http_post_stream(const char *url, const char *headers, const char *body, int timeout_ms,
                         void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort)
 {
+    return kv_http_post_ex(url, headers, body, strlen(body), timeout_ms, on_data, ud, abort, NULL, NULL, 0);
+}
+/* r4.2：通用版（二进制 body、调用方自带 Content-Type、可取回一个响应头），供应商层的 ASR / TTS / LLM 请求共用 */
+static bool has_hdr(const char *hs, const char *name)
+{
+    size_t nl = strlen(name);
+    for (const char *p = hs; p && *p; ) {
+        if (!strncasecmp_(p, name, nl) && p[nl] == ':') return true;
+        p = strstr(p, "\r\n"); if (p) p += 2;
+    }
+    return false;
+}
+int kv_http_post_ex(const char *url, const char *headers, const void *body, size_t bl, int timeout_ms,
+                    void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
+                    const char *want_hdr, char *hdr_out, size_t hcap)
+{
+    if (hdr_out && hcap) hdr_out[0] = 0;
     kv_url_t u; if (!kv_url_parse(url, &u)) return -1;
     kv_conn_t *c = OS->conn_open(u.host, u.port, u.tls, timeout_ms < 10000 ? timeout_ms : 10000);
     if (!c) return -1;
-    size_t bl = strlen(body), hl = headers ? strlen(headers) : 0;
+    size_t hl = headers ? strlen(headers) : 0;
     char *req = (char *)malloc(400 + strlen(u.path) + hl);
     if (!req) { OS->conn_close(c); return -1; }
-    int n = sprintf(req, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n"
-                         "User-Agent: KobiOS/r4\r\nConnection: close\r\nContent-Length: %u\r\n%s\r\n",
-                    u.path, u.host, (unsigned)bl, headers ? headers : "");
+    bool own_ct = headers && has_hdr(headers, "Content-Type");
+    int n = sprintf(req, "POST %s HTTP/1.1\r\nHost: %s\r\n%s"
+                         "User-Agent: KobiOS/r4.2\r\nConnection: close\r\nContent-Length: %u\r\n%s\r\n",
+                    u.path, u.host, own_ct ? "" : "Content-Type: application/json\r\nAccept: text/event-stream\r\n", (unsigned)bl, headers ? headers : "");
     int s = OS->conn_send(c, req, (size_t)n);
     memset(req, 0, (size_t)n); free(req);
-    if (s < 0 || OS->conn_send(c, body, bl) < 0) { OS->conn_close(c); return -1; }
+    if (s < 0 || (bl && OS->conn_send(c, body, bl) < 0)) { OS->conn_close(c); return -1; }
     uint8_t *buf = NULL; size_t len = 0, cap = 0, he = 0;
     int r = read_headers(c, &buf, &len, &cap, timeout_ms, &he);
     if (r) { free(buf); OS->conn_close(c); return r == -2 ? -2 : -1; }
     buf[he - 1] = 0;
     int status = 0; sscanf((const char *)buf, "HTTP/%*s %d", &status);
+    if (want_hdr && hdr_out && hcap && !strcmp(want_hdr, ":status")) snprintf(hdr_out, hcap, "%d", status);   /* 在第一次 on_data 之前就可读 */
+    else if (want_hdr && hdr_out && hcap) {
+        const char *v = hdr_find((const char *)buf, want_hdr);
+        if (v) { size_t k = 0; while (v[k] && v[k] != '\r' && v[k] != '\n' && k + 1 < hcap) { hdr_out[k] = v[k]; k++; } hdr_out[k] = 0; }
+    }
     const char *te = hdr_find((const char *)buf, "Transfer-Encoding");
     const char *cl = hdr_find((const char *)buf, "Content-Length");
     bool chunked = te && !strncasecmp_(te, "chunked", 7);

@@ -106,6 +106,11 @@ void kv_ws_close(kv_ws_t *ws);
 /* on_data 每收到一段 body 调用；返回 HTTP 状态码，<0 网络失败（-2 超时）。abort 非空且置位时提前结束（返回 -3） */
 int kv_http_post_stream(const char *url, const char *headers, const char *body, int timeout_ms,
                         void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort);
+/* r4.2：二进制 body；headers 里带 Content-Type 时不加默认的 JSON / SSE 头；want_hdr 非空时把该响应头的值写进 hdr_out；
+ * want_hdr = ":status" 时在第一次 on_data 之前写入状态码（边收边播用来先判断是不是 200） */
+int kv_http_post_ex(const char *url, const char *headers, const void *body, size_t body_len, int timeout_ms,
+                    void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
+                    const char *want_hdr, char *hdr_out, size_t hcap);
 
 /* ================= 协议：DashScope 与 OpenAI 兼容 ================= */
 /* Paraformer 实时识别 */

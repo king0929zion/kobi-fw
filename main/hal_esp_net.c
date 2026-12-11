@@ -352,7 +352,7 @@ static void llm_task(void *p)
     free(eb);
     chat_post(&cj, NULL, true, err);
     memset(&j->p, 0, sizeof j->p); free(j->msgs); free(j->tools); free(j);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);   /* xTaskCreateWithCaps 建的任务必须用 WithCaps 删除，否则 TCB/栈泄漏 */
 }
 uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, int max_tokens, bool low, hal_chat_cb_t cb, hal_tools_cb_t tcb, void *ud)
 {

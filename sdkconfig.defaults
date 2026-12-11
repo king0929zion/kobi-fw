@@ -34,7 +34,9 @@ CONFIG_BSP_ERROR_CHECK=n
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
 CONFIG_FATFS_API_ENCODING_UTF_8=y
-CONFIG_FATFS_CODEPAGE_936=y
+# r4.2 瘦身：FatFs 代码页 CP936 → CP437（−174 KB）。开着 LFN + UTF-8 API，中文长文件名存成 UTF-16 与代码页无关；
+# 代码页只影响「只有 8.3 短名、没有 LFN」的条目（设备自建文件全是 ASCII 名）。验证见 NOTES §r4.2 与 tests/fatfs_cp437/。
+CONFIG_FATFS_CODEPAGE_437=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 # LVGL
@@ -67,3 +69,7 @@ CONFIG_HTTPD_MAX_URI_LEN=512
 # r4.0 设备管理协议：WebSocket 事件通道、mDNS（_kobi._tcp）
 CONFIG_HTTPD_WS_SUPPORT=y
 # CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
+
+# r4.2：IDF 5.5.6 把 Wi-Fi 收发热路径放进 IRAM（EXTRA_IRAM_OPT 默认开），内部 SRAM 静态余量跌破 32 KB 红线；
+# 关掉后这部分走 Flash cache，吞吐略降（Kobi 的流量是 HTTPS 文本 / 语音 24 kHz，远低于瓶颈）
+# CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set

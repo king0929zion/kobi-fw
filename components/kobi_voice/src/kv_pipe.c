@@ -4,6 +4,7 @@
  * 半双工：说话时不读麦克风（ESP32-C5 无 AEC），打断只能点屏/按键（kv_interrupt）。
  * 状态机思路（idle → listening → thinking → speaking → idle/再听）参考小智 AI（MIT），C 重新实现。 */
 #include "kv_core.h"
+#include "kprov.h"     /* r4.2：LLM / ASR / TTS 供应商适配器（纯逻辑，kobi_core） */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,7 +136,7 @@ static int dash_wait(kv_ws_t *ws, kd_ev_t want, int timeout_ms, kd_event_t *ev)
 }
 
 /* ================= 三段式：识别 ================= */
-static kv_err_t listen_stt(bool ptt, char *out, size_t cap, bool *spoke)
+static kv_err_t listen_stt_ds(bool ptt, char *out, size_t cap, bool *spoke)
 {
     out[0] = 0; *spoke = false;
     char url[200], hdr[256], tid[37];
@@ -203,41 +204,131 @@ static kv_err_t listen_stt(bool ptt, char *out, size_t cap, bool *spoke)
     return err;
 }
 
+/* r4.2：HTTP 整句识别（OpenAI 兼容 Whisper / 火山极速版）：本地 VAD 录完一句 → WAV → 一次 POST */
+static void sp_cfg(kp_speech_cfg_t *c, const char *base, const char *model, const char *voice, const char *app)
+{
+    memset(c, 0, sizeof *c);
+    snprintf(c->base, sizeof c->base, "%s", base); snprintf(c->model, sizeof c->model, "%s", model);
+    snprintf(c->voice, sizeof c->voice, "%s", voice ? voice : ""); snprintf(c->app_id, sizeof c->app_id, "%s", app);
+}
+static kv_err_t err_from_ai(int e)
+{
+    switch (e) {
+    case AE_NONE: return KV_OK;
+    case AE_AUTH: return KV_E_AUTH;
+    case AE_TIMEOUT: return KV_E_TIMEOUT;
+    case AE_NET: case AE_CUT: return KV_E_NET;
+    default: return KV_E_SERVER;
+    }
+}
+static int sp_api(int v) { return v == KV_SP_VOLC ? KPA_VOLC : KPA_OPENAI; }
+typedef struct { char *b; size_t n, cap; bool over; } acc_t;
+static void acc_data(const char *d, size_t n, void *ud)
+{
+    acc_t *a = (acc_t *)ud;
+    if (a->over) return;
+    if (a->n + n + 1 > a->cap) {
+        size_t nc = a->cap ? a->cap * 2 : 4096; while (nc < a->n + n + 1) nc *= 2;
+        if (nc > 4u * 1024 * 1024) { a->over = true; return; }
+        char *x = (char *)realloc(a->b, nc); if (!x) { a->over = true; return; }
+        a->b = x; a->cap = nc;
+    }
+    memcpy(a->b + a->n, d, n); a->n += n; a->b[a->n] = 0;
+}
+static void wav_hdr(uint8_t *h, uint32_t bytes)
+{
+    memcpy(h, "RIFF", 4); uint32_t v = bytes + 36; memcpy(h + 4, &v, 4); memcpy(h + 8, "WAVEfmt ", 8);
+    v = 16; memcpy(h + 16, &v, 4); uint16_t w = 1; memcpy(h + 20, &w, 2); memcpy(h + 22, &w, 2);
+    v = RATE; memcpy(h + 24, &v, 4); v = RATE * 2; memcpy(h + 28, &v, 4); w = 2; memcpy(h + 32, &w, 2); w = 16; memcpy(h + 34, &w, 2);
+    memcpy(h + 36, "data", 4); memcpy(h + 40, &bytes, 4);
+}
+#define ASR_MAX_SAMPLES (RATE * 15)
+static kv_err_t listen_stt_http(bool ptt, char *out, size_t cap, bool *spoke)
+{
+    out[0] = 0; *spoke = false;
+    set_state(KV_ST_LISTENING);
+    uint8_t *wav = (uint8_t *)OS->big_alloc(44 + ASR_MAX_SAMPLES * 2);
+    if (!wav) return KV_E_MEM;
+    int16_t *pcm = (int16_t *)(wav + 44); int ns = 0;
+    kv_vad_t vad; kv_vad_init(&vad, 800, ptt ? 15000 : 6000, 15000);
+    kv_err_t err = KV_OK; uint32_t lv_t = 0;
+    while (!K.cancel && ns + MIC_CHUNK <= ASR_MAX_SAMPLES) {
+        int n = OS->mic_read(pcm + ns, MIC_CHUNK, 300);
+        if (n <= 0) { err = KV_E_AUDIO; break; }
+        bool end = kv_vad_feed(&vad, pcm + ns, n, RATE);
+        float lv = kv_rms(pcm + ns, n) / 6000.f;
+        ns += n;
+        if (OS->now_ms() - lv_t > 90) { lv_t = OS->now_ms(); emit(KV_EV_LEVEL, KV_OK, NULL, NULL, lv > 1 ? 1 : lv); }
+        if (ptt) { if (K.ptt_end || vad.timeout) break; }
+        else if (end) break;
+    }
+    *spoke = vad.speaking;
+    if (!err && !K.cancel && !ptt && !*spoke) err = KV_E_NOSPEECH;
+    if (!err && !K.cancel && ns < RATE / 5) err = KV_E_NOSPEECH;     /* 不到 0.2 秒：当没说 */
+    if (!err && !K.cancel) {
+        set_state(KV_ST_THINKING);
+        wav_hdr(wav, (uint32_t)ns * 2);
+        kp_speech_cfg_t c; sp_cfg(&c, K.cfg.asr_base, K.cfg.asr_model, NULL, K.cfg.asr_app);
+        char uuid[37]; kv_uuid(uuid, OS->rand32);
+        kp_req_t r;
+        if (!kp_asr_request(sp_api(K.cfg.asr_api), &c, K.cfg.asr_key, wav, 44 + (size_t)ns * 2, K.cfg.lang_hint, uuid, &r)) err = KV_E_NOCFG;
+        else {
+            acc_t a = {0}; char sh[24];
+            int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, "X-Api-Status-Code", sh, sizeof sh);
+            kp_req_free(&r);
+            if (K.cancel) err = KV_OK;
+            else if (st == -2) err = KV_E_TIMEOUT;
+            else if (st < 0) err = KV_E_NET;
+            else {
+                ai_err_t ae; char *t = kp_asr_parse(sp_api(K.cfg.asr_api), st, sh, a.b ? a.b : "", &ae);
+                if (!t) err = err_from_ai(ae);
+                else { snprintf(out, cap, "%s", t); free(t); if (!out[0]) err = KV_E_NOSPEECH; }
+            }
+            free(a.b);
+        }
+    }
+    free(wav);
+    return err;
+}
+static kv_err_t listen_stt(bool ptt, char *out, size_t cap, bool *spoke)
+{
+    return K.cfg.asr_api == KV_SP_DASHSCOPE ? listen_stt_ds(ptt, out, cap, spoke) : listen_stt_http(ptt, out, cap, spoke);
+}
+
 /* ================= 三段式：合成线程 ================= */
-#define TQ_MAX 16
+#define VQ_MAX 16
 typedef struct {
-    char *q[TQ_MAX]; int head, n;
+    char *q[VQ_MAX]; int head, n;
     volatile bool input_done, done, started;
     volatile kv_err_t err;
     const char *fixed_text;      /* 测试按钮：固定一句 */
 } tts_ctx_t;
 static tts_ctx_t T;
-static void tq_push(const char *s, int len)
+static void vq_push(const char *s, int len)
 {
     while (len > 0 && (s[0] == ' ' || s[0] == '\n')) { s++; len--; }
     if (len <= 0) return;
     char *x = (char *)malloc((size_t)len + 1); if (!x) return;
     memcpy(x, s, (size_t)len); x[len] = 0;
     OS->lock(K.mx);
-    if (T.n < TQ_MAX) { T.q[(T.head + T.n) % TQ_MAX] = x; T.n++; x = NULL; }
+    if (T.n < VQ_MAX) { T.q[(T.head + T.n) % VQ_MAX] = x; T.n++; x = NULL; }
     OS->unlock(K.mx);
     if (x) {   /* 队列满：等合成线程取走（文本比音频快，正常不会满） */
-        while (!K.cancel && !T.done) { OS->sleep_ms(30); OS->lock(K.mx); if (T.n < TQ_MAX) { T.q[(T.head + T.n) % TQ_MAX] = x; T.n++; x = NULL; } OS->unlock(K.mx); if (!x) break; }
+        while (!K.cancel && !T.done) { OS->sleep_ms(30); OS->lock(K.mx); if (T.n < VQ_MAX) { T.q[(T.head + T.n) % VQ_MAX] = x; T.n++; x = NULL; } OS->unlock(K.mx); if (!x) break; }
         free(x);
     }
 }
-static char *tq_pop(void)
+static char *vq_pop(void)
 {
     char *x = NULL;
     OS->lock(K.mx);
-    if (T.n) { x = T.q[T.head]; T.head = (T.head + 1) % TQ_MAX; T.n--; }
+    if (T.n) { x = T.q[T.head]; T.head = (T.head + 1) % VQ_MAX; T.n--; }
     OS->unlock(K.mx);
     return x;
 }
-static void tq_clear(void) { char *x; while ((x = tq_pop())) free(x); }
-static void tts_task(void *arg)
+static void vq_clear(void) { char *x; while ((x = vq_pop())) free(x); }
+static void tts_task_ds(void)
 {
-    (void)arg;
     char url[200], hdr[256], tid[37];
     ds_url(url, sizeof url, "/api-ws/v1/inference");
     auth_hdr(hdr, sizeof hdr, K.cfg.ds_key);
@@ -261,7 +352,7 @@ static void tts_task(void *arg)
             while ((int)(OS->now_ms() - t0) < 600) { int op = kv_ws_recv(&ws, 100); if (op < 0) break; if (op == KV_WS_TEXT && kv_dash_parse((const char *)ws.msg, &ev) && ev.ev == KD_FINISHED) break; }
             break;
         }
-        char *s = fin_sent ? NULL : tq_pop();
+        char *s = fin_sent ? NULL : vq_pop();
         if (s) {
             char *c = kv_tts_continue(tid, s); kv_ws_send_text(&ws, c); free(c); free(s);
             last_tx = OS->now_ms();
@@ -284,12 +375,80 @@ static void tts_task(void *arg)
 close:
     kv_ws_close(&ws);
 out:
+    return;
+}
+/* r4.2：HTTP 按句合成（OpenAI 兼容 pcm 流 / 火山 base64 PCM），24 kHz 16 bit 单声道直接进环形缓冲 */
+typedef struct { uint8_t odd; bool has_odd; } pcm_ctx_t;
+static void pcm_data(const char *d, size_t n, void *ud)
+{
+    pcm_ctx_t *p = (pcm_ctx_t *)ud; const uint8_t *b = (const uint8_t *)d;
+    if (p->has_odd && n) { int16_t v; uint8_t two[2] = {p->odd, b[0]}; memcpy(&v, two, 2); ring_push(&v, 1); b++; n--; p->has_odd = false; }
+    size_t whole = n & ~(size_t)1;
+    if (whole) {   /* 网络缓冲未必 2 字节对齐：复制成对齐的样本再写 */
+        int16_t tmp[256]; size_t i = 0;
+        while (i < whole) { size_t k = whole - i; if (k > sizeof tmp) k = sizeof tmp; memcpy(tmp, b + i, k); ring_push(tmp, (int)(k / 2)); i += k; }
+    }
+    if (n & 1) { p->odd = b[n - 1]; p->has_odd = true; }
+}
+typedef struct { char sc[8]; pcm_ctx_t p; acc_t e; } tts_oa_t;
+static void tts_oa_data(const char *d, size_t n, void *ud)
+{
+    tts_oa_t *o = (tts_oa_t *)ud;
+    if (strcmp(o->sc, "200")) { if (o->e.n < 2048) acc_data(d, n, &o->e); return; }
+    T.started = true; pcm_data(d, n, &o->p);
+}
+static kv_err_t tts_http_one(const char *text)
+{
+    kp_speech_cfg_t c; sp_cfg(&c, K.cfg.tts_base, K.cfg.tts_model, K.cfg.tts_voice, K.cfg.tts_app);
+    char uuid[37]; kv_uuid(uuid, OS->rand32);
+    kp_req_t r; int api = sp_api(K.cfg.tts_api);
+    if (!kp_tts_request(api, &c, K.cfg.tts_key, text, kv_tts_rate(K.cfg.set.tts_speed), uuid, &r)) return KV_E_NOCFG;
+    kv_err_t err = KV_OK;
+    if (api == KPA_OPENAI) {
+        /* 边收边播：状态码在第一次回调前写进 sc；200 才当 PCM 写环形缓冲，否则把错误体收下来分类 */
+        tts_oa_t *o = (tts_oa_t *)calloc(1, sizeof *o); if (!o) { kp_req_free(&r); return KV_E_MEM; }
+        int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, tts_oa_data, o, &K.cancel, ":status", o->sc, sizeof o->sc);
+        if (K.cancel) err = KV_OK;
+        else if (st == -2) err = KV_E_TIMEOUT;
+        else if (st < 0 && !T.started) err = KV_E_NET;
+        else if (st != 200 && st > 0) err = err_from_ai(kp_classify(st, o->e.b ? o->e.b : "", NULL, 0));
+        free(o->e.b); free(o);
+    } else {
+        acc_t a = {0};
+        int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, NULL, NULL, 0);
+        if (K.cancel) err = KV_OK;
+        else if (st == -2) err = KV_E_TIMEOUT;
+        else if (st < 0) err = KV_E_NET;
+        else if (st != 200) err = err_from_ai(kp_classify(st, a.b ? a.b : "", NULL, 0));
+        else {
+            size_t n = 0; ai_err_t ae; uint8_t *pcm = kp_tts_volc_pcm(a.b ? a.b : "", &n, &ae);
+            if (!pcm) err = err_from_ai(ae);
+            else { pcm_ctx_t pc = {0}; pcm_data((const char *)pcm, n, &pc); free(pcm); T.started = true; }
+        }
+        free(a.b);
+    }
+    kp_req_free(&r);
+    return err;
+}
+static void tts_task_http(void)
+{
+    while (!K.cancel) {
+        char *s = vq_pop();
+        if (!s) { if (T.input_done) break; OS->sleep_ms(20); continue; }
+        kv_err_t e = tts_http_one(s); free(s);
+        if (e) { T.err = e; break; }
+    }
+}
+static void tts_task(void *arg)
+{
+    (void)arg;
+    if (K.cfg.tts_api == KV_SP_DASHSCOPE) tts_task_ds(); else tts_task_http();
     ring_end();
     T.done = true;
 }
 static bool tts_begin(void)
 {
-    tq_clear();
+    vq_clear();
     T.head = T.n = 0; T.input_done = T.done = T.started = false; T.err = KV_OK;
     player_begin();
     if (!OS->thread(tts_task, NULL, 8192, 5, "kv_tts")) { T.done = true; T.err = KV_E_MEM; ring_end(); return false; }
@@ -299,7 +458,7 @@ static void tts_wait(void)
 {
     while (!T.done) OS->sleep_ms(20);
     player_wait(K.cancel ? 1000 : 120000);
-    tq_clear();
+    vq_clear();
 }
 
 /* ================= 三段式：对话（SSE + tools） ================= */
@@ -325,14 +484,10 @@ static void on_content(const char *d, void *ud)
     if (!G.visible) return;
     emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0);
     int e;
-    while ((e = kv_sentence_cut(G.visible, G.vis_said, false)) > 0) { tq_push(G.visible + G.vis_said, e - G.vis_said); G.vis_said = e; }
+    while ((e = kv_sentence_cut(G.visible, G.vis_said, false)) > 0) { vq_push(G.visible + G.vis_said, e - G.vis_said); G.vis_said = e; }
 }
-static void sse_data(const char *d, size_t n, void *ud) { kv_sse_feed((kv_sse_t *)ud, d, n, on_content, NULL); }
-static void join_url(char *out, size_t cap, const char *base, const char *path)
-{
-    snprintf(out, cap, "%s", base); size_t n = strlen(out); while (n && out[n - 1] == '/') out[--n] = 0;
-    strncat(out, path, cap - strlen(out) - 1);
-}
+static void llm_text(const char *d, void *ud) { (void)ud; on_content(d, NULL); }
+static void llm_data(const char *d, size_t n, void *ud) { kp_stream_feed((kp_stream_t *)ud, d, n); }
 static kv_err_t think_and_speak(const char *user_text)
 {
     char *msgs = K.host.build_msgs ? K.host.build_msgs(user_text, K.host.ud) : NULL;
@@ -340,49 +495,54 @@ static kv_err_t think_and_speak(const char *user_text)
     gen_reset();
     tts_begin();
     kv_err_t err = KV_OK;
-    char url[220], hdr[256];
-    join_url(url, sizeof url, K.cfg.chat_base, "/chat/completions");
-    for (int round = 0; round < 3 && !K.cancel; round++) {
-        char *body = kv_chat_body(K.cfg.chat_model, msgs, kv_tools_openai(), K.cfg.max_tokens, K.cfg.chat_base);
-        kv_sse_t sse; kv_sse_init(&sse);
-        auth_hdr(hdr, sizeof hdr, K.cfg.chat_key);
-        int st = kv_http_post_stream(url, hdr, body, 30000, sse_data, &sse, &K.cancel);
-        wipe(hdr, sizeof hdr);
-        free(body);
-        if (K.cancel) { kv_sse_free(&sse); break; }
-        if (st == 401 || st == 403) err = KV_E_AUTH;
-        else if (st >= 400) err = KV_E_SERVER;
-        else if (st == -2) err = KV_E_TIMEOUT;
-        else if (st < 0) err = KV_E_NET;
-        else if (sse.api_error) err = KV_E_SERVER;
-        else if (!sse.done && !sse.finish[0]) err = KV_E_NET;    /* 流被截断 */
-        if (err) { kv_sse_free(&sse); break; }
-        if (sse.n_tc > 0 && (!strcmp(sse.finish, "tool_calls") || !G.raw_len)) {
-            const char *res[KV_TC_MAX] = {0}; char *buf[KV_TC_MAX] = {0};
-            for (int i = 0; i < sse.n_tc; i++) {
-                buf[i] = (char *)calloc(1, 512);
+    /* r4.2：对话经 kprov（OpenAI 兼容 / Anthropic / Gemini），工具表由宿主给（ktools 注册表）；没有宿主工具表时退回内置 6 个 */
+    ai_prov_t p; memset(&p, 0, sizeof p);
+    snprintf(p.preset, sizeof p.preset, "%s", K.cfg.chat_preset[0] ? K.cfg.chat_preset : "custom");
+    snprintf(p.base, sizeof p.base, "%s", K.cfg.chat_base); snprintf(p.key, sizeof p.key, "%s", K.cfg.chat_key); snprintf(p.model, sizeof p.model, "%s", K.cfg.chat_model);
+    char *tools = K.host.tools_json ? K.host.tools_json(K.host.ud) : NULL;
+    const char *tj = tools ? tools : kv_tools_openai();
+    for (int round = 0; round < 4 && !K.cancel; round++) {
+        kp_req_t r;
+        if (!kp_llm_request(&p, msgs, tj, K.cfg.max_tokens, true, &r)) { err = KV_E_NOCFG; break; }
+        kp_stream_t ks; kp_stream_init(&ks, r.api, llm_text, NULL, NULL);
+        int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, llm_data, &ks, &K.cancel, NULL, NULL, 0);
+        kp_req_free(&r);
+        kp_stream_end(&ks);
+        if (K.cancel) { kp_stream_free(&ks); break; }
+        if (st == -2) err = KV_E_TIMEOUT;
+        else if (st < 0 && !(ks.done || ks.n_text || ks.n_tc)) err = KV_E_NET;
+        else if (st >= 400) err = err_from_ai(kp_classify(st, ks.raw ? ks.raw : "", NULL, 0));
+        else { int e = kp_stream_status(&ks); if (e) err = err_from_ai(e); }
+        if (err == KV_E_SERVER && st >= 400 && tj && kp_tools_unsupported(st, ks.raw ? ks.raw : "")) { err = KV_OK; tj = NULL; kp_stream_free(&ks); continue; }   /* 模型不支持 tools：去掉工具重发一次 */
+        if (err) { kp_stream_free(&ks); break; }
+        if (ks.n_tc > 0) {
+            const char *res[KP_TC_MAX] = {0}; char *buf[KP_TC_MAX] = {0};
+            for (int i = 0; i < ks.n_tc; i++) {
+                buf[i] = (char *)calloc(1, 1300);
                 if (!buf[i]) continue;
-                bool ok = kv_tool_known(sse.tc[i].name) && K.host.tool_exec &&
-                          K.host.tool_exec(sse.tc[i].name, sse.tc[i].args ? sse.tc[i].args : "{}", buf[i], 512, K.host.ud);
-                if (!ok && !buf[i][0]) snprintf(buf[i], 512, "{\"ok\":false,\"error\":\"unsupported\"}");
+                bool known = tools ? true : kv_tool_known(ks.tc[i].name);
+                bool ok = known && K.host.tool_exec && K.host.tool_exec(ks.tc[i].name, ks.tc[i].args ? ks.tc[i].args : "{}", buf[i], 1300, K.host.ud);
+                if (!ok && !buf[i][0]) snprintf(buf[i], 1300, "{\"ok\":false,\"error\":\"unsupported\"}");
                 res[i] = buf[i];
-                emit(KV_EV_TOOL, KV_OK, sse.tc[i].name, buf[i], 0);
+                emit(KV_EV_TOOL, KV_OK, ks.tc[i].name, buf[i], 0);
             }
-            char *m2 = kv_msgs_append_tools(msgs, &sse, res);
-            for (int i = 0; i < sse.n_tc; i++) free(buf[i]);
-            kv_sse_free(&sse);
+            char *m2 = kp_msgs_add_tools(msgs, &ks, res);
+            for (int i = 0; i < ks.n_tc; i++) free(buf[i]);
+            kp_stream_free(&ks);
             if (!m2) { err = KV_E_MEM; break; }
             free(msgs); msgs = m2;
             continue;
         }
-        kv_sse_free(&sse);
+        kp_stream_free(&ks);
         break;
     }
+    wipe(p.key, sizeof p.key);
+    free(tools);
     free(msgs);
     /* 剩余文字送合成 */
     if (!K.cancel && G.visible) {
         int n = (int)strlen(G.visible);
-        if (G.vis_said < n) tq_push(G.visible + G.vis_said, n - G.vis_said);
+        if (G.vis_said < n) vq_push(G.visible + G.vis_said, n - G.vis_said);
     }
     T.input_done = true;
     tts_wait();
@@ -439,7 +599,9 @@ static kv_err_t rt_connect(kv_ws_t *ws)
     if (rc) return ws_err(ws, rc);
     kv_err_t e = rt_wait(ws, KR_SESSION_CREATED, 8000);
     if (e) return e;
-    char *su = kv_rt_session_update(&K.cfg, kv_tools_realtime());
+    char *ht = K.host.tools_json ? K.host.tools_json(K.host.ud) : NULL;
+    char *su = kv_rt_session_update(&K.cfg, ht ? ht : kv_tools_realtime());
+    free(ht);
     if (!su) return KV_E_MEM;
     kv_ws_send_text(ws, su); free(su);
     return rt_wait(ws, KR_SESSION_UPDATED, 8000);
@@ -516,7 +678,7 @@ static kv_err_t rt_respond(kv_ws_t *ws)
                 snprintf(call_ids[ntool], 64, "%s", e.call_id);
                 outs[ntool] = (char *)calloc(1, 512);
                 if (outs[ntool]) {
-                    bool ok = kv_tool_known(e.name) && K.host.tool_exec && K.host.tool_exec(e.name, e.args ? e.args : "{}", outs[ntool], 512, K.host.ud);
+                    bool ok = (K.host.tools_json || kv_tool_known(e.name)) && K.host.tool_exec && K.host.tool_exec(e.name, e.args ? e.args : "{}", outs[ntool], 512, K.host.ud);
                     if (!ok && !outs[ntool][0]) snprintf(outs[ntool], 512, "{\"ok\":false,\"error\":\"unsupported\"}");
                     emit(KV_EV_TOOL, KV_OK, e.name, outs[ntool], 0);
                 }
@@ -573,7 +735,7 @@ static void test_run(void)
         kv_ws_t ws; e = rt_connect(&ws); kv_ws_close(&ws);
     } else {
         tts_begin();
-        tq_push("你好，我是 Kobi。", (int)strlen("你好，我是 Kobi。"));
+        vq_push("你好，我是 Kobi。", (int)strlen("你好，我是 Kobi。"));
         T.input_done = true;
         tts_wait();
         e = T.err;
@@ -593,7 +755,7 @@ static void main_task(void *arg)
         else session_pipe();
         OS->audio_release();
     }
-    wipe(K.cfg.ds_key, sizeof K.cfg.ds_key); wipe(K.cfg.chat_key, sizeof K.cfg.chat_key);
+    wipe(K.cfg.ds_key, sizeof K.cfg.ds_key); wipe(K.cfg.chat_key, sizeof K.cfg.chat_key); wipe(K.cfg.asr_key, sizeof K.cfg.asr_key); wipe(K.cfg.tts_key, sizeof K.cfg.tts_key);
     while (K.player_on) OS->sleep_ms(20);
     if (K.state != KV_ST_ERROR) set_state(KV_ST_IDLE);
     else { K.state = KV_ST_IDLE; }
@@ -603,7 +765,7 @@ static kv_err_t launch(const kv_config_t *cfg, bool ptt, bool test)
 {
     if (!OS || !K.mx || !K.ring_mem) return KV_E_MEM;
     const char *what;
-    if (test) { if (!cfg->ds_key[0]) return KV_E_NOCFG; }     /* 测试只用百炼 Key（合成一句 / 建实时会话） */
+    if (test) { if (cfg->set.mode == KV_MODE_PIPE && cfg->tts_api != KV_SP_DASHSCOPE ? !cfg->tts_key[0] : !cfg->ds_key[0]) return KV_E_NOCFG; }     /* 测试：合成一句（当前 TTS 供应商的 Key）/ 建实时会话（百炼 Key） */
     else if (kv_config_check(cfg, &what) != KV_OK) return KV_E_NOCFG;
     if (K.running) return KV_E_SERVER;
     K.cfg = *cfg; kv_settings_sanitize(&K.cfg.set);

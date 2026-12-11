@@ -274,6 +274,55 @@ static void e2e(void)
     CHECK(!strcmp(ai_done, "好的，音量调到 30 了。"), "ai '%s'", ai_done);
     CHECK(mock_count("last_role=tool", NULL) == 1, "second round carries tool result");
 
+    /* r4.2：识别 / 合成走 HTTP 供应商（OpenAI 兼容、火山），对话仍走 mock chat；三种 ASR × 三种 TTS 的关键组合 */
+    {
+        static const struct { int asr, tts; const char *name; } COMBO[] = {
+            {KV_SP_OPENAI, KV_SP_OPENAI, "asr openai + tts openai"}, {KV_SP_VOLC, KV_SP_VOLC, "asr volc + tts volc"},
+            {KV_SP_OPENAI, KV_SP_DASHSCOPE, "asr openai + tts dashscope"}, {KV_SP_DASHSCOPE, KV_SP_OPENAI, "asr dashscope + tts openai"},
+            {KV_SP_VOLC, KV_SP_OPENAI, "asr volc + tts openai"}, {KV_SP_DASHSCOPE, KV_SP_VOLC, "asr dashscope + tts volc"},
+        };
+        for (int k = 0; k < (int)(sizeof COMBO / sizeof COMBO[0]); k++) {
+            scen(COMBO[k].name);
+            c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE);
+            c.asr_api = COMBO[k].asr; c.tts_api = COMBO[k].tts;
+            snprintf(c.asr_base, sizeof c.asr_base, "http://127.0.0.1:%d%s", PORT, c.asr_api == KV_SP_OPENAI ? "/v1" : "");
+            snprintf(c.asr_model, sizeof c.asr_model, "%s", c.asr_api == KV_SP_OPENAI ? "whisper-1" : "volc.bigasr.auc_turbo");
+            snprintf(c.asr_app, sizeof c.asr_app, "app123"); snprintf(c.asr_key, sizeof c.asr_key, "%s", c.asr_api == KV_SP_VOLC ? "vk-ok" : "sk-ok");
+            snprintf(c.tts_base, sizeof c.tts_base, "http://127.0.0.1:%d%s", PORT, c.tts_api == KV_SP_OPENAI ? "/v1" : "");
+            snprintf(c.tts_model, sizeof c.tts_model, "%s", c.tts_api == KV_SP_OPENAI ? "tts-1" : "volcano_tts");
+            snprintf(c.tts_voice, sizeof c.tts_voice, "%s", c.tts_api == KV_SP_OPENAI ? "alloy" : "zh_female_cancan_mars_bigtts");
+            snprintf(c.tts_app, sizeof c.tts_app, "app123"); snprintf(c.tts_key, sizeof c.tts_key, "%s", c.tts_api == KV_SP_VOLC ? "vk-ok" : "sk-ok");
+            if (c.asr_api != KV_SP_DASHSCOPE && c.tts_api != KV_SP_DASHSCOPE) c.ds_key[0] = 0;   /* 都不用百炼：不需要它的 Key */
+            CHECK(kv_config_check(&c, NULL) == KV_OK, "配置齐全");
+            CHECK(kv_start(&c, false) == KV_OK, "start");
+            CHECK(wait_idle(20000), "finished");
+            CHECK(!strcmp(user_final, "你好，我知道了"), "识别 '%s'", user_final);
+            CHECK(!strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？") && ai_done_err == KV_OK, "回答 '%s' err=%d", ai_done, ai_done_err);
+            CHECK(g_spk_samples >= 24000 * 3 / 10, "播放了 %ld 样本", g_spk_samples);
+            const char *an = c.asr_api == KV_SP_OPENAI ? "oa-asr model=whisper-1" : c.asr_api == KV_SP_VOLC ? "volc-asr app=app123" : "asr audio bytes=";
+            const char *tn = c.tts_api == KV_SP_OPENAI ? "oa-tts text=" : c.tts_api == KV_SP_VOLC ? "volc-tts text=" : "tts text=";
+            CHECK(mock_count(an, NULL) >= 1, "识别请求到了正确的供应商（%s：%d）", an, mock_count(an, NULL));
+            CHECK(mock_count(tn, NULL) >= 2, "合成按句请求到正确的供应商（%s：%d）", tn, mock_count(tn, NULL));
+            CHECK(n_err == 0, "errs %d", n_err);
+            if (c.asr_api == KV_SP_OPENAI) CHECK(mock_count("rate=24000", NULL) >= 1, "WAV 头 24 kHz");
+        }
+        scen("asr volc 鉴权失败 → 错误");
+        c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.asr_api = KV_SP_VOLC; c.tts_api = KV_SP_OPENAI;
+        snprintf(c.asr_base, sizeof c.asr_base, "http://127.0.0.1:%d", PORT); snprintf(c.asr_model, sizeof c.asr_model, "volc.bigasr.auc_turbo");
+        snprintf(c.asr_app, sizeof c.asr_app, "app123"); snprintf(c.asr_key, sizeof c.asr_key, "vk-bad");
+        snprintf(c.tts_base, sizeof c.tts_base, "http://127.0.0.1:%d/v1", PORT); snprintf(c.tts_model, sizeof c.tts_model, "tts-1"); snprintf(c.tts_key, sizeof c.tts_key, "sk-ok");
+        kv_start(&c, false); CHECK(wait_idle(10000), "finished");
+        CHECK(n_err == 1 && last_err == KV_E_AUTH && n_done == 0, "volc 45000010 → 错误（%d）", last_err);
+        scen("tts openai 401 → 错误，文字保留");
+        c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.tts_api = KV_SP_OPENAI;
+        snprintf(c.tts_base, sizeof c.tts_base, "http://127.0.0.1:%d/v1", PORT); snprintf(c.tts_model, sizeof c.tts_model, "tts-1"); snprintf(c.tts_key, sizeof c.tts_key, "sk-bad");
+        kv_start(&c, false); CHECK(wait_idle(20000), "finished");
+        CHECK(ai_done_err == KV_E_AUTH && !strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？") && g_spk_samples == 0, "合成鉴权失败 err=%d", ai_done_err);
+        scen("缺识别 Key → 未配置");
+        c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.asr_api = KV_SP_OPENAI; snprintf(c.asr_base, sizeof c.asr_base, "http://x/v1"); snprintf(c.asr_model, sizeof c.asr_model, "whisper-1");
+        CHECK(kv_start(&c, false) == KV_E_NOCFG, "nocfg");
+    }
+
     scen("pipe 401 → 错误");
     c = cfg("sk-ok", "sk-bad", KV_MODE_PIPE);
     kv_start(&c, false); CHECK(wait_idle(20000), "finished");

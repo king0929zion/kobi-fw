@@ -66,7 +66,13 @@ typedef struct {
     int  max_tokens;
     char lang_hint[8];         /* zh / en / ""（自动） */
     char instructions[1024];   /* 实时模式的系统提示（含名字、性格、情绪标记要求） */
+    /* r4.2 供应商层（kprov）：三段式的对话 / 识别 / 合成各自独立选择 */
+    char chat_preset[12];      /* LLM 预设 id（anthropic / gemini 走原生接口；空 = 按 chat_base 判断） */
+    int  asr_api, tts_api;     /* KV_SP_DASHSCOPE（原 WebSocket 流式）/ KV_SP_OPENAI（HTTP）/ KV_SP_VOLC（HTTP） */
+    char asr_base[160], asr_model[64], asr_app[36], asr_key[200];
+    char tts_base[160], tts_model[64], tts_voice[64], tts_app[36], tts_key[200];
 } kv_config_t;
+enum { KV_SP_DASHSCOPE = 0, KV_SP_OPENAI = 1, KV_SP_VOLC = 2 };
 
 /* 配置检查：返回 KV_OK 或 KV_E_NOCFG（*what 指出缺什么，便于 UI 显示「未配置」） */
 kv_err_t kv_config_check(const kv_config_t *c, const char **what);
@@ -103,11 +109,14 @@ typedef bool (*kv_tool_exec_t)(const char *name, const char *args_json, char *re
 /* 三段式对话：用户这句话 → 完整 messages JSON（含系统提示与历史）。调用者 free */
 typedef char *(*kv_build_msgs_t)(const char *user_text, void *ud);
 
+/* r4.2：下发给模型的工具（OpenAI tools 数组 JSON，调用者 free）；为空则用组件内置的 6 个旧工具 */
+typedef char *(*kv_tools_json_t)(void *ud);
 typedef struct {
     kv_event_cb_t on_event;
     kv_tool_exec_t tool_exec;
     kv_build_msgs_t build_msgs;
     void *ud;
+    kv_tools_json_t tools_json;
 } kv_host_t;
 
 /* ---------- 控制（任意线程） ---------- */
