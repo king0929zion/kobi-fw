@@ -16,6 +16,7 @@ static const app_t APPS[] = {
     {"draw", "画板", "palette", "cookie12", 't', &PAGE_DRAW},
     {"store", "Kobi Store", "bag", "gem", 'p', &PAGE_STORE},
     {"vmemo", "语音备忘", "mic", "cookie9", 's', &PAGE_VMEMO},
+    {"env", "温湿度", "drop", "cookie12", 's', &PAGE_ENV},   /* r4.2：新应用补在末尾（apps_order.txt 已有补尾逻辑，旧顺序不乱） */
 };
 #define NAPPS (int)(sizeof APPS / sizeof APPS[0])
 

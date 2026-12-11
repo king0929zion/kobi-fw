@@ -138,6 +138,7 @@ void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs);
  * 返回状态码；*resp（可空）为解析后的响应体（调用者 cJSON_Delete）。只能在 UI 线程调用 */
 int  kapi_internal(const char *method, const char *path, const char *query, const char *body, cJSON **resp);
 int64_t kapi_now(void);
+void kapi_r42_reapply(void);                         /* 宿主 kbub_init / kenv_init 之后调用：把设置再推给各模块 */
 bool kapi_token_ok(const char *auth_or_token);           /* WebSocket 鉴权（?token=） */
 /* 需要在 HTTP 任务里（不在 UI 线程）处理的路径（目前只有天气搜索） */
 bool kapi_path_offthread(const char *path);

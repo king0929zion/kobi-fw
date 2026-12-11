@@ -103,7 +103,7 @@ static void confirm_request(const char *task_id, const char *kind, const char *t
     bool danger = strcmp(kind, "ota") != 0;
     static const char *const L[] = {"取消", "确认"};
     btn_style_t S[2] = {BTN_TEXT, danger ? BTN_DANGER : BTN_FILLED};
-    s_cf_dlg = kui_dialog(!strcmp(kind, "ota") ? "确认升级？" : !strcmp(kind, "factory_reset") ? "确认恢复出厂？" : "确认清空记忆？", text, L, S, 2, cf_pick, NULL);
+    s_cf_dlg = kui_dialog(!strcmp(kind, "ota") ? "确认升级？" : !strcmp(kind, "factory_reset") ? "确认恢复出厂？" : !strcmp(kind, "tool") ? "要执行这个操作吗？" : "确认清空记忆？", text, L, S, 2, cf_pick, NULL);
     kui_dialog_show(s_cf_dlg);
     kui_user_activity();
 }
@@ -574,4 +574,5 @@ void kapi_dev_init(void)
     hal_time_ntp_enable(g_ext.ntp);   /* 开机按设置（time_init 已按 NVS 预先决定是否启动，这里与迁移/越界回默认后的值对齐） */
     s_font = g_ext.font_size;
     if (!s_tick) s_tick = lv_timer_create(tick, 1000, NULL);
+    { extern void r42_host_init(void); r42_host_init(); }   /* r4.2：温湿度、气泡、界面类 AI 工具 */
 }

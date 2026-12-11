@@ -75,6 +75,7 @@ static void kt_event_hook(const char *name, kt_caller_t by, bool ok, const char 
     kapi_emit("tool.called", d);
 }
 static void r42_tool_confirm(task_t *t, bool yes) { const char *kt = tmap_kt(t->id); if (!kt || !ktools_confirm(kt, yes)) tk_set(t, TK_FAIL, "not_found", "确认项已结束"); }
+void kapi_r42_reapply(void) { if (H) r42_apply(); }
 static int64_t kt_now(void) { return NOW(); }
 static void r42_init(void)
 {

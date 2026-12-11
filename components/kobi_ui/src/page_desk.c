@@ -256,8 +256,13 @@ static void imu_tick(lv_timer_t *t)
 }
 
 /* ---------- 触摸处理 ---------- */
-typedef struct { bool down, on_kobi, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
+typedef struct { bool down, on_kobi, on_bub, moved, lp, dragging; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
 static touch_t TS;
+/* r4.2 桌面气泡（bubble.c）：按在气泡里的手势归气泡，其余不变 */
+extern bool bubble_hit(lv_point_t p); extern void bubble_press(lv_point_t p); extern void bubble_drag(lv_point_t p);
+extern void bubble_release(lv_point_t p); extern void bubble_cancel(void); extern void bubble_ui_nav(void);
+extern void bubble_ui_attach(lv_obj_t *root); extern void bubble_ui_detach(void);
+bool desk_touch_down(void) { return TS.down; }
 static int s_cancels;   /* r4.1：取消次数（模拟器测试读取） */
 #if defined(KOBI_SIM)
 int desk_debug_state(char *out, size_t cap)   /* {"down","pv","navActive","cancels","ox","oy","sx","sy"} */
@@ -279,9 +284,12 @@ static void touch_ev(lv_event_t *e)
         if (boot_running()) return;
         memset(&TS, 0, sizeof TS);
         TS.down = true; TS.start = pt; TS.last = pt; TS.t0 = now; TS.tl = now;
+        if (bubble_hit(pt) && pt.y >= 24) { TS.on_bub = true; bubble_press(pt); return; }
         float cx, cy; kobi_get_center(KOBI, &cx, &cy);
         TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 14;
         if (!TS.on_kobi) kobi_look(KOBI, (pt.x - cx) / 140, (pt.y - cy) / 100, 1100, .35f);   /* 注意力：看向点按位置 */
+    } else if (c == LV_EVENT_PRESSING && TS.down && TS.on_bub) {
+        bubble_drag(pt);
     } else if (c == LV_EVENT_PRESSING && TS.down) {
         float dtv = (now - TS.tl) / 1000.f;
         if (dtv > 0.004f) { TS.vx = TS.vx * .5f + .5f * (pt.x - TS.last.x) / dtv / 1000.f; TS.vy = TS.vy * .5f + .5f * (pt.y - TS.last.y) / dtv / 1000.f; TS.tl = now; TS.last = pt; }
@@ -289,6 +297,7 @@ static void touch_ev(lv_event_t *e)
         if (!TS.moved && !TS.lp && TS.on_kobi && now - TS.t0 > 450 && hypotf(dx, dy) < 8) { TS.lp = true; press_start(); }
         if (!TS.moved && hypotf(dx, dy) >= 12) {
             TS.moved = true;
+            bubble_ui_nav();   /* r4.2：拖 Kobi / 跟手转场 / 下拉通知开始时气泡淡出 */
             if (TS.lp) { press_end(); TS.lp = false; }
             interrupt();
             float ax = fabsf(dx), ay = fabsf(dy);
@@ -324,6 +333,7 @@ static void touch_ev(lv_event_t *e)
         /* r4.1（评审 2·桌面手势）：「丢失按压」单独处理 —— 输入被其他控件 / 顶部通知接管时不按松手提交导航：
          * 恢复 Kobi 形状与位置、关闭预显、已开始的跟手转场弹回桌面 */
         TS.down = false;
+        if (TS.on_bub) { TS.on_bub = false; bubble_cancel(); s_cancels++; return; }
         if (TS.lp) { press_end(); TS.lp = false; }
         kobi_phys_t p = kobi_phys(KOBI);
         p.ox->t = 0; p.oy->t = 0; *p.stretch_x = 1; *p.stretch_y = 1; *p.extra_rot = 0;
@@ -332,6 +342,7 @@ static void touch_ev(lv_event_t *e)
         s_cancels++;
     } else if (c == LV_EVENT_RELEASED && TS.down) {
         TS.down = false;
+        if (TS.on_bub) { TS.on_bub = false; bubble_release(pt); return; }
         kobi_phys_t p = kobi_phys(KOBI);
         if (TS.lp) { press_end(); TS.lp = false; return; }
         if (!TS.moved) {
@@ -401,7 +412,8 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_add_event_cb(root, touch_ev, LV_EVENT_INDEV_RESET, NULL);   /* r4.1：输入被重置也按取消处理 */
     if (!s_sched) s_sched = lv_timer_create(sched_cb, 50, NULL);
     if (!s_imu_t) { imu_det_init(&s_imu); s_imu_t = lv_timer_create(imu_tick, 100, NULL); } else lv_timer_resume(s_imu_t);
+    bubble_ui_attach(root);
 }
-static void destroy(void) { s_wall = NULL; pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
+static void destroy(void) { bubble_ui_detach(); s_wall = NULL; pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
 
 const kui_page_def_t PAGE_DESKTOP = {"desktop", create, destroy, false};

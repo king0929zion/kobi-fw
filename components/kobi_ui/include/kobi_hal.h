@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <time.h>
+#include "kprov.h"   /* r4.2：供应商抽象层（ai_prov_t、kp_stream_t） */
 
 #ifdef __cplusplus
 extern "C" {
@@ -84,6 +85,7 @@ typedef struct {
     char base[160];   /* https://api.openai.com/v1 */
     char key[200];
     char model[64];
+    char preset[12];  /* r4.2：服务商预设 id（anthropic / gemini 走原生接口；空 = 按 base 判断） */
 } hal_ai_cfg_t;
 /* 流式 chat（r3）：delta 回调可能多次；思考中（只有推理内容）回调 delta=NULL done=false err=HAL_CHAT_THINKING；
  * 结束 done=true，err 为 ai_err_t（0 成功，AE_CUT 中断，AE_TOOLONG 事件超长…）。返回请求序号（不重复），可取消。 */
@@ -91,6 +93,11 @@ typedef struct {
 typedef void (*hal_chat_cb_t)(const char *delta, bool done, int err, void *ud);
 uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *messages_json, int max_tokens, hal_chat_cb_t cb, void *ud);
 void hal_ai_cancel(uint32_t handle);
+/* r4.2：经 kprov 的通用 LLM 请求（OpenAI 兼容 / Anthropic / Gemini），可带工具（OpenAI tools 数组）。
+ * tcb（可空）在最终 done 之前于 UI 线程调用一次：s 为本轮流解析结果（含工具调用，调用方 kp_stream_free + free），
+ * http_status 非 200 时 err_body 为服务端错误体前 2 KB（用于识别「模型不支持 tools」）。还没收到正文时按 kp_retry_delay 重试一次。 */
+typedef void (*hal_tools_cb_t)(kp_stream_t *s, int http_status, const char *err_body, void *ud);
+uint32_t hal_llm_async(const ai_prov_t *p, const char *messages_json, const char *tools_json, int max_tokens, bool low_latency, hal_chat_cb_t cb, hal_tools_cb_t tcb, void *ud);
 /* 录音（按住说话） */
 bool hal_rec_start(void);
 void hal_rec_stop(void);              /* 停止并保留数据 */

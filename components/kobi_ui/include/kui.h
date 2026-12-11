@@ -30,7 +30,7 @@ typedef struct {
     lv_color_t rose, rose_c, on_rose_c;
     lv_color_t error, on_error, error_c, on_error_c;
     lv_color_t notif_bg;
-    lv_color_t kobi_body, kobi_eye;   /* 浅色：墨色 #17203A + 纸色眼；深色：白身黑眼（暂定） */
+    lv_color_t kobi_body, kobi_eye;   /* 浅色：墨色 #17203A + 纸色眼；深色：白身黑眼（2026-12-11 皇上定稿） */
     lv_color_t desk_bg, dd_a, dd_b, dd_c;
 } kui_theme_t;
 extern kui_theme_t T;
@@ -268,6 +268,8 @@ void kui_data_path(char *out, size_t cap, const char *name);
 bool kui_demo_on(void);
 /* r3 新页面 */
 extern const kui_page_def_t PAGE_VOICECHAT;   /* r4 语音对话 */
+extern const kui_page_def_t PAGE_ENV;         /* r4.2 温湿度 */
+void env_page_refresh(void);
 extern const kui_page_def_t PAGE_ALARMS;      /* r4.0 闹钟 */
 extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED, PAGE_DECO;
 /* r3：跨页数据接口（网页管理 / 语音备忘 / 备份恢复后重载） */

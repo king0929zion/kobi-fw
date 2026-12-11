@@ -1,6 +1,7 @@
 /* 计时器 / 时长设置 / 番茄钟 / 专注设置（原型 pages-apps.js）
  * 计时按绝对结束时刻计算；结束时发通知横幅并响一次提示音。 */
 #include "kui.h"
+#include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -603,4 +604,19 @@ const char *tools_voice_cmd(int kind, bool start, int minutes)
     }
     persist();
     return start ? "running" : "stopped";
+}
+
+/* r4.2：AI 工具 timer_status / pomo_status（UI 线程） */
+void tools_status_json(int kind, cJSON *o)
+{
+    static const char *const ST[] = {"idle", "running", "paused"};
+    if (kind == 1) {
+        int l = timer_left_ms(); if (l < 0) l = 0;
+        cJSON_AddStringToObject(o, "state", ST[TS.st]); cJSON_AddNumberToObject(o, "durationSec", TS.dur); cJSON_AddNumberToObject(o, "leftSec", (l + 999) / 1000);
+    } else {
+        static const char *const PH[] = {"focus", "short_break", "long_break"};
+        int l = pomo_left_ms(); if (l < 0) l = 0;
+        cJSON_AddStringToObject(o, "state", ST[PS.st]); cJSON_AddStringToObject(o, "phase", PH[PS.ph]); cJSON_AddNumberToObject(o, "leftSec", (l + 999) / 1000);
+        cJSON_AddNumberToObject(o, "roundsDone", PS.done); cJSON_AddNumberToObject(o, "focusMin", PS.focus);
+    }
 }

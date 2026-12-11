@@ -277,50 +277,99 @@ static int err_of_open(esp_err_t r)
     if (r == ESP_ERR_HTTP_EAGAIN || r == ESP_ERR_TIMEOUT) return AE_TIMEOUT;
     return AE_NET;
 }
-static void chat_task(void *p)
+/* r4.2：所有 LLM 请求经 kprov（请求构造 + 统一流解析 + 错误分类 + 重试）；本函数只负责 HTTPS 收发 */
+typedef struct { uint32_t id; ai_prov_t p; char *msgs, *tools; int max_tok; bool low; hal_chat_cb_t cb; hal_tools_cb_t tcb; void *ud; } llm_job_t;
+typedef struct { kp_stream_t *s; int st; char *eb; hal_tools_cb_t tcb; void *ud; uint32_t id; } llm_tc_t;
+static void llm_tc_ui(void *p) { llm_tc_t *t = (llm_tc_t *)p; if (!rq_is_cancelled(t->id)) t->tcb(t->s, t->st, t->eb, t->ud); else if (t->s) { kp_stream_free(t->s); free(t->s); } free(t->eb); free(t); }
+static void llm_delta(const char *d, void *ud) { chat_post((chat_job_t *)ud, d, false, 0); }
+static bool s_think_sent;
+static void llm_reason(void *ud) { if (!s_think_sent) { s_think_sent = true; chat_post((chat_job_t *)ud, NULL, false, HAL_CHAT_THINKING); } }
+static void set_headers(esp_http_client_handle_t h, const char *hs)
 {
-    chat_job_t *j = (chat_job_t *)p;
-    char *body = ai_build_chat_body2(j->cfg.model, j->body, j->max_tok);
-    int err = AE_NONE; esp_err_t oe;
-    esp_http_client_handle_t h = hal_open_post(&j->cfg, "/chat/completions", "application/json", strlen(body), 30000, &oe);
-    if (!h) err = err_of_open(oe);
-    else {
-        esp_http_client_write(h, body, strlen(body));
-        int64_t hl = esp_http_client_fetch_headers(h);
-        int st = esp_http_client_get_status_code(h);
-        if (hl < 0 && st <= 0) err = AE_TIMEOUT;
-        else if (st != 200) err = ai_classify(st, false, false);
-        else {
-            sse_parser_t sp; sse_init(&sp);
-            char buf[512]; bool rd_err = false, thinking_sent = false;
-            while (!rq_is_cancelled(j->id) && !sp.done) {
-                int n = esp_http_client_read(h, buf, sizeof buf);
-                if (n < 0) { rd_err = true; break; }
-                if (n == 0) break;
-                sse_feed(&sp, buf, n, on_delta, j);
-                if (!thinking_sent && sp.n_reasoning && !sp.n_content) { thinking_sent = true; chat_post(j, NULL, false, HAL_CHAT_THINKING); }
-            }
-            int es = sse_end_status(&sp);
-            if (rq_is_cancelled(j->id)) err = AE_NONE;
-            else if (es == SSE_END_OVERFLOW) err = AE_TOOLONG;
-            else if (es == SSE_END_API_ERROR) err = AE_SERVER;
-            else if (es == SSE_END_CUT || rd_err) err = sp.n_content ? AE_CUT : (hal_wifi_is_connected() ? AE_TIMEOUT : AE_NET);
-            sse_free(&sp);
-        }
-        esp_http_client_close(h); esp_http_client_cleanup(h);
+    while (hs && *hs) {
+        const char *e = strstr(hs, "\r\n"); if (!e) break;
+        const char *c = memchr(hs, ':', e - hs);
+        if (c) { char k[64], v[260]; size_t kl = c - hs, vl = e - c - 2; if (kl < sizeof k && vl < sizeof v) { memcpy(k, hs, kl); k[kl] = 0; memcpy(v, c + 2, vl); v[vl] = 0; esp_http_client_set_header(h, k, v); memset(v, 0, sizeof v); } }
+        hs = e + 2;
     }
-    free(body);
-    chat_post(j, NULL, true, err);
-    free(j->body); free(j);
+}
+static void llm_task(void *p)
+{
+    llm_job_t *j = (llm_job_t *)p;
+    chat_job_t cj = {.id = j->id, .cb = j->cb, .ud = j->ud};   /* chat_post 只用 id / cb / ud */
+    int err = AE_NONE, st = 0; char *eb = NULL; kp_stream_t *ks = NULL;
+    for (int attempt = 0; ; attempt++) {
+        kp_req_t r; err = AE_NONE; st = 0; free(eb); eb = NULL;
+        if (!kp_llm_request(&j->p, j->msgs, j->tools, j->max_tok, j->low, &r)) { err = AE_AUTH; break; }
+        esp_http_client_config_t c = {.url = r.url, .method = HTTP_METHOD_POST, .timeout_ms = r.first_ms, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .buffer_size_tx = 2048};
+        esp_http_client_handle_t h = esp_http_client_init(&c);
+        bool started = false;
+        if (!h) err = AE_OTHER;
+        else {
+            set_headers(h, r.headers);
+            esp_err_t oe = esp_http_client_open(h, (int)r.body_len);
+            if (oe != ESP_OK) err = err_of_open(oe);
+            else {
+                esp_http_client_write(h, r.body, (int)r.body_len);
+                int64_t hl = esp_http_client_fetch_headers(h);
+                st = esp_http_client_get_status_code(h);
+                if (hl < 0 && st <= 0) err = AE_TIMEOUT;
+                else if (st != 200) {
+                    rbuf_t rb; rb_init(&rb, 2048); char buf[256]; int n;
+                    while ((n = esp_http_client_read(h, buf, sizeof buf)) > 0) if (!rb_append(&rb, buf, n)) break;
+                    err = kp_classify(st, rb.buf, NULL, 0); eb = rb.buf ? strdup(rb.buf) : NULL; rb_free(&rb);
+                } else {
+                    ks = (kp_stream_t *)calloc(1, sizeof *ks); s_think_sent = false;
+                    kp_stream_init(ks, r.api, llm_delta, llm_reason, &cj);
+                    esp_http_client_set_timeout_ms(h, r.idle_ms);
+                    char buf[512]; bool rd_err = false; int64_t t0 = esp_timer_get_time();
+                    while (!rq_is_cancelled(j->id) && !ks->done) {
+                        int n = esp_http_client_read(h, buf, sizeof buf);
+                        if (n < 0) { rd_err = true; break; }
+                        if (n == 0) break;
+                        kp_stream_feed(ks, buf, n);
+                        if ((esp_timer_get_time() - t0) / 1000 > r.total_ms) { rd_err = true; break; }
+                    }
+                    kp_stream_end(ks);
+                    started = ks->n_text > 0 || ks->n_tc > 0;
+                    if (rq_is_cancelled(j->id)) err = AE_NONE;
+                    else { err = kp_stream_status(ks); if (err == AE_CUT && (rd_err || !started)) err = started ? AE_CUT : (hal_wifi_is_connected() ? AE_TIMEOUT : AE_NET); }
+                }
+            }
+            esp_http_client_close(h); esp_http_client_cleanup(h);
+        }
+        kp_req_free(&r);
+        int d = kp_retry_delay((ai_err_t)err, attempt, started);
+        if (d < 0 || rq_is_cancelled(j->id) || (eb && kp_tools_unsupported(st, eb))) break;
+        if (ks) { kp_stream_free(ks); free(ks); ks = NULL; }
+        vTaskDelay(pdMS_TO_TICKS(d));
+    }
+    if (j->tcb && !rq_is_cancelled(j->id)) {
+        llm_tc_t *t = (llm_tc_t *)calloc(1, sizeof *t);
+        if (t) { t->s = ks; ks = NULL; t->st = st; t->eb = eb; eb = NULL; t->tcb = j->tcb; t->ud = j->ud; t->id = j->id; hal_ui_post(llm_tc_ui, t); }
+    }
+    if (ks) { kp_stream_free(ks); free(ks); }
+    free(eb);
+    chat_post(&cj, NULL, true, err);
+    memset(&j->p, 0, sizeof j->p); free(j->msgs); free(j->tools); free(j);
     vTaskDelete(NULL);
+}
+uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, int max_tokens, bool low, hal_chat_cb_t cb, hal_tools_cb_t tcb, void *ud)
+{
+    llm_job_t *j = (llm_job_t *)calloc(1, sizeof(llm_job_t));
+    xSemaphoreTake(s_rqmx, portMAX_DELAY); j->id = rq_begin(&s_rq); xSemaphoreGive(s_rqmx);
+    j->p = *p; j->msgs = strdup(msgs); j->tools = tools ? strdup(tools) : NULL; j->max_tok = max_tokens; j->low = low; j->cb = cb; j->tcb = tcb; j->ud = ud;
+    /* 栈 12 KB：TLS 在 PSRAM（MBEDTLS_EXTERNAL_MEM_ALLOC），任务栈也允许放 PSRAM（FREERTOS_TASK_CREATE_ALLOW_EXT_MEM） */
+    if (xTaskCreateWithCaps(llm_task, "llm", 12288, j, 5, NULL, MALLOC_CAP_SPIRAM) != pdPASS) { chat_job_t cj = {.id = j->id, .cb = cb, .ud = ud}; chat_post(&cj, NULL, true, AE_OTHER); free(j->msgs); free(j->tools); free(j); }
+    return j->id;
 }
 uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *msgs, int max_tokens, hal_chat_cb_t cb, void *ud)
 {
-    chat_job_t *j = (chat_job_t *)calloc(1, sizeof(chat_job_t));
-    xSemaphoreTake(s_rqmx, portMAX_DELAY); j->id = rq_begin(&s_rq); xSemaphoreGive(s_rqmx);
-    j->cfg = *cfg; j->body = strdup(msgs); j->cb = cb; j->ud = ud; j->max_tok = max_tokens;
-    if (xTaskCreate(chat_task, "chat", 10240, j, 5, NULL) != pdPASS) { chat_post(j, NULL, true, AE_OTHER); free(j->body); free(j); }
-    return j->id;
+    ai_prov_t p; memset(&p, 0, sizeof p);
+    snprintf(p.preset, sizeof p.preset, "%s", cfg->preset[0] ? cfg->preset : "custom");
+    snprintf(p.base, sizeof p.base, "%s", cfg->base); snprintf(p.key, sizeof p.key, "%s", cfg->key); snprintf(p.model, sizeof p.model, "%s", cfg->model);
+    uint32_t id = hal_llm_async(&p, msgs, NULL, max_tokens, false, cb, NULL, ud);
+    memset(&p, 0, sizeof p); return id;
 }
 void hal_ai_cancel(uint32_t h) { xSemaphoreTake(s_rqmx, portMAX_DELAY); rq_cancel(&s_rq, h); xSemaphoreGive(s_rqmx); }
 
