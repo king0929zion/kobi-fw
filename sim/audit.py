@@ -19,6 +19,11 @@ for theme in ('light','dark'):
             'home','wait 80','go alarms','wait 900',f'audit {theme}-api-alarms',
             'kapi clockfmt','home','wait 80','go clock','wait 900',f'audit {theme}-api-clock-12h','kapi clockdef',
             'home','wait 80','kapi aod','wait 300',f'audit {theme}-api-aod','kapi aodoff','wait 200']
+    # r4.3：人设与称呼、息屏与夜间（开 / 关夜间模式）两页；桌面情绪（无聊气泡、好奇）与夜间睡着 / 唤醒
+    lines+=['home','wait 80','r43set {"kobi":{"callUser":"皇上","speechStyle":"classical"}}','go personaCall','wait 900',f'audit {theme}-r43-personaCall',
+            'home','wait 80','go power','wait 900',f'audit {theme}-r43-power','r43set {"power":{"nightMode":true}}','home','wait 80','go power','wait 900',f'audit {theme}-r43-power-night',
+            'r43set {"power":{"nightMode":false},"display":{"screenOffSec":0}}','home','wait 300','skip 361000',f'audit {theme}-r43-mood-bored',
+            'appconn','wait 300',f'audit {theme}-r43-mood-curious','r43set {"display":{"screenOffSec":120},"kobi":{"callUser":"","speechStyle":"natural"}}','home','wait 300']
     for ov in ('confirm','menu','dialog','toast','banner'):
         lines+=['home','wait 80','go settings','wait 600',f'overlay {ov}','wait 600',f'audit {theme}-overlay-{ov}']
     lines+=['home','wait 80','go keyboard','wait 600',f'audit {theme}-keyboard-open','kbtype nihao','wait 100',f'audit {theme}-keyboard-pinyin','home','wait 300',f'audit {theme}-after-home']
