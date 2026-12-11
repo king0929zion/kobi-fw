@@ -54,6 +54,18 @@ static bool settings_patch(const char *grp, const char *key, cJSON *val, cJSON *
     if (st == 200) { cJSON_AddTrueToObject(out, "ok"); return true; }
     return false;
 }
+/* 模型常写 ASCII 记法：sqrt / pi / asin / log10 → 计算器自己的记法（√ π sin⁻¹ lg） */
+static void calc_norm(const char *in, char *o, size_t cap)
+{
+    static const char *const A[][2] = {{"asin", "sin⁻¹"}, {"acos", "cos⁻¹"}, {"atan", "tan⁻¹"}, {"sqrt", "√"}, {"log10", "lg"}, {"pi", "π"}, {"PI", "π"}, {"**", "^"}};
+    size_t n = 0;
+    while (*in && n + 8 < cap) {
+        bool hit = false;
+        for (unsigned i = 0; i < sizeof A / sizeof A[0]; i++) { size_t l = strlen(A[i][0]); if (!strncmp(in, A[i][0], l)) { size_t k = strlen(A[i][1]); if (n + k >= cap) break; memcpy(o + n, A[i][1], k); n += k; in += l; hit = true; break; } }
+        if (!hit) { if (*in != ' ') o[n++] = *in; in++; }
+    }
+    o[n] = 0;
+}
 static const char *const DECO[] = {"none", "firehat", "chili", "propeller", "cowboy", "duck", "splash", "pencil", "cat", "scarf"};
 
 bool ktools_exec_default(const ktool_def_t *t, const cJSON *a, cJSON *out, kt_caller_t by)
@@ -176,7 +188,8 @@ bool ktools_exec_default(const ktool_def_t *t, const cJSON *a, cJSON *out, kt_ca
     /* ---------- 计算器 ---------- */
     if (!strcmp(n, "calc_eval")) {
         calc_val_t v, ans; memset(&ans, 0, sizeof ans);
-        if (!calc_eval_x(gs(a, "expr"), true, &ans, &v)) return fail(out, "error", "表达式有误");
+        char ex0[256]; calc_norm(gs(a, "expr"), ex0, sizeof ex0);
+        if (!calc_eval_x(ex0, true, &ans, &v)) return fail(out, "error", "表达式有误");
         char ex[64], dec[48]; calc_present(&v, false, ex, sizeof ex, dec, sizeof dec);
         cJSON_AddTrueToObject(out, "ok"); cJSON_AddStringToObject(out, "exact", ex); cJSON_AddStringToObject(out, "decimal", dec); return true;
     }

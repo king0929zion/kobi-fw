@@ -23,6 +23,11 @@ R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/s
 $CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJSON $R41SRCS -lm -lpthread -o build-host/test_r41_dbg
 ./build-host/test_r41_dbg > build-host/test_r41.out 2>&1 || { cat build-host/test_r41.out; exit 1; }
 tail -1 build-host/test_r41.out
+# r4.2 验收：AI 工具 / 供应商适配器（录制响应回放）/ Key 迁移 / 气泡调度 / 温湿度 / 协议 1.2（同一组源文件）
+R42SRCS=$(echo "$R41SRCS" | sed 's#tests/test_r41.c#tests/test_r42.c#')
+$CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -D_GNU_SOURCE -Icomponents/kobi_core/include -I$CJSON $R42SRCS -lm -lpthread -o build-host/test_r42_dbg
+./build-host/test_r42_dbg > build-host/test_r42.out 2>&1 || { cat build-host/test_r42.out; exit 1; }
+tail -1 build-host/test_r42.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
 VSRCS="tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg

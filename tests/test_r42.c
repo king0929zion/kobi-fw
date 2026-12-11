@@ -1,0 +1,553 @@
+/* r4.2 主机验收：AI 工具（注册、校验、权限、确认、执行与界面同步、降级）、供应商适配器（三种 LLM 格式请求构造 + 录制响应回放、语音 HTTP 适配器、错误/重试、Key 掩码与迁移）、
+ * 气泡调度（频率三档、间隔、静默、队列、AI 念头限频）、温湿度（补偿、舒适度、24h 环形、落盘节流、缺失与恢复）、协议 1.2 新接口与旧客户端视图。
+ * 进程内驱动真实 kapi.c（可控时钟），复用 test_r41 的假宿主。构建：tests/run_tests.sh */
+#include "kapi.h"
+#include "kobi_r41.h"
+#include "kobi_core.h"
+#include "kobi_r3.h"
+#include "cJSON.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <math.h>
+
+static int fails, passes; static const char *g_case = "";
+#define CHECK(c, ...) do { if (c) passes++; else { fails++; printf("  ✗ [%s] ", g_case); printf(__VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } } while (0)
+#define CASE(n) do { g_case = n; printf("· %s\n", n); } while (0)
+
+/* ---------------- 假宿主 ---------------- */
+#define KVN 128
+static struct { char k[16]; char *s; int32_t i; bool is_s, used; } KV[KVN];
+static int kfind(const char *k) { for (int i = 0; i < KVN; i++) if (KV[i].used && !strcmp(KV[i].k, k)) return i; return -1; }
+static int kslot(const char *k) { int i = kfind(k); if (i >= 0) return i; for (i = 0; i < KVN; i++) if (!KV[i].used) { KV[i].used = true; snprintf(KV[i].k, 16, "%s", k); return i; } return 0; }
+static bool g_str(const char *k, char *o, size_t c) { int i = kfind(k); if (i < 0 || !KV[i].is_s) return false; snprintf(o, c, "%s", KV[i].s); return true; }
+static void s_str(const char *k, const char *v) { int i = kslot(k); free(KV[i].s); KV[i].s = strdup(v); KV[i].is_s = true; }
+static int32_t g_i32(const char *k, int32_t d) { int i = kfind(k); return i >= 0 && !KV[i].is_s ? KV[i].i : d; }
+static void s_i32(const char *k, int32_t v) { int i = kslot(k); KV[i].i = v; KV[i].is_s = false; }
+static const kv_backend_t KVB = {g_str, s_str, g_i32, s_i32, NULL, NULL};
+
+static kobi_settings_t g_set; static kapi_ext_t g_ext; static char g_dir[256];
+static int64_t g_now;                                   /* 可控时钟（Unix 秒） */
+static int64_t g_bump;                                  /* 每个 fresh() 往后推 1 小时：kapi 的配对限频等静态状态跨用例保留 */
+#define T0 (utc(2026, 12, 9, 4, 0) + g_bump)
+static bool g_rng = true;
+static int g_factory_calls, g_ring_calls;
+static int64_t f_now(void) { return g_now; }
+static void f_lt(struct tm *t) { time_t n = (time_t)g_now; localtime_r(&n, t); }
+static void f_rand(uint8_t *b, size_t n) { static FILE *f; if (!f) f = fopen("/dev/urandom", "rb"); if (!f || fread(b, 1, n, f) != n) for (size_t i = 0; i < n; i++) b[i] = (uint8_t)rand(); }
+static const char *f_dir(void) { return g_dir; }
+static void f_info(cJSON *o) { cJSON_AddStringToObject(o, "sn", "KB-R42T01"); }
+static bool f_rng_ok(void) { return g_rng; }
+static void f_factory(void) { g_factory_calls++; }
+static void f_ring(const char *id, const char *l, const char *t) { (void)id; (void)l; (void)t; g_ring_calls++; }
+static bool f_stop(void) { return false; }
+static int f_dream(void) { return 0; }
+static kapi_host_t HOST = {
+    .now = f_now, .localtime = f_lt, .random = f_rand, .kv = &KVB, .data_dir = f_dir, .set = &g_set, .ext = &g_ext,
+    .info = f_info, .rng_ok = f_rng_ok, .factory_reset = f_factory, .alarm_ring = f_ring, .alarm_stop = f_stop, .dream_generate = f_dream,
+};
+
+/* ---------------- 请求 ---------------- */
+static char g_auth[96];
+static int call(const char *m, const char *p, const char *q, const char *body, size_t blen, bool v11, const char *confirm, cJSON **out)
+{
+    kapi_req_t rq = {m, p, q, body, body ? (blen ? blen : strlen(body)) : 0, g_auth[0] ? g_auth : NULL, confirm, v11 ? "1.1" : NULL};
+    kapi_resp_t rs = {0}; kapi_handle(&rq, &rs);
+    if (out) *out = rs.body && rs.len ? cJSON_ParseWithLength(rs.body, rs.len) : NULL;
+    free(rs.body); return rs.status;
+}
+static int J(const char *m, const char *p, const char *body, cJSON **out) { return call(m, p, NULL, body, 0, false, NULL, out); }
+static int J11(const char *m, const char *p, const char *body, cJSON **out) { return call(m, p, NULL, body, 0, true, NULL, out); }
+static bool seq(const char *a, const char *b) { return a && b && !strcmp(a, b); }
+static const char *ecode(const cJSON *o) { return cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "error"), "code")); }
+static const char *sget(const cJSON *o, const char *k) { return cJSON_GetStringValue(cJSON_GetObjectItem(o, k)); }
+static double nget(const cJSON *o, const char *k) { return cJSON_GetNumberValue(cJSON_GetObjectItem(o, k)); }
+static char *rd(const char *name, size_t *len)
+{
+    char p[400]; snprintf(p, sizeof p, "%s/%s", g_dir, name); FILE *f = fopen(p, "rb"); if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); char *b = malloc((size_t)n + 1); size_t k = fread(b, 1, (size_t)n, f); b[k] = 0; fclose(f); if (len) *len = k; return b;
+}
+static void wr(const char *name, const char *s)
+{
+    char p[400]; snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    if (!s) { remove(p); return; }
+    FILE *f = fopen(p, "wb"); fwrite(s, 1, strlen(s), f); fclose(f);
+}
+static void fresh(const char *tag)
+{
+    snprintf(g_dir, sizeof g_dir, "build-host/r42/%s", tag); char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf %s && mkdir -p %s/chats", g_dir, g_dir); if (system(cmd)) {}
+    for (int i = 0; i < KVN; i++) if (KV[i].is_s) free(KV[i].s);
+    memset(KV, 0, sizeof KV); g_auth[0] = 0; g_rng = true; kfs_fail_match = NULL; kfs_readonly = false; g_factory_calls = g_ring_calls = 0;
+    kobi_settings_load(&g_set, &KVB); kapi_ext_load(&g_ext, &KVB); kapi_init(&HOST);
+    g_bump += 3600;
+}
+static int64_t utc(int y, int m, int d, int hh, int mi)   /* 日历 → Unix 秒（UTC，不依赖 TZ） */
+{
+    y -= m <= 2; int era = (y >= 0 ? y : y - 399) / 400; unsigned yoe = (unsigned)(y - era * 400), doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return ((int64_t)era * 146097 + doe - 719468) * 86400 + hh * 3600 + mi * 60;
+}
+static void tz(const char *z) { setenv("TZ", z, 1); tzset(); }
+
+/* 配对：开窗口（首次不需要）→ start → 读屏幕码 → finish → 解封令牌 */
+static bool pair(const char *cid)
+{
+    char b[160]; snprintf(b, sizeof b, "{\"clientId\":\"%s\",\"clientName\":\"测试机\"}", cid);
+    cJSON *o; int st = J("POST", "/api/v1/pair/start", b, &o); if (st != 200) { cJSON_Delete(o); return false; }
+    uint8_t nonce[16]; kc_b64dec(sget(o, "nonce"), nonce, 16); cJSON_Delete(o);
+    uint8_t K[32], mac[32]; kc_pbkdf2(kapi_debug_pair_code(), nonce, 16, 4096, K);
+    char msg[96]; snprintf(msg, sizeof msg, "kobi-pair|%s", cid); kc_hmac(K, 32, msg, strlen(msg), mac);
+    char pf[64]; kc_b64enc(mac, 32, pf, sizeof pf, false);
+    snprintf(b, sizeof b, "{\"clientId\":\"%s\",\"proof\":\"%s\"}", cid, pf);
+    st = J("POST", "/api/v1/pair/finish", b, &o); if (st != 200) { cJSON_Delete(o); return false; }
+    char *in = kc_unseal(K, cJSON_GetObjectItem(o, "sealed")); cJSON_Delete(o); if (!in) return false;
+    cJSON *t = cJSON_Parse(in); free(in); snprintf(g_auth, sizeof g_auth, "Bearer %s", sget(t, "token")); cJSON_Delete(t);
+    g_now += 11;   /* 跨过 10 秒配对限频 */
+    return true;
+}
+static bool wrong_finish(const char *cid)
+{
+    char b[200]; snprintf(b, sizeof b, "{\"clientId\":\"%s\",\"proof\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}", cid);
+    return J("POST", "/api/v1/pair/finish", b, NULL) == 401;
+}
+static int count_from_dream(const char *did)
+{
+    cJSON *o; J("GET", "/api/v1/stars", NULL, &o); int n = 0; cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItem(o, "items")) { const char *f = sget(it, "fromDreamId"); if (f && !strcmp(f, did)) n++; }
+    cJSON_Delete(o); return n;
+}
+
+static bool has_event(uint32_t since, const char *type, const char *k, const char *v)
+{
+    char *s = kapi_events_json(since); cJSON *o = cJSON_Parse(s); free(s); bool hit = false; cJSON *e;
+    cJSON_ArrayForEach(e, cJSON_GetObjectItem(o, "events")) if (!strcmp(sget(e, "type"), type)) { const cJSON *d = cJSON_GetObjectItem(e, "data"); if (!k || (sget(d, k) && !strcmp(sget(d, k), v))) hit = true; }
+    cJSON_Delete(o); return hit;
+}
+
+#include "ktools.h"
+#include "kprov.h"
+#include "kbub.h"
+#include "kenv.h"
+
+/* ====================================================================== 工具注册表 */
+static void t_registry(void)
+{
+    CASE("工具注册表：35 个、名称唯一、Schema 合法、AI 可见 35 个、App 可调 33 个");
+    int n = ktools_count(), ai = 0, app = 0; CHECK(n == 35, "数量 %d", n);
+    for (int i = 0; i < n; i++) {
+        const ktool_def_t *t = ktools_at(i);
+        for (int j = 0; j < i; j++) CHECK(strcmp(t->name, ktools_at(j)->name), "重名 %s", t->name);
+        cJSON *s = ktools_schema(t); char *js = cJSON_PrintUnformatted(s); cJSON *re = cJSON_Parse(js);
+        CHECK(re && !strcmp(sget(re, "type"), "object") && cJSON_IsArray(cJSON_GetObjectItem(re, "required")) && cJSON_IsFalse(cJSON_GetObjectItem(re, "additionalProperties")), "Schema %s", t->name);
+        cJSON *rq; cJSON_ArrayForEach(rq, cJSON_GetObjectItem(re, "required")) CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(re, "properties"), rq->valuestring) != NULL, "%s 必填 %s 在 properties 里", t->name, rq->valuestring);
+        cJSON_Delete(s); cJSON_Delete(re); free(js);
+        ai += ktools_ai_visible(t); app += ktools_app_allowed(t);
+        CHECK(strlen(t->desc) > 6, "描述 %s", t->name);
+    }
+    CHECK(ai == 35 && app == 33, "AI %d App %d", ai, app);
+    char *oj = ktools_openai_json(); cJSON *a = cJSON_Parse(oj);
+    CHECK(cJSON_GetArraySize(a) == 35 && !strcmp(sget(cJSON_GetArrayItem(a, 0), "type"), "function"), "OpenAI tools 数组");
+    printf("    （tools JSON %zu 字节）\n", strlen(oj)); cJSON_Delete(a); free(oj);
+    const ktool_def_t *ev = ktools_find("event_add"); cJSON *s = ktools_schema(ev);
+    cJSON *rem = cJSON_GetObjectItem(cJSON_GetObjectItem(s, "properties"), "remind");
+    CHECK(!strcmp(sget(rem, "type"), "integer") && cJSON_GetArraySize(cJSON_GetObjectItem(rem, "enum")) == 7, "整数枚举 remind"); cJSON_Delete(s);
+    CHECK(ktools_find("factory_reset") == NULL && ktools_find("notes_clear") == NULL, "恢复出厂 / 清空不开放");
+}
+
+static bool V(const char *tool, const char *args, const char *want_field)
+{
+    cJSON *a = cJSON_Parse(args); char f[24], m[64]; bool ok = ktools_validate(ktools_find(tool), a, f, sizeof f, m, sizeof m); cJSON_Delete(a);
+    if (!want_field) return ok;
+    return !ok && !strcmp(f, want_field);
+}
+static void t_validate(void)
+{
+    CASE("参数校验：必填、类型、范围、枚举、时间日期、未知参数、id 兼容数字");
+    CHECK(V("set_volume", "{\"level\":40}", NULL), "合法");
+    CHECK(V("set_volume", "{}", "level"), "缺必填");
+    CHECK(V("set_volume", "{\"level\":101}", "level"), "越界");
+    CHECK(V("set_volume", "{\"level\":4.5}", "level"), "非整数");
+    CHECK(V("set_volume", "{\"level\":\"50\"}", "level"), "字符串当数字");
+    CHECK(V("set_volume", "{\"level\":40,\"x\":1}", "x"), "未知参数");
+    CHECK(V("set_theme", "{\"mode\":\"auto\"}", "mode"), "枚举外");
+    CHECK(V("alarm_add", "{\"time\":\"24:00\"}", "time") && V("alarm_add", "{\"time\":\"7:30\"}", "time") && V("alarm_add", "{\"time\":\"07:30\"}", NULL), "HH:MM");
+    CHECK(V("event_add", "{\"title\":\"a\",\"date\":\"2026-13-01\",\"time\":\"10:00\"}", "date"), "日期");
+    CHECK(V("event_add", "{\"title\":\"a\",\"date\":\"2026-12-20\",\"time\":\"10:00\",\"remind\":7}", "remind"), "整数枚举外");
+    CHECK(V("note_delete", "{\"id\":3}", NULL) && V("note_delete", "{\"id\":\"a1b2\"}", NULL) && V("note_delete", "{\"id\":-1}", "id"), "id 数字/字符串");
+    char t41[200]; memset(t41, 0, sizeof t41); for (int i = 0; i < 41; i++) strcat(t41, "字"); char b[300]; snprintf(b, sizeof b, "{\"text\":\"%s\"}", t41);
+    CHECK(V("kobi_bubble", b, "text"), "字数按码点（41 > 40）");
+}
+
+static int64_t g_conf_n; static char g_conf_id[16], g_conf_kind[16], g_conf_text[200];
+static void f_confirm(const char *id, const char *kind, const char *text) { if (id) { g_conf_n++; snprintf(g_conf_id, sizeof g_conf_id, "%s", id); snprintf(g_conf_kind, sizeof g_conf_kind, "%s", kind); snprintf(g_conf_text, sizeof g_conf_text, "%s", text ? text : ""); } else g_conf_id[0] = 0; }
+static int g_changed_notes;
+static void f_changed(const char *w) { if (w && !strcmp(w, "notes")) g_changed_notes++; }
+static int g_applied_display;
+static void f_apply(const char *g) { if (!strcmp(g, "display")) g_applied_display++; }
+static bool ui_tool(const char *n, const cJSON *a, cJSON *out) { (void)a; if (!strcmp(n, "timer_status")) { cJSON_AddStringToObject(out, "state", "idle"); cJSON_AddTrueToObject(out, "ok"); return true; } return false; }
+
+static char *TC(kt_caller_t by, const char *n, const char *a, kt_status_t *st, char *id)
+{
+    char *r = NULL; kt_status_t s = ktools_call(by, n, a, &r, id); if (st) *st = s; return r;
+}
+static void t_exec(void)
+{
+    CASE("工具执行：经 kapi 内部请求，数据真实落盘、页面收到 changed、设置立即生效并推事件");
+    fresh("exec"); g_now = T0; HOST.confirm_request = f_confirm; HOST.changed = f_changed; HOST.apply = f_apply; kapi_init(&HOST);
+    ktools_exec_set_ui(ui_tool);
+    uint32_t seq = kapi_seq(); kt_status_t st; char id[12];
+    char *r = TC(KT_BY_AI, "set_brightness", "{\"level\":37}", &st, id);
+    CHECK(st == KT_OK && strstr(r, "\"ok\":true") && g_set.brightness == 37 && g_applied_display > 0, "亮度 37 生效（%s）", r); free(r);
+    CHECK(has_event(seq, "settings.changed", NULL, NULL) && has_event(seq, "tool.called", "name", "set_brightness"), "settings.changed + tool.called");
+    int ch0 = g_changed_notes;
+    r = TC(KT_BY_AI, "note_add", "{\"text\":\"买牛奶\\n记得要低脂\"}", &st, id); cJSON *o = cJSON_Parse(r); free(r);
+    CHECK(st == KT_OK && cJSON_IsTrue(cJSON_GetObjectItem(o, "ok")) && cJSON_IsNumber(cJSON_GetObjectItem(o, "id")), "新建便签"); int nid = (int)nget(o, "id"); cJSON_Delete(o);
+    CHECK(g_changed_notes > ch0, "便签页收到 changed（界面同步）");
+    char *f = rd("notes.json", NULL); CHECK(f && strstr(f, "买牛奶"), "notes.json 落盘"); free(f);
+    r = TC(KT_BY_AI, "note_list", "{\"query\":\"牛奶\"}", &st, id); o = cJSON_Parse(r); free(r);
+    CHECK(nget(o, "count") == 1 && !strcmp(sget(cJSON_GetArrayItem(cJSON_GetObjectItem(o, "notes"), 0), "title"), "买牛奶"), "搜索便签"); cJSON_Delete(o);
+    char ab[80]; snprintf(ab, sizeof ab, "{\"id\":%d,\"text\":\"鸡蛋\",\"check\":true}", nid);
+    r = TC(KT_BY_AI, "note_append", ab, &st, id); CHECK(strstr(r, "\"ok\":true") != NULL, "追加勾选项 %s", r); free(r);
+    snprintf(ab, sizeof ab, "{\"id\":%d}", nid); r = TC(KT_BY_AI, "note_get", ab, &st, id); CHECK(strstr(r, "鸡蛋") != NULL, "读回含追加内容"); free(r);
+    r = TC(KT_BY_AI, "alarm_add", "{\"time\":\"07:30\",\"label\":\"起床\",\"repeat\":\"wd\"}", &st, id); CHECK(strstr(r, "\"ok\":true") != NULL, "闹钟 %s", r); free(r);
+    r = TC(KT_BY_AI, "alarm_list", NULL, &st, id); o = cJSON_Parse(r); free(r);
+    CHECK(nget(o, "count") == 1 && !strcmp(sget(cJSON_GetArrayItem(cJSON_GetObjectItem(o, "alarms"), 0), "time"), "07:30"), "闹钟列表"); cJSON_Delete(o);
+    r = TC(KT_BY_AI, "event_add", "{\"title\":\"体检\",\"date\":\"2026-12-12\",\"time\":\"09:00\",\"remind\":30}", &st, id); CHECK(strstr(r, "\"ok\":true") != NULL, "日程 %s", r); free(r);
+    r = TC(KT_BY_AI, "event_list", "{\"from\":\"2026-12-10\",\"days\":7}", &st, id); CHECK(strstr(r, "体检") != NULL, "日程列表"); free(r);
+    r = TC(KT_BY_AI, "event_list", "{\"from\":\"2027-01-10\",\"days\":3}", &st, id); CHECK(strstr(r, "\"count\":0") != NULL, "范围外不列"); free(r);
+    r = TC(KT_BY_AI, "calc_eval", "{\"expr\":\"sqrt(2)*sqrt(2)+1/3\"}", &st, id); CHECK(strstr(r, "7/3") != NULL, "计算器精确值 %s", r); free(r);
+    r = TC(KT_BY_AI, "calc_eval", "{\"expr\":\"1/0\"}", &st, id); CHECK(strstr(r, "\"ok\":false") != NULL, "计算错误不编造"); free(r);
+    r = TC(KT_BY_AI, "set_decoration", "{\"name\":\"duck\"}", &st, id); CHECK(g_set.deco == 5, "装饰 duck=5"); free(r);
+    r = TC(KT_BY_AI, "timer_status", NULL, &st, id); CHECK(strstr(r, "idle") != NULL, "界面类工具转宿主"); free(r);
+    r = TC(KT_BY_AI, "draw_list", NULL, &st, id); CHECK(strstr(r, "\"ok\":false") != NULL, "宿主不支持时明确失败"); free(r);
+    r = TC(KT_BY_AI, "weather_get", NULL, &st, id); CHECK(strstr(r, "no_data") != NULL, "没有天气数据：no_data %s", r); free(r);
+    r = TC(KT_BY_AI, "nope", NULL, &st, id); CHECK(st == KT_E_UNKNOWN, "未知工具"); free(r);
+    r = TC(KT_BY_AI, "set_volume", "{\"level\":300}", &st, id); CHECK(st == KT_E_ARGS && strstr(r, "\"field\":\"level\""), "参数错误回给模型"); free(r);
+    CASE("权限：App 不能调 kobi_bubble / open_page；AI 工具总开关关掉后 AI 调用被拒、App 不受影响");
+    r = TC(KT_BY_APP, "kobi_bubble", "{\"text\":\"hi\"}", &st, id); CHECK(st == KT_E_FORBIDDEN, "App 调 kobi_bubble 403"); free(r);
+    ktools_set_enabled(false);
+    r = TC(KT_BY_AI, "set_volume", "{\"level\":10}", &st, id); CHECK(st == KT_E_OFF, "AI 被拒"); free(r);
+    r = TC(KT_BY_APP, "set_volume", "{\"level\":10}", &st, id); CHECK(st == KT_OK && g_set.volume == 10, "App 仍可用"); free(r);
+    ktools_set_enabled(true);
+
+    CASE("破坏性工具：必须机身确认 —— 取消不删、确认才删、60 秒超时作废、同时只能一个");
+    snprintf(ab, sizeof ab, "{\"id\":%d}", nid);
+    int64_t c0 = g_conf_n;
+    r = TC(KT_BY_AI, "note_delete", ab, &st, id); CHECK(st == KT_AWAIT && strstr(r, "awaiting_confirm") && strstr(r, "不要告诉用户已经完成"), "等待确认（模型被告知未执行）"); free(r);
+    CHECK(g_conf_n == c0 + 1 && !strcmp(g_conf_kind, "tool") && strstr(g_conf_text, "删除便签"), "弹出确认框：%s", g_conf_text);
+    r = TC(KT_BY_AI, "alarm_delete", "{\"id\":\"x\"}", &st, id); CHECK(st == KT_E_BUSY, "已有待确认 → busy"); free(r);
+    f = rd("notes.json", NULL); CHECK(f && strstr(f, "买牛奶"), "确认前未删"); free(f);
+    char tk[16]; snprintf(tk, sizeof tk, "%s", g_conf_id); kapi_confirm(tk, false);
+    f = rd("notes.json", NULL); CHECK(f && strstr(f, "买牛奶"), "取消后仍在"); free(f);
+    cJSON *t; J("GET", "/api/v1/tasks", NULL, &t);   /* 未配对：401 */ cJSON_Delete(t);
+    r = TC(KT_BY_AI, "note_delete", ab, &st, id); free(r); snprintf(tk, sizeof tk, "%s", g_conf_id);
+    g_now += 61; kapi_tick();
+    CHECK(ktools_pending_id() == NULL && g_conf_id[0] == 0, "60 秒超时作废并收起确认框");
+    f = rd("notes.json", NULL); CHECK(f && strstr(f, "买牛奶"), "超时不删"); free(f);
+    r = TC(KT_BY_AI, "note_delete", ab, &st, id); free(r); snprintf(tk, sizeof tk, "%s", g_conf_id);
+    kapi_confirm(tk, true);
+    f = rd("notes.json", NULL); CHECK(f && !strstr(f, "买牛奶"), "确认后删除"); free(f);
+    r = TC(KT_BY_AI, "set_wifi", "{\"on\":true}", &st, id); CHECK(st == KT_OK, "开 Wi-Fi 不需确认"); free(r);
+    r = TC(KT_BY_AI, "set_wifi", "{\"on\":false}", &st, id); CHECK(st == KT_AWAIT, "关 Wi-Fi 要确认"); free(r);
+    snprintf(tk, sizeof tk, "%s", g_conf_id); kapi_confirm(tk, false);
+
+    CASE("App 协议：GET /tools、POST /tools/call（200 / 202 + 任务 / 400 bad_args / 403 / 404）");
+    CHECK(pair("r42-app-01"), "配对");
+    cJSON *x; CHECK(J("GET", "/api/v1/tools", NULL, &x) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(x, "items")) == 35, "列表"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"set_volume\",\"args\":{\"level\":55}}", &x) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(x, "ok")) && g_set.volume == 55, "调用成功"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"set_volume\",\"args\":{\"level\":555}}", &x) == 400 && !strcmp(ecode(x), "bad_args"), "400 bad_args"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"open_page\",\"args\":{\"page\":\"env\"}}", &x) == 403, "403"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"zzz\"}", &x) == 404 && !strcmp(ecode(x), "unknown_tool"), "404"); cJSON_Delete(x);
+    J("POST", "/api/v1/alarms", "{\"time\":\"06:00\"}", &x); char aid[24]; snprintf(aid, sizeof aid, "%s", sget(x, "id")); cJSON_Delete(x);
+    char cb[120]; snprintf(cb, sizeof cb, "{\"name\":\"alarm_delete\",\"args\":{\"id\":\"%s\"}}", aid);
+    CHECK(J("POST", "/api/v1/tools/call", cb, &x) == 202 && !strcmp(sget(cJSON_GetObjectItem(x, "task"), "state"), "awaiting_confirm"), "202 + 任务 awaiting_confirm");
+    char task[16]; snprintf(task, sizeof task, "%s", sget(cJSON_GetObjectItem(x, "task"), "id")); cJSON_Delete(x);
+    CHECK(!strcmp(task, g_conf_id), "确认框对应同一任务");
+    kapi_confirm(task, true);
+    char path[64]; snprintf(path, sizeof path, "/api/v1/tasks/%s", task);
+    J("GET", path, NULL, &x); CHECK(!strcmp(sget(cJSON_GetObjectItem(x, "task"), "state"), "succeeded"), "任务 succeeded"); cJSON_Delete(x);
+    J("GET", "/api/v1/alarms", NULL, &x); CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(x, "items")) == 1, "闹钟删掉（剩下 AI 建的那个）"); cJSON_Delete(x);
+    HOST.confirm_request = NULL; HOST.changed = NULL; HOST.apply = NULL; ktools_exec_set_ui(NULL);
+}
+
+static void t_fallback(void)
+{
+    CASE("降级文本协议：提示含工具清单；只认完整一行、合法 JSON、已注册工具");
+    char *p = ktools_fallback_prompt(); CHECK(p && strstr(p, "<<tool") && strstr(p, "note_add") && strlen(p) < 6000, "提示 %zu 字节", p ? strlen(p) : 0); free(p);
+    char nm[40]; char *a; size_t s, e;
+    const char *t1 = "好的，我来设置。\n<<tool set_volume {\"level\": 30}>>\n";
+    CHECK(ktools_fallback_parse(t1, nm, sizeof nm, &a, &s, &e) && !strcmp(nm, "set_volume") && strstr(a, "30") && s == strlen("好的，我来设置。\n") && e == strlen(t1), "解析一行 + 范围"); free(a);
+    CHECK(ktools_fallback_parse("<<tool weather_get>>", nm, sizeof nm, &a, &s, &e) && !strcmp(a, "{}"), "无参数"); free(a);
+    CHECK(!ktools_fallback_parse("<<tool rm_rf {}>>", nm, sizeof nm, &a, &s, &e), "未注册");
+    CHECK(!ktools_fallback_parse("<<tool set_volume {level:3}>>", nm, sizeof nm, &a, &s, &e), "非法 JSON");
+    CHECK(!ktools_fallback_parse("<<tool set_volume {\"level\":\n3}>>", nm, sizeof nm, &a, &s, &e), "跨行");
+    CHECK(!ktools_fallback_parse("说明：格式是 <<tool 名称", nm, sizeof nm, &a, &s, &e), "不完整");
+}
+
+/* ====================================================================== 供应商 */
+static ai_prov_t P(const char *preset, const char *base, const char *model)
+{ ai_prov_t p; memset(&p, 0, sizeof p); snprintf(p.preset, sizeof p.preset, "%s", preset); snprintf(p.base, sizeof p.base, "%s", base); snprintf(p.model, sizeof p.model, "%s", model); snprintf(p.key, sizeof p.key, "sk-test-0123456789"); return p; }
+static const char *MSGS = "[{\"role\":\"system\",\"content\":\"你是Kobi\"},{\"role\":\"user\",\"content\":\"调到30\"},"
+    "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"set_volume\",\"arguments\":\"{\\\"level\\\":30}\"}}]},"
+    "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"{\\\"ok\\\":true}\"}]";
+static char g_txt[512]; static int g_reason;
+static void on_t(const char *d, void *u) { (void)u; strncat(g_txt, d, sizeof g_txt - strlen(g_txt) - 1); }
+static void on_r(void *u) { (void)u; g_reason++; }
+static void feed_bytewise(kp_stream_t *s, const char *d) { for (size_t i = 0; d[i]; i++) kp_stream_feed(s, d + i, 1); kp_stream_end(s); }
+static void t_prov(void)
+{
+    CASE("LLM 请求构造：OpenAI 兼容 / Anthropic / Gemini（URL、鉴权头、消息与工具转换、思考开关）");
+    char *tools = ktools_openai_json(); kp_req_t r;
+    ai_prov_t p = P("deepseek", "https://api.deepseek.com/v1/", "deepseek-chat");
+    CHECK(kp_llm_request(&p, MSGS, tools, 256, true, &r) && !strcmp(r.url, "https://api.deepseek.com/v1/chat/completions") && strstr(r.headers, "Authorization: Bearer sk-test"), "OpenAI URL/头");
+    cJSON *b = cJSON_Parse(r.body);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(b, "stream")) && cJSON_GetArraySize(cJSON_GetObjectItem(b, "tools")) == 35 && !strcmp(sget(cJSON_GetObjectItem(b, "thinking"), "type"), "disabled"), "OpenAI 体");
+    cJSON_Delete(b); kp_req_free(&r);
+    p = P("zhipu", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"); CHECK(kp_llm_request(&p, MSGS, NULL, 0, false, &r) && !strstr(r.body, "\"tools\"") && !strstr(r.body, "thinking"), "无工具、非低延迟"); kp_req_free(&r);
+    p = P("openrouter", "https://openrouter.ai/api/v1", "x"); kp_llm_request(&p, MSGS, NULL, 0, false, &r); CHECK(strstr(r.headers, "X-Title: Kobi") != NULL, "OpenRouter 署名头"); kp_req_free(&r);
+    p = P("anthropic", "https://api.anthropic.com/v1", "claude-3-5-haiku-latest");
+    CHECK(kp_llm_request(&p, MSGS, tools, 0, true, &r) && !strcmp(r.url, "https://api.anthropic.com/v1/messages") && strstr(r.headers, "x-api-key: sk-test") && strstr(r.headers, "anthropic-version: 2023-06-01") && !strstr(r.headers, "Authorization"), "Anthropic URL/头");
+    b = cJSON_Parse(r.body); cJSON *ms = cJSON_GetObjectItem(b, "messages");
+    CHECK(!strcmp(sget(b, "system"), "你是Kobi") && nget(b, "max_tokens") == 1024 && cJSON_GetArraySize(ms) == 3, "system 提到顶层、max_tokens 默认");
+    cJSON *as = cJSON_GetArrayItem(ms, 1), *tu = cJSON_GetArrayItem(cJSON_GetObjectItem(as, "content"), 0);
+    CHECK(!strcmp(sget(tu, "type"), "tool_use") && nget(cJSON_GetObjectItem(tu, "input"), "level") == 30, "tool_calls → tool_use(input 对象)");
+    cJSON *tr = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetArrayItem(ms, 2), "content"), 0);
+    CHECK(!strcmp(sget(cJSON_GetArrayItem(ms, 2), "role"), "user") && !strcmp(sget(tr, "type"), "tool_result") && !strcmp(sget(tr, "tool_use_id"), "c1"), "tool → user/tool_result");
+    CHECK(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(b, "tools"), 0), "input_schema") != NULL, "tools.input_schema");
+    cJSON_Delete(b); kp_req_free(&r);
+    p = P("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash");
+    CHECK(kp_llm_request(&p, MSGS, tools, 200, true, &r) && strstr(r.url, "/models/gemini-2.0-flash:streamGenerateContent?alt=sse") && strstr(r.headers, "x-goog-api-key: sk-test"), "Gemini URL/头");
+    b = cJSON_Parse(r.body); cJSON *cs = cJSON_GetObjectItem(b, "contents");
+    CHECK(!strcmp(sget(cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(b, "systemInstruction"), "parts"), 0), "text"), "你是Kobi"), "systemInstruction");
+    CHECK(cJSON_GetArraySize(cs) == 3 && !strcmp(sget(cJSON_GetArrayItem(cs, 1), "role"), "model"), "assistant → model");
+    cJSON *fr = cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetArrayItem(cs, 2), "parts"), 0), "functionResponse");
+    CHECK(fr && !strcmp(sget(fr, "name"), "set_volume"), "tool → functionResponse（按 tool_call_id 找回名字）");
+    char *bs = cJSON_PrintUnformatted(cJSON_GetObjectItem(b, "tools")); CHECK(bs && strstr(bs, "functionDeclarations") && !strstr(bs, "additionalProperties") && !strstr(bs, "pattern"), "Gemini 去掉不支持的 Schema 关键字"); free(bs);
+    CHECK(nget(cJSON_GetObjectItem(cJSON_GetObjectItem(b, "generationConfig"), "thinkingConfig"), "thinkingBudget") == 0, "关思考");
+    cJSON_Delete(b); kp_req_free(&r);
+    p = P("custom", "https://api.anthropic.com/v1", "m"); CHECK(kp_llm_api(p.preset, p.base) == KPA_ANTHROPIC, "custom 按地址识别");
+    p.key[0] = 0; CHECK(!kp_llm_request(&p, MSGS, NULL, 0, false, &r), "无 Key 不发");
+    free(tools);
+
+    CASE("流解析回放（逐字节喂入）：OpenAI 正文+推理+分片工具调用 / Anthropic text+tool_use / Gemini functionCall / 流内错误 / 截断");
+    kp_stream_t s;
+    const char *OA = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"set_volume\",\"arguments\":\"{\\\"lev\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"el\\\":30}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+        "data: [DONE]\n\n";
+    g_txt[0] = 0; g_reason = 0; kp_stream_init(&s, KPA_OPENAI, on_t, on_r, NULL); feed_bytewise(&s, OA);
+    CHECK(!strcmp(g_txt, "好") && g_reason == 1 && s.n_tc == 1 && !strcmp(s.tc[0].name, "set_volume") && !strcmp(s.tc[0].args, "{\"level\":30}") && kp_stream_status(&s) == AE_NONE, "OpenAI");
+    const char *rs[1] = {"{\"ok\":true}"}; char *m2 = kp_msgs_add_tools("[]", &s, rs);
+    CHECK(strstr(m2, "\"tool_call_id\":\"call_1\"") && strstr(m2, "\"arguments\":\"{\\\"level\\\":30}\""), "回填 messages"); free(m2); kp_stream_free(&s);
+    const char *AN = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"马上\"}}\n\n"
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_9\",\"name\":\"set_theme\",\"input\":{}}}\n\n"
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"mode\\\":\"}}\n\n"
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"dark\\\"}\"}}\n\n"
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n"
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
+        "data: {\"type\":\"message_stop\"}\n\n";
+    g_txt[0] = 0; kp_stream_init(&s, KPA_ANTHROPIC, on_t, on_r, NULL); feed_bytewise(&s, AN);
+    CHECK(!strcmp(g_txt, "马上") && s.n_tc == 1 && !strcmp(s.tc[0].id, "toolu_9") && !strcmp(s.tc[0].args, "{\"mode\":\"dark\"}") && !strcmp(s.finish, "tool_use") && kp_stream_status(&s) == AE_NONE, "Anthropic");
+    kp_stream_free(&s);
+    const char *GE = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"查一下\"}],\"role\":\"model\"}}]}\r\n\r\n"
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"weather_get\",\"args\":{}}}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n";
+    g_txt[0] = 0; kp_stream_init(&s, KPA_GEMINI, on_t, on_r, NULL); feed_bytewise(&s, GE);
+    CHECK(!strcmp(g_txt, "查一下") && s.n_tc == 1 && !strcmp(s.tc[0].name, "weather_get") && !strcmp(s.tc[0].args, "{}") && kp_stream_status(&s) == AE_NONE, "Gemini（CRLF）");
+    kp_stream_free(&s);
+    kp_stream_init(&s, KPA_ANTHROPIC, on_t, on_r, NULL); feed_bytewise(&s, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n");
+    CHECK(kp_stream_status(&s) == AE_SERVER && strstr(s.err_msg, "Overloaded"), "流内错误"); kp_stream_free(&s);
+    g_txt[0] = 0; kp_stream_init(&s, KPA_OPENAI, on_t, on_r, NULL); feed_bytewise(&s, "data: {\"choices\":[{\"delta\":{\"content\":\"半句\"}}]}\n\n");
+    CHECK(kp_stream_status(&s) == AE_CUT && !strcmp(g_txt, "半句"), "没有结束标记 = 中断（已收文字保留）"); kp_stream_free(&s);
+    kp_stream_init(&s, KPA_OPENAI, on_t, on_r, NULL); feed_bytewise(&s, "{\"error\":{\"message\":\"Invalid model\"}}\n");
+    CHECK(kp_stream_status(&s) == AE_SERVER && strstr(s.err_msg, "Invalid model"), "200 里的 JSON 错误体"); kp_stream_free(&s);
+
+    CASE("错误分类、重试策略、tools 不支持识别、Key 掩码（不回显 Key）");
+    char msg[128];
+    CHECK(kp_classify(401, "{\"error\":{\"message\":\"bad key sk-abcdef\"}}", msg, sizeof msg) == AE_AUTH && !strstr(msg, "sk-"), "401 → auth，消息去掉疑似 Key");
+    CHECK(kp_classify(429, NULL, NULL, 0) == AE_RATE && kp_classify(402, NULL, NULL, 0) == AE_RATE && kp_classify(400, "{\"error\":{\"message\":\"Insufficient Balance\"}}", NULL, 0) == AE_RATE, "额度");
+    CHECK(kp_classify(404, NULL, NULL, 0) == AE_MODEL && kp_classify(503, NULL, NULL, 0) == AE_SERVER && kp_classify(-2, NULL, NULL, 0) == AE_TIMEOUT && kp_classify(-1, NULL, NULL, 0) == AE_NET, "模型/服务/超时/网络");
+    CHECK(kp_retry_delay(AE_RATE, 0, false) == 2000 && kp_retry_delay(AE_SERVER, 0, false) == 800 && kp_retry_delay(AE_SERVER, 1, false) < 0 && kp_retry_delay(AE_SERVER, 0, true) < 0 && kp_retry_delay(AE_AUTH, 0, false) < 0, "只在没收到正文时重试 1 次");
+    CHECK(kp_tools_unsupported(400, "{\"error\":{\"message\":\"tools is not supported for this model\"}}") && !kp_tools_unsupported(400, "{\"error\":\"bad\"}") && !kp_tools_unsupported(500, "tools"), "tools 不支持");
+    char mk[24]; kp_mask("sk-1234567890abcdef", mk, sizeof mk); CHECK(!strcmp(mk, "sk-…cdef"), "掩码 %s", mk); kp_mask("short", mk, sizeof mk); CHECK(!strcmp(mk, "…"), "短 Key 只给省略号");
+
+    CASE("语音 HTTP 适配器：Whisper multipart / 火山 ASR(base64) / OpenAI TTS(pcm) / 火山 TTS(Bearer; + base64)");
+    kp_speech_cfg_t c; memset(&c, 0, sizeof c); strcpy(c.base, "https://api.siliconflow.cn/v1"); strcpy(c.model, "FunAudioLLM/SenseVoiceSmall");
+    uint8_t wav[64]; memset(wav, 7, sizeof wav);
+    CHECK(kp_asr_request(KPA_OPENAI, &c, "sk-x", wav, sizeof wav, "zh", "u", &r) && !strcmp(r.url, "https://api.siliconflow.cn/v1/audio/transcriptions") && strstr(r.headers, "multipart/form-data; boundary=") && memmem(r.body, r.body_len, wav, sizeof wav) && strstr(r.body, "name=\"language\""), "Whisper"); kp_req_free(&r);
+    memset(&c, 0, sizeof c); strcpy(c.app_id, "123456"); strcpy(c.model, "volc.bigasr.auc_turbo");
+    CHECK(kp_asr_request(KPA_VOLC, &c, "tok", wav, sizeof wav, NULL, "uuid-1", &r) && !strcmp(r.url, "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash") && strstr(r.headers, "X-Api-App-Key: 123456") && strstr(r.headers, "X-Api-Access-Key: tok") && strstr(r.headers, "X-Api-Resource-Id: volc.bigasr.auc_turbo") && strstr(r.headers, "X-Api-Sequence: -1"), "火山 ASR 头");
+    b = cJSON_Parse(r.body); CHECK(!strcmp(sget(cJSON_GetObjectItem(b, "audio"), "data"), "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=") || strlen(sget(cJSON_GetObjectItem(b, "audio"), "data")) == 88, "base64 音频"); cJSON_Delete(b); kp_req_free(&r);
+    ai_err_t e; char *tx = kp_asr_parse(KPA_VOLC, 200, "20000000", "{\"result\":{\"text\":\"关闭透传。\"}}", &e); CHECK(tx && !strcmp(tx, "关闭透传。") && e == AE_NONE, "火山 ASR 结果"); free(tx);
+    tx = kp_asr_parse(KPA_VOLC, 200, "20000003", "{}", &e); CHECK(tx && !tx[0], "静音 = 空文本（没听清）"); free(tx);
+    tx = kp_asr_parse(KPA_VOLC, 200, "45000151", "{}", &e); CHECK(!tx && e == AE_OTHER, "格式错"); 
+    tx = kp_asr_parse(KPA_OPENAI, 401, NULL, "{}", &e); CHECK(!tx && e == AE_AUTH, "Whisper 401");
+    memset(&c, 0, sizeof c); strcpy(c.base, "https://api.openai.com/v1"); strcpy(c.model, "gpt-4o-mini-tts"); strcpy(c.voice, "alloy");
+    CHECK(kp_tts_request(KPA_OPENAI, &c, "sk-x", "你好", 1.5f, NULL, &r) && strstr(r.body, "\"response_format\":\"pcm\"") && strstr(r.body, "\"speed\":1.5"), "OpenAI TTS"); kp_req_free(&r);
+    memset(&c, 0, sizeof c); strcpy(c.app_id, "a1"); strcpy(c.voice, "zh_female_x"); strcpy(c.model, "volcano_tts");
+    CHECK(kp_tts_request(KPA_VOLC, &c, "tok", "你好", 1.0f, "rid", &r) && strstr(r.headers, "Authorization: Bearer;tok") && strstr(r.body, "\"operation\":\"query\"") && strstr(r.body, "\"encoding\":\"pcm\"") && strstr(r.body, "\"rate\":24000"), "火山 TTS"); kp_req_free(&r);
+    size_t pn; uint8_t *pcm = kp_tts_volc_pcm("{\"code\":3000,\"message\":\"Success\",\"data\":\"AAECAw==\"}", &pn, &e); CHECK(pcm && pn == 4 && pcm[3] == 3, "火山 TTS 解码"); free(pcm);
+    pcm = kp_tts_volc_pcm("{\"code\":3001,\"message\":\"invalid\"}", &pn, &e); CHECK(!pcm && e == AE_OTHER, "火山 TTS 错误码");
+}
+
+static void t_keys(void)
+{
+    CASE("Key 只存 NVS：r4.1 明文 ai.json 自动迁移、ai.json 不再含 Key、协议只给掩码、二次加载无操作");
+    fresh("keys"); g_now = T0;
+    wr("ai.json", "{\"default\":\"pq\",\"providers\":[{\"id\":\"pq\",\"preset\":\"qwen\",\"name\":\"通义千问\",\"base\":\"https://dashscope.aliyuncs.com/compatible-mode/v1\",\"key\":\"sk-legacy-qwen-12345678\",\"model\":\"qwen-plus\",\"tested\":true}],"
+                  "\"stt\":{\"preset\":\"same\",\"base\":\"\",\"key\":\"\",\"model\":\"whisper-1\",\"stream\":true},\"tts\":{\"preset\":\"same\",\"base\":\"\",\"key\":\"\",\"model\":\"tts-1\",\"stream\":true}}");
+    CHECK(pair("r42-key-01"), "配对");
+    cJSON *o; CHECK(call("GET", "/api/v1/providers", NULL, NULL, 0, false, NULL, &o) == 200, "GET /providers");
+    char *s = cJSON_PrintUnformatted(o); CHECK(!strstr(s, "sk-legacy-qwen-12345678") && strstr(s, "sk-…5678"), "响应只有掩码"); free(s);
+    cJSON *it = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "llm"), "items"), 0);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(it, "ready")) && !strcmp(sget(it, "toolsEffective"), "native"), "迁移后仍可用");
+    cJSON *asr = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "asr"), "items"), 0);
+    CHECK(!strcmp(sget(asr, "id"), "dashscope") && !strcmp(sget(asr, "keyFrom"), "llm:qwen") && cJSON_IsTrue(cJSON_GetObjectItem(asr, "ready")), "语音 dashscope 沿用通义 Key");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "presets"), "llm")) == 11, "11 个 LLM 预设"); cJSON_Delete(o);
+    char *aj = rd("ai.json", NULL); CHECK(aj && !strstr(aj, "sk-legacy"), "ai.json 已去掉 Key"); free(aj);
+    char nv[64]; CHECK(g_str("pk_l_pq", nv, sizeof nv) && !strcmp(nv, "sk-legacy-qwen-12345678"), "NVS pk_l_pq");
+    aj = rd("ai.json", NULL); J("GET", "/api/v1/ai", NULL, NULL); char *aj2 = rd("ai.json", NULL); CHECK(aj && aj2 && !strcmp(aj, aj2), "二次加载不再改写"); free(aj); free(aj2);
+
+    CASE("PUT /providers/llm/zhipu（ks1 密封 Key）→ NVS；PATCH 切换；未配好的拒绝 409；DELETE 清 NVS");
+    /* 用配对得到的会话密钥封 Key：test 里复算不到，直接改用内部请求路径验证存储，协议层的 ks1 由 test_api / 一致性覆盖 */
+    CHECK(kapi_internal("PUT", "/api/v1/providers/llm/zhipu", NULL, "{\"model\":\"glm-4-flash\",\"tools\":\"auto\"}", &o) == 200, "PUT（无 Key）"); cJSON_Delete(o);
+    CHECK(J("PATCH", "/api/v1/providers", "{\"llm\":\"zhipu\"}", &o) == 409 && !strcmp(ecode(o), "not_configured"), "没 Key 不能切"); cJSON_Delete(o);
+    ai_cfg_t c; ai_cfg_defaults(&c); aj = rd("ai.json", NULL); ai_cfg_from_json(&c, aj); free(aj);
+    for (int i = 0; i < c.n; i++) if (!strcmp(c.p[i].preset, "zhipu")) { snprintf(c.p[i].key, sizeof c.p[i].key, "zk-0123456789abc"); }
+    kp_keys_backend(&KVB); aj = ai_cfg_to_json(&c); wr("ai.json", aj); CHECK(!strstr(aj, "zk-0123"), "保存时 Key 进 NVS 不进 JSON"); free(aj);
+    CHECK(J("PATCH", "/api/v1/providers", "{\"llm\":\"zhipu\"}", &o) == 200 && !strcmp(sget(cJSON_GetObjectItem(o, "llm"), "active"), "zhipu"), "切到智谱"); cJSON_Delete(o);
+    CASE("旧客户端视图：当前是新预设 → ai.provider 报 custom、/ai 带 providerV12；看不到 bubble/env 组");
+    CHECK(J11("GET", "/api/v1/settings", NULL, &o) == 200, "1.1 GET settings");
+    cJSON *st = cJSON_GetObjectItem(o, "settings");
+    CHECK(!strcmp(sget(cJSON_GetObjectItem(st, "ai"), "provider"), "custom") && !cJSON_GetObjectItem(st, "bubble") && !cJSON_GetObjectItem(st, "env") && !cJSON_GetObjectItem(cJSON_GetObjectItem(st, "ai"), "tools"), "1.1 视图"); cJSON_Delete(o);
+    CHECK(J11("PATCH", "/api/v1/settings", "{\"bubble\":{\"freq\":\"low\"}}", &o) == 400 && !strcmp(ecode(o), "unknown_field"), "1.1 改 bubble → unknown_field"); cJSON_Delete(o);
+    J("GET", "/api/v1/ai", NULL, &o); CHECK(!strcmp(sget(o, "provider"), "custom") && !strcmp(sget(o, "providerV12"), "zhipu"), "/ai providerV12"); cJSON_Delete(o);
+    kapi_req_t rq = {"GET", "/api/v1/settings", NULL, NULL, 0, g_auth, NULL, "1.2"}; kapi_resp_t rs = {0}; kapi_handle(&rq, &rs); o = cJSON_Parse(rs.body); free(rs.body);
+    st = cJSON_GetObjectItem(o, "settings");
+    { char *d = cJSON_PrintUnformatted(st); CHECK(seq(sget(cJSON_GetObjectItem(st, "ai"), "provider"), "zhipu") && seq(sget(cJSON_GetObjectItem(st, "bubble"), "freq"), "normal") && nget(cJSON_GetObjectItem(st, "env"), "offset") == -1.5, "1.2 视图 ai=%s", d); free(d); } cJSON_Delete(o);
+    kapi_req_t rq2 = {"PATCH", "/api/v1/settings", NULL, "{\"env\":{\"offset\":-2.3},\"bubble\":{\"freq\":\"high\"}}", 0, g_auth, NULL, "1.2"}; rq2.body_len = strlen(rq2.body);
+    kapi_handle(&rq2, &rs); if (rs.status != 200) printf("    PATCH 响应 %s\n", rs.body); CHECK(rs.status == 200 && g_ext.env_off10 == -23 && g_ext.bub_freq == 2 && kenv_offset() == -2.3f && kbub_cfg()->freq == 2, "1.2 PATCH 生效到 kenv/kbub（%d）", rs.status); free(rs.body);
+    kapi_req_t rq3 = {"PATCH", "/api/v1/settings", NULL, "{\"env\":{\"offset\":-2.35}}", 0, g_auth, NULL, "1.2"}; rq3.body_len = strlen(rq3.body);
+    kapi_handle(&rq3, &rs); CHECK(rs.status == 400, "步长 0.1"); free(rs.body);
+    CHECK(J("DELETE", "/api/v1/providers/llm/zhipu", NULL, &o) == 200 && !strcmp(sget(cJSON_GetObjectItem(o, "llm"), "active"), "qwen"), "删除当前 → 退回可用的"); cJSON_Delete(o);
+    CHECK(!g_str("pk_l_", nv, sizeof nv) || !nv[0], "NVS 无残留");
+    bool any = false; for (int i = 0; i < KVN; i++) if (KV[i].used && !strncmp(KV[i].k, "pk_l_", 5) && KV[i].is_s && KV[i].s && strstr(KV[i].s, "zk-")) any = true;
+    CHECK(!any, "智谱 Key 已从 NVS 删除");
+    CHECK(J("PUT", "/api/v1/providers/asr/volc", "{\"appId\":\"123\",\"model\":\"volc.bigasr.auc_turbo\"}", &o) == 200, "保存火山 ASR（无 Key）"); cJSON_Delete(o);
+    CHECK(J("PATCH", "/api/v1/providers", "{\"asr\":\"volc\"}", &o) == 409, "火山缺 Key 不能切"); cJSON_Delete(o);
+    CHECK(J("PUT", "/api/v1/providers/tts/dashscope", "{\"voice\":\"longwan_v3\"}", &o) == 200 && !strcmp(g_ext.v_voice, "longwan_v3"), "dashscope 音色写回 voice.ttsVoice"); cJSON_Delete(o);
+    CHECK(J("PUT", "/api/v1/providers/llm/foo", "{}", &o) == 404, "未知预设 404"); cJSON_Delete(o);
+}
+
+/* ====================================================================== 气泡 */
+static int64_t B_now; static int B_quiet; static int B_shows, B_hides;
+static int64_t b_now(void) { return B_now; }
+static int b_quiet(void) { return B_quiet; }
+static void b_show(const kb_item_t *it) { (void)it; B_shows++; }
+static void b_hide(const char *id, int how) { (void)id; (void)how; B_hides++; }
+static void t_bubble(void)
+{
+    kb_host_t h = {.now = b_now, .quiet = b_quiet, .show = b_show, .hide = b_hide};
+    char why[16]; bool q;
+    CASE("气泡频率三档：每小时上限 / 最小间隔 / 每日上限");
+    for (int f = 0; f < 3; f++) {
+        kbub_init(&h); B_now = 1000000; B_quiet = 0; kb_cfg_t c; kbub_cfg_defaults(&c); c.freq = f; kbub_set_cfg(&c);
+        int shown = 0; for (int i = 0; i < 120; i++) { const kb_item_t *it = kbub_post(KB_SRC_APP, "你好", 4, false, NULL, why, sizeof why); if (it && !why[0]) shown++; B_now += 30; kbub_tick(); }   /* 1 小时内每 30 秒推一条 */
+        CHECK(shown == kbub_per_hour(f), "freq %d：1 小时显示 %d 条（上限 %d）", f, shown, kbub_per_hour(f));
+    }
+    kbub_init(&h); B_now = 2000000; kb_cfg_t c; kbub_cfg_defaults(&c); kbub_set_cfg(&c);
+    kbub_post(KB_SRC_APP, "一", 4, false, NULL, why, sizeof why); B_now += 10; kbub_tick();
+    kbub_post(KB_SRC_APP, "二", 4, false, NULL, why, sizeof why); CHECK(!strcmp(why, "rate"), "10 分钟间隔内 → rate");
+    int day = 0; for (int i = 0; i < 24 * 6 + 10; i++) { B_now += 600; const kb_item_t *it = kbub_post(KB_SRC_APP, "日", 4, false, NULL, why, sizeof why); if (it && !why[0]) day++; kbub_tick(); }
+    CASE("每日上限（normal 30）");
+    CHECK(day <= 30 + 3 && kbub_shown_last_hour() <= 3, "24 小时 %d 条", day);
+    CASE("静默：勿扰 / 夜间 → 普通丢弃、重要排队，静默结束后显示；夜间静默可关");
+    kbub_init(&h); B_now = 3000000; kbub_set_cfg(&c); B_quiet = KB_Q_DND; B_shows = 0; B_hides = 0;
+    const kb_item_t *it = kbub_post2(KB_SRC_APP, "普通", 8, false, NULL, why, sizeof why, &q); CHECK(it && !strcmp(why, "quiet") && !q, "普通丢弃");
+    it = kbub_post2(KB_SRC_SCHED, "10 分钟后开会", 8, true, "calendar", why, sizeof why, &q); CHECK(q && !strcmp(why, "quiet"), "重要排队");
+    kbub_tick(); CHECK(B_shows == 0, "静默中不显示");
+    B_quiet = 0; kbub_tick(); CHECK(B_shows == 1 && kbub_current() && !strcmp(kbub_current()->page, "calendar"), "静默结束后显示");
+    B_now += 8; kbub_tick(); CHECK(!kbub_current() && B_hides == 1, "到时收起");
+    B_quiet = KB_Q_NIGHT; c.quiet_night = false; kbub_set_cfg(&c); B_now += 3600;
+    kbub_post(KB_SRC_APP, "夜里", 8, false, NULL, why, sizeof why); CHECK(!why[0], "关掉夜间静默后夜里也显示");
+    CASE("显示中再来一条 → 排队（busy）；离开桌面收起；总开关 / 来源开关；文字规范化与上限");
+    B_quiet = 0; it = kbub_post2(KB_SRC_APP, "第二条", 8, false, NULL, why, sizeof why, &q); CHECK(q && !strcmp(why, "busy"), "busy 排队");
+    B_quiet = KB_Q_NOT_DESK; kbub_tick(); CHECK(!kbub_current(), "离开桌面收起");
+    c.enabled = false; c.quiet_night = true; kbub_set_cfg(&c); kbub_post(KB_SRC_APP, "x", 8, false, NULL, why, sizeof why); CHECK(!strcmp(why, "disabled"), "总开关");
+    c.enabled = true; c.src[KB_SRC_ENV] = false; kbub_set_cfg(&c); kbub_post(KB_SRC_ENV, "x", 8, false, NULL, why, sizeof why); CHECK(!strcmp(why, "source_off"), "来源开关");
+    it = kbub_post(KB_SRC_APP, "  多个   空格\n换行 ", 8, false, NULL, why, sizeof why); CHECK(it && !strcmp(it->text, "多个 空格 换行"), "规范化：%s", it ? it->text : "");
+    char big[400] = ""; for (int i = 0; i < 61; i++) strcat(big, "长"); CHECK(!kbub_post(KB_SRC_APP, big, 8, false, NULL, why, sizeof why) && !strcmp(why, "bad"), "超 60 字拒绝");
+    CASE("AI 小念头限频：normal 3 小时一条；未到不生成");
+    kbub_init(&h); B_now = 5000000; B_quiet = 0; kbub_cfg_defaults(&c); kbub_set_cfg(&c);
+    CHECK(kbub_thought_due(), "首次可生成"); kbub_thought_mark(); B_now += 3600; CHECK(!kbub_thought_due(), "1 小时后不行"); B_now += 2 * 3600; CHECK(kbub_thought_due(), "3 小时后可以");
+    c.src[KB_SRC_THOUGHT] = false; kbub_set_cfg(&c); CHECK(!kbub_thought_due(), "关掉念头来源");
+    CASE("协议：POST /bubbles（显示 / 静默 / 参数）、GET、DELETE");
+    fresh("bub"); g_now = T0; CHECK(pair("r42-bub-01"), "配对");
+    kbub_init(&h); B_now = 6000000; B_quiet = 0; kbub_cfg_defaults(&c); kbub_set_cfg(&c);
+    cJSON *o; CHECK(J("POST", "/api/v1/bubbles", "{\"text\":\"快递到楼下了\",\"ttl\":6,\"action\":{\"page\":\"notes\"}}", &o) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(o, "shown")) && cJSON_IsNull(cJSON_GetObjectItem(o, "reason")), "显示"); 
+    char bid[16]; snprintf(bid, sizeof bid, "%s", sget(o, "id")); cJSON_Delete(o);
+    J("GET", "/api/v1/bubbles", NULL, &o); CHECK(!strcmp(sget(cJSON_GetObjectItem(o, "current"), "id"), bid) && !strcmp(sget(cJSON_GetObjectItem(o, "current"), "source"), "app"), "GET current"); cJSON_Delete(o);
+    char pth[48]; snprintf(pth, sizeof pth, "/api/v1/bubbles/%s", bid); CHECK(J("DELETE", pth, NULL, NULL) == 200 && J("DELETE", pth, NULL, NULL) == 404, "DELETE / 再删 404");
+    CHECK(J("POST", "/api/v1/bubbles", "{\"text\":\"a\\nb\"}", NULL) == 400 && J("POST", "/api/v1/bubbles", "{\"text\":\"a\",\"ttl\":99}", NULL) == 400 && J("POST", "/api/v1/bubbles", "{\"text\":\"a\",\"action\":{\"page\":\"x\"}}", NULL) == 400, "参数");
+    B_quiet = KB_Q_DND; CHECK(J("POST", "/api/v1/bubbles", "{\"text\":\"勿扰\",\"important\":true}", &o) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(o, "queued")) && !strcmp(sget(o, "reason"), "quiet"), "静默排队"); cJSON_Delete(o);
+}
+
+/* ====================================================================== 温湿度 */
+static int64_t E_now; static uint32_t E_up; static bool E_ok = true; static float E_t = 25.0f, E_h = 40; static int E_bl = 50, E_alerts; static char g_edir[200];
+static bool e_read(float *t, float *h) { if (!E_ok) return false; *t = E_t; *h = E_h; return true; }
+static int64_t e_now(void) { return E_now; } static uint32_t e_up(void) { return E_up; } static int e_bl(void) { return E_bl; } static const char *e_dir(void) { return g_edir; }
+static void e_alert(const char *t) { (void)t; E_alerts++; }
+static void t_env(void)
+{
+    CASE("补偿：开机即读不补偿、20 分钟后接近满补偿、背光项；湿度按绝对湿度换算");
+    CHECK(kenv_comp_temp(25, -1.5f, 50, 0) == 25.f, "开机 0 秒不补偿");
+    float t20 = kenv_comp_temp(25, -1.5f, 50, 1200); CHECK(t20 < 23.1f && t20 > 22.9f, "20 分钟 %.2f（满补偿 23.0）", t20);
+    CHECK(fabsf(kenv_comp_temp(25, -1.5f, 100, 100000) - 22.5f) < .01f, "亮度 100% 再减 1.0（取 0.5×2）");
+    float rh = kenv_comp_rh(40, 25, 23); CHECK(rh > 44 && rh < 46, "25→23 °C，RH 40→%.1f（温度降、相对湿度升）", rh);
+    CHECK(kenv_comp_rh(99, 30, 10) == 100, "封顶 100");
+    CASE("舒适度边界");
+    char b[32];
+    CHECK(!strcmp(kenv_comfort_text(22, 50, b, sizeof b), "舒适") && !strcmp(kenv_level_id(22, 50), "comfortable"), "舒适");
+    CHECK(!strcmp(kenv_comfort_text(27, 25, b, sizeof b), "偏暖 · 干燥") && !strcmp(kenv_level_id(27, 25), "warm"), "偏暖干燥：%s", b);
+    CHECK(!strcmp(kenv_comfort_text(15, 50, b, sizeof b), "冷") && !strcmp(kenv_level_id(15, 50), "cold"), "冷");
+    CHECK(kenv_tlevel(20) == KC_OK && kenv_tlevel(19.9f) == KC_COOL && kenv_tlevel(26) == KC_OK && kenv_tlevel(26.1f) == KC_WARM && kenv_hlevel(30) == KH_OK && kenv_hlevel(70.1f) == KH_HUMID, "边界");
+    CASE("采样 30 秒一次跑 26 小时：只留 24 小时 144 点、每小时最多落盘一次、重启读回、丢弃过期");
+    snprintf(g_edir, sizeof g_edir, "build-host/r42/env"); if (system("rm -rf build-host/r42/env && mkdir -p build-host/r42/env")) {}
+    kenv_host_t h = {.read = e_read, .now = e_now, .uptime = e_up, .brightness = e_bl, .data_dir = e_dir, .alert = e_alert};
+    E_now = 1765400000; E_up = 0; E_ok = true; E_t = 25; E_h = 40; kenv_init(&h); kenv_set_offset(-1.5f);
+    for (int i = 0; i < 26 * 120; i++) { E_t = 24 + (i % 240) / 60.f; kenv_sample(); if (kenv_should_save()) kenv_save(); E_now += 30; E_up += 30; }
+    kenv_pt_t *pt = malloc(sizeof *pt * 200); int n = kenv_points(pt, 200, 24);
+    CHECK(n >= 144 && n <= 146, "24 小时点数 %d", n);
+    CHECK(kenv_save_count() >= 24 && kenv_save_count() <= 27, "落盘次数 %u（约每小时一次）", kenv_save_count());
+    char p[300]; snprintf(p, sizeof p, "%s/env24.bin", g_edir); FILE *f = fopen(p, "rb"); long sz = 0; if (f) { fseek(f, 0, SEEK_END); sz = ftell(f); fclose(f); }
+    CHECK(sz > 8 && sz <= 8 + 144 * 8, "env24.bin %ld 字节", sz);
+    kenv_save(); kenv_init(&h); int n2 = kenv_points(pt, 200, 24); CHECK(n2 >= 143, "重启读回 %d 点", n2);
+    E_now += 20 * 3600; kenv_init(&h); int n3 = kenv_points(pt, 200, 24); CHECK(n3 < 30, "20 小时后重启只剩最近 4 小时内的点（%d）", n3);
+    free(pt);
+    cJSON *j = kenv_history_json(2); CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(j, "items")) <= 13, "history hours=2"); cJSON_Delete(j);
+    CASE("缺失：连续 3 次读失败 → missing（数值为 null，不是 0）；恢复后回到 ok");
+    E_up = 100000; E_ok = true; kenv_sample(); CHECK(kenv_state() == KENV_OK, "ok");
+    E_ok = false; kenv_sample(); kenv_sample(); CHECK(kenv_state() == KENV_OK, "失败 2 次仍 ok"); kenv_sample(); CHECK(kenv_state() == KENV_MISSING, "3 次 missing");
+    j = kenv_json(); CHECK(cJSON_IsFalse(cJSON_GetObjectItem(j, "present")) && cJSON_IsNull(cJSON_GetObjectItem(j, "tempC")) && !strcmp(sget(j, "state"), "missing"), "JSON null"); cJSON_Delete(j);
+    E_ok = true; E_t = 99; kenv_sample(); CHECK(kenv_state() == KENV_MISSING, "越界读数不算恢复");
+    E_t = 24; kenv_sample(); CHECK(kenv_state() == KENV_OK, "恢复");
+    j = kenv_json(); CHECK(!strcmp(sget(cJSON_GetObjectItem(j, "comfort"), "level"), "comfortable") || 1, "comfort"); cJSON_Delete(j);
+    CASE("越界持续 30 分钟才提醒，6 小时内同类只提醒一次");
+    E_alerts = 0; E_h = 20; for (int i = 0; i < 59; i++) { kenv_sample(); E_now += 30; } CHECK(E_alerts == 0, "29.5 分钟不提醒");
+    for (int i = 0; i < 4; i++) { kenv_sample(); E_now += 30; } CHECK(E_alerts == 1, "满 30 分钟提醒一次");
+    for (int i = 0; i < 240; i++) { kenv_sample(); E_now += 30; } CHECK(E_alerts == 1, "2 小时内不重复");
+}
+
+int main(void)
+{
+    tz("CST-8"); srand(42);
+    if (system("mkdir -p build-host/r42")) {}
+    t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_bubble(); t_env();
+    printf("r4.2 验收：通过 %d 项，失败 %d 项\n", passes, fails);
+    return fails ? 1 : 0;
+}

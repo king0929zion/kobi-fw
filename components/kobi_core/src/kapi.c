@@ -292,7 +292,7 @@ static const kf_t F[] = {
 #define NF ((int)(sizeof F / sizeof F[0]))
 static const char *const GROUPS[] = {"device", "display", "kobi", "clock", "ai", "voice", "memory", "notify", "sched", "weather", "bubble", "env"};   /* r4.2：最后两组只对 1.2 客户端 */
 #define NG_OLD 10
-#define NG 10
+#define NG ((int)(sizeof GROUPS / sizeof GROUPS[0]))
 static bool s_v12 = true;   /* 当前请求是 1.2 客户端（设备内部、快照计算时为 true） */
 static bool group_ok(const char *g) { for (int i = 0; i < (s_v12 ? NG : NG_OLD); i++) if (!strcmp(GROUPS[i], g)) return true; return false; }
 static void *fptr(const kf_t *f) { return (char *)(f->w == W_SET ? (void *)H->set : (void *)H->ext) + f->off; }
