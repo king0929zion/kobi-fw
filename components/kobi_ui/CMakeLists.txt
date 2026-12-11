@@ -1,6 +1,12 @@
 file(GLOB UI_SRCS "src/*.c" "fonts/*.c" "assets/*.c")
+# r4.2：tools/res_fonts.txt 列出的大字库打进 res 分区（tools/gen_res.py），不再编进应用镜像
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../tools/res_fonts.txt" RES_FONTS REGEX "^kobi_font_")
+foreach(f ${RES_FONTS})
+    list(REMOVE_ITEM UI_SRCS "${CMAKE_CURRENT_LIST_DIR}/fonts/${f}.c")
+endforeach()
 idf_component_register(SRCS ${UI_SRCS}
                        INCLUDE_DIRS "include" "src"
-                       REQUIRES lvgl__lvgl kobi_core kobi_voice json)
+                       REQUIRES lvgl__lvgl kobi_core kobi_voice json
+                       PRIV_REQUIRES mbedtls)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC LV_LVGL_H_INCLUDE_SIMPLE=1)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-format-truncation -Wno-missing-field-initializers -Wno-error -Wno-misleading-indentation -Wno-error=format-truncation)

@@ -11,7 +11,8 @@ inc=['-I'+os.path.join(ROOT,'sim'),'-I'+LV,'-I'+os.path.join(ROOT,'components/ko
      '-I'+os.path.join(ROOT,'components/kobi_core/include'),'-I'+os.path.join(ROOT,'components/kobi_voice/include'),'-I'+IDF+'/components/json/cJSON']
 flags=[OPT,'-g0','-fno-sanitize=undefined','-DLV_CONF_INCLUDE_SIMPLE=1','-DLV_LVGL_H_INCLUDE_SIMPLE=1','-DKOBI_SIM=1','-w']
 srcs=[f for f in glob.glob(LV+'/src/**/*.c',recursive=True)]
-srcs+=glob.glob(ROOT+'/components/kobi_ui/src/*.c')+glob.glob(ROOT+'/components/kobi_ui/fonts/*.c')+glob.glob(ROOT+'/components/kobi_ui/assets/*.c')
+RES=[l.strip() for l in open(os.path.join(ROOT,'tools/res_fonts.txt'),encoding='utf8') if l.startswith('kobi_font_')]
+srcs+=glob.glob(ROOT+'/components/kobi_ui/src/*.c')+[f for f in glob.glob(ROOT+'/components/kobi_ui/fonts/*.c') if os.path.basename(f)[:-2] not in RES]+glob.glob(ROOT+'/components/kobi_ui/assets/*.c')
 srcs+=glob.glob(ROOT+'/components/kobi_core/src/*.c')+glob.glob(ROOT+'/components/kobi_voice/src/*.c')+[IDF+'/components/json/cJSON/cJSON.c']+glob.glob(ROOT+'/sim/*.c')+[ROOT+'/tests/kv_port_posix.c']
 def obj(s): return os.path.join(OUT,s.replace(ROOT,'').replace('/workspace','').strip('/').replace('/','_')+'.o')
 def comp(s):
@@ -20,6 +21,8 @@ def comp(s):
     if os.path.exists(o) and os.path.getmtime(o)>os.path.getmtime(s) and '/fonts/' in s: return o,None
     r=subprocess.run([CC,'-c']+flags+inc+[s,'-o',o],capture_output=True,text=True)
     return o,(r.stderr if r.returncode else None)
+# r4.2：字库在资源包里（与设备同一个 gen_res.py）
+subprocess.run([sys.executable,os.path.join(ROOT,'tools/gen_res.py'),os.path.join(ROOT,'components/kobi_ui/fonts'),os.path.join(OUT,'kobi-res.bin'),'--ver','1','--tag','r4.2'],check=True)
 errs=[]
 with cf.ThreadPoolExecutor(int(os.environ.get('J','3'))) as ex:
     res=list(ex.map(comp,srcs))

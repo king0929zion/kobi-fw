@@ -586,6 +586,17 @@ bool hal_data_format(void)
 }
 const char *hal_sd_dir(void) { return bsp_sdcard_acquire() == ESP_OK ? BSP_SD_MOUNT_POINT : NULL; }
 void hal_sd_release(void) { bsp_sdcard_release(); }
+/* r4.2：res 分区（data, 0x40）整块 mmap 成只读数据，字库就地使用；映射常驻不释放 */
+void hal_res_map(const uint8_t **base, size_t *len)
+{
+    *base = NULL; *len = 0;
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "res");
+    if (!p) { ESP_LOGE(TAG, "没有 res 分区（分区表不是 r4.2？）"); return; }
+    const void *ptr = NULL; esp_partition_mmap_handle_t h;
+    esp_err_t r = esp_partition_mmap(p, 0, p->size, ESP_PARTITION_MMAP_DATA, &ptr, &h);
+    if (r != ESP_OK) { ESP_LOGE(TAG, "res 分区映射失败 %s", esp_err_to_name(r)); return; }
+    *base = (const uint8_t *)ptr; *len = p->size;
+}
 void hal_storage_info(hal_storage_t *o)
 {
     memset(o, 0, sizeof *o);

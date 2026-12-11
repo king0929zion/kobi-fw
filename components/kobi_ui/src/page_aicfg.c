@@ -243,6 +243,20 @@ static void test_got(int status, const char *body, size_t len, void *ud)
     void (*then)(bool) = s_test_then; s_test_then = NULL;
     if (then) then(ok);
 }
+static int s_ping_err;
+static void ping_cb(const char *delta, bool done, int err, void *ud)
+{
+    (void)delta; (void)ud;
+    if (!done) return;
+    F.busy = false;
+    bool ok = err == 0;
+    static const char *const R[] = {"", "Key 无效", "请求太频繁或额度不足", "超时", "无法连接", "服务端错误", "模型不存在", "连接中断", "回复过长", "请求被拒绝"};
+    char m[64]; if (ok) snprintf(m, sizeof m, "连接成功"); else snprintf(m, sizeof m, "连接失败：%s", err > 0 && err < 10 ? R[err] : "未知错误");
+    F.prov.tested = ok;
+    if (F.ov || F.as_page) set_msg(m);
+    void (*then)(bool) = s_test_then; s_test_then = NULL;
+    if (then) then(ok);
+}
 static void run_test(void (*then)(bool))
 {
     char base[160], key[200];
@@ -251,6 +265,12 @@ static void run_test(void (*then)(bool))
     if (F.busy) return;
     F.busy = true; s_test_then = then;
     set_msg("正在测试…");
+    if (F.kind == F_PROV && kp_llm_api(F.prov.preset, F.prov.base) != KPA_OPENAI) {
+        /* r4.2：Anthropic / Gemini 原生接口没有 Bearer 的 /models：发一条 1 token 的请求（经 kprov，与聊天同一路径） */
+        s_ping_err = 0;
+        hal_llm_async(&F.prov, "[{\"role\":\"user\",\"content\":\"ping\"}]", NULL, 1, true, ping_cb, NULL, NULL);
+        return;
+    }
     char url[220]; ai_join_url(url, sizeof url, base, "/models");
     hal_http_get_auth_async(url, key, test_got, NULL);
 }
@@ -299,6 +319,7 @@ static void del_yes(bool y, void *ud)
 }
 static void del_cb(lv_event_t *e) { (void)e; kui_confirm("删除这个配置？", "", "删除", true, del_yes, NULL); }
 
+static void tools_seg_cb(int i) { F.prov.tools = (uint8_t)i; F.prov.tools_fb = 0; }
 /* ---- 绘制 ---- */
 static void chip_cb(lv_event_t *e)
 {
@@ -345,7 +366,12 @@ static void form_draw(void)
         field("名称", F.prov.name, NULL, false, FLD_NAME, NULL, NULL);
         field("Base URL", F.prov.base, "https://…/v1", false, FLD_BASE, NULL, NULL);
         field("API Key", F.prov.key, NULL, true, FLD_KEY, NULL, NULL);
-        field("模型 ID", F.prov.model, NULL, false, FLD_MODEL, "获取列表", list_cb);
+        field("模型 ID", F.prov.model, NULL, false, FLD_MODEL, kp_llm_api(F.prov.preset, F.prov.base) == KPA_OPENAI ? "获取列表" : NULL, list_cb);
+        /* r4.2：工具调用（function calling）：自动 = 先用原生 tools，模型不支持时自动改文本降级；开 = 总用原生；关 = 不让模型调用工具 */
+        lv_obj_t *tl = kui_label(F.body, F.prov.tools_fb && F.prov.tools == 0 ? "工具调用（此模型不支持原生工具，已用文本方式）" : "工具调用", F_BODY_S, T.on_surface_var);
+        lv_obj_set_width(tl, lv_pct(100)); lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_left(tl, 4, 0);
+        static const char *const TL[] = {"自动", "开", "关"};
+        kui_seg(F.body, TL, NULL, 3, F.prov.tools <= 2 ? F.prov.tools : 0, 30, tools_seg_cb);
     } else {
         bool same = !strcmp(F.voice.preset, "same");
         if (!same) {   /* 「同对话服务」= 原型「浏览器内置」的位置：只有开关，模型用预设（whisper-1 / tts-1） */

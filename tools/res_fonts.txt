@@ -1,0 +1,18 @@
+# r4.2 资源分区：从应用镜像移到 res 分区的字库（gen_res.py 打包；固件 kres.c 开机映射）。
+# 只放含中文的大字库；纯数字 / 计算器的小字库（d*/l76/r26/r28/w22b/b17d/b20d）留在应用里（缺资源时时钟、数字照常显示）。
+kobi_font_b10
+kobi_font_b11
+kobi_font_b12
+kobi_font_b13
+kobi_font_b14
+kobi_font_b15
+kobi_font_b16
+kobi_font_b20
+kobi_font_r11
+kobi_font_r12
+kobi_font_r13
+kobi_font_r15
+kobi_font_r15x
+kobi_font_r16
+kobi_font_r16x
+kobi_font_r20

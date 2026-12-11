@@ -77,6 +77,8 @@ int  hal_ble_bonded(char (*addrs)[18], int max);
 /* status：HTTP 状态；-1 网络失败；-2 响应超出预算（r3） */
 typedef void (*hal_http_cb_t)(int status, const char *body, size_t len, void *ud);
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud);
+/* r4.2 资源分区：把 res 分区映射进地址空间（设备 esp_partition_mmap，只读、不占 RAM；模拟器读文件）。失败 *base=NULL */
+void hal_res_map(const uint8_t **base, size_t *len);
 /* 带 Authorization: Bearer 的 GET（模型列表 / 测试连接） */
 void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud);
 

@@ -103,6 +103,12 @@ bool kvui_build_cfg(kv_config_t *c)
         if (ti > 0) { const kp_speech_cfg_t *x = &sp->t[ti]; kp_speech_ready(sp, &g_ai, KP_TTS, sp->tts, c->tts_key, sizeof c->tts_key, kf, sizeof kf);
             snprintf(c->tts_base, sizeof c->tts_base, "%s", x->base); snprintf(c->tts_model, sizeof c->tts_model, "%s", x->model);
             snprintf(c->tts_voice, sizeof c->tts_voice, "%s", x->voice); snprintf(c->tts_app, sizeof c->tts_app, "%s", x->app_id); }
+        /* dashscope 自己的 Key（App 或「识别服务」里单独填的）优先于沿用通义千问的 Key */
+        if (c->asr_api == KV_SP_DASHSCOPE || c->tts_api == KV_SP_DASHSCOPE || c->set.mode != KV_MODE_PIPE) {
+            char k[200] = ""; kp_key_get(KP_ASR, "dashscope", k, sizeof k); if (!k[0]) kp_key_get(KP_TTS, "dashscope", k, sizeof k);
+            if (k[0]) snprintf(c->ds_key, sizeof c->ds_key, "%s", k);
+            memset(k, 0, sizeof k);
+        }
         free(sp);
     }
     c->max_tokens = g_set.max_tokens > 0 ? g_set.max_tokens : 400;
@@ -288,6 +294,9 @@ static void cont_sw(lv_event_t *e) { (void)e; g_kvset.continuous = !g_kvset.cont
 static void key_row(lv_event_t *e) { (void)e; nav_go(&PAGE_MODELS, NULL, VIA_SUB); }
 /* 三段式的对话模型 = AI 服务里的默认模型：DeepSeek 与 Qwen 在「默认模型」页切换（不擅自自动切换） */
 static void chat_row(lv_event_t *e) { (void)e; nav_go(&PAGE_DEFMODEL, NULL, VIA_SUB); }
+extern const char *kvui_speech_label(int kind, bool *ready);   /* page_speech.c */
+static void asr_row(lv_event_t *e) { (void)e; nav_go(&PAGE_SPPROV, (void *)(intptr_t)KP_ASR, VIA_SUB); }
+static void tts_row(lv_event_t *e) { (void)e; nav_go(&PAGE_SPPROV, (void *)(intptr_t)KP_TTS, VIA_SUB); }
 static void test_cb(lv_event_t *e)
 {
     (void)e;
@@ -378,18 +387,27 @@ static void vc_draw(void)
     sec(s_body, S(KS_MODE));
     kui_seg(s_body, L, NULL, 2, g_kvset.mode == KV_MODE_REALTIME, 34, mode_cb);
     bool ds = kvui_ds_ready();
-    info_row(s_body, S(KS_KEY), ds ? S(KS_KEY_SET) : S(KS_NOCFG), !ds, key_row);
     char v[96];
     if (g_kvset.mode == KV_MODE_PIPE) {
-        info_row(s_body, S(KS_STT), KV_STT_MODELS[0].name, false, NULL);
+        /* r4.2：识别 / 合成各自选供应商（PAGE_SPPROV）；百炼 Key 行只在用到 dashscope 时显示 */
+        bool ar, tr_; const char *an = kvui_speech_label(KP_ASR, &ar), *tn = kvui_speech_label(KP_TTS, &tr_);
+        kp_speech_t *sp = (kp_speech_t *)malloc(sizeof *sp); bool uses_ds = true, tts_ds = true;
+        if (sp) { kvui_speech_load(sp); tts_ds = !strcmp(sp->tts, "dashscope"); uses_ds = !strcmp(sp->asr, "dashscope") || tts_ds; free(sp); }
+        if (uses_ds) info_row(s_body, S(KS_KEY), ds ? S(KS_KEY_SET) : S(KS_NOCFG), !ds, key_row);
+        snprintf(v, sizeof v, "%s%s", an, ar ? "" : " · 未配置");
+        info_row(s_body, S(KS_STT), v, !ar, asr_row);
         const ai_prov_t *p = ai_cfg_default(&g_ai);
         if (p) snprintf(v, sizeof v, "%s · %s", p->name, p->model); else snprintf(v, sizeof v, "%s", S(KS_NOCFG));
         info_row(s_body, S(KS_CHAT), v, !p, chat_row);
-        info_row(s_body, S(KS_TTS), KV_TTS_MODELS[0].name, false, NULL);
-        sec(s_body, S(KS_VOICE));
-        lv_obj_t *w = chips(s_body);
-        for (int i = 0; i < KV_TTS_VOICE_N; i++) kui_chip(w, KV_TTS_VOICES[i].name, !strcmp(g_kvset.tts_voice, KV_TTS_VOICES[i].id), voice_pick, (void *)(intptr_t)i);
+        snprintf(v, sizeof v, "%s%s", tn, tr_ ? "" : " · 未配置");
+        info_row(s_body, S(KS_TTS), v, !tr_, tts_row);
+        if (tts_ds) {
+            sec(s_body, S(KS_VOICE));
+            lv_obj_t *w = chips(s_body);
+            for (int i = 0; i < KV_TTS_VOICE_N; i++) kui_chip(w, KV_TTS_VOICES[i].name, !strcmp(g_kvset.tts_voice, KV_TTS_VOICES[i].id), voice_pick, (void *)(intptr_t)i);
+        }
     } else {
+        info_row(s_body, S(KS_KEY), ds ? S(KS_KEY_SET) : S(KS_NOCFG), !ds, key_row);
         sec(s_body, S(KS_RT_MODEL));
         lv_obj_t *w = chips(s_body);
         for (int i = 0; i < KV_RT_MODEL_N; i++) kui_chip(w, KV_RT_MODELS[i].name, !strcmp(g_kvset.rt_model, KV_RT_MODELS[i].id), rtm_pick, (void *)(intptr_t)i);

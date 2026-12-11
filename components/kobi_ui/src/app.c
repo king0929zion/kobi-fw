@@ -1,5 +1,6 @@
 /* 系统入口：设置加载、主题、开机动画、熄屏/唤醒、通知横幅 */
 #include "kui.h"
+#include "kres.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -212,8 +213,17 @@ void kui_boot_hold(float p)
 }
 
 /* ---------------- 入口 ---------------- */
+static void res_warn(lv_timer_t *t)
+{
+    (void)t;
+    static const char *const L[] = {"确认"}; static const btn_style_t S[] = {BTN_PTONAL};
+    lv_obj_t *d = kui_dialog("字库资源缺失或损坏", "请用电脑重新刷写资源分区。", L, S, 1, NULL, NULL);
+    kui_dialog_show(d);
+}
 void kui_start(void)
 {
+    /* r4.2：最先装资源分区里的字库（之后创建的任何文字都要用到）；缺失 / 损坏时装内置降级字体，开机后提示 */
+    { const uint8_t *rb = NULL; size_t rl = 0; hal_res_map(&rb, &rl); kres_load(rb, rl); }
     kobi_settings_load(&g_set, &KV);
     s_saved = g_set;
     hal_time_set_tz(g_set.tz);
@@ -246,4 +256,5 @@ void kui_start(void)
     tools_service_start();      /* 计时器 / 番茄钟：开机即用 RTC 恢复 */
     calendar_service_start();   /* 日程提醒：开机即检查，不必先打开日历 */
     if (hal_data_readonly()) kui_notify(NK_SYS, "storage", "数据分区异常", "已停止写入以保护原有数据，可在 关于设备 处理", "about", 0);
+    if (kres_status() != KRES_OK) { lv_timer_t *t = lv_timer_create(res_warn, 1200, NULL); lv_timer_set_repeat_count(t, 1); }
 }

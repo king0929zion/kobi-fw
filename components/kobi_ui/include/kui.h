@@ -269,6 +269,7 @@ bool kui_demo_on(void);
 /* r3 新页面 */
 extern const kui_page_def_t PAGE_VOICECHAT;   /* r4 语音对话 */
 extern const kui_page_def_t PAGE_ENV;         /* r4.2 温湿度 */
+extern const kui_page_def_t PAGE_SPPROV;      /* r4.2 语音供应商（param = KP_ASR / KP_TTS） */
 void env_page_refresh(void);
 extern const kui_page_def_t PAGE_ALARMS;      /* r4.0 闹钟 */
 extern const kui_page_def_t PAGE_SELFTEST, PAGE_BACKUP, PAGE_PROVISION, PAGE_WEBMGR, PAGE_VMEMO, PAGE_DIAG, PAGE_ADVANCED, PAGE_WIFI_SAVED, PAGE_DECO;

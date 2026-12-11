@@ -181,6 +181,14 @@ void hal_tts_async(const hal_ai_cfg_t *c, const char *v, const char *t, float sp
 void hal_tts_stop(void) {}
 bool hal_tts_playing(void) { return false; }
 
+/* r4.2：模拟器把资源包文件读进内存（与设备同一套 kres 装载代码）。KOBI_RES 环境变量可改路径；不存在 = 模拟缺资源 */
+void hal_res_map(const uint8_t **base, size_t *len)
+{
+    *base = NULL; *len = 0;
+    const char *p = getenv("KOBI_RES"); if (!p) p = "build-sim/kobi-res.bin";
+    size_t n = 0; char *b = slurp(p, &n);
+    if (b) { *base = (const uint8_t *)b; *len = n; }
+}
 void hal_storage_info(hal_storage_t *o)
 {
     memset(o, 0, sizeof *o);
