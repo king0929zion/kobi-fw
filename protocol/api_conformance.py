@@ -125,7 +125,7 @@ def v12():
     step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == ["dashscope", "openai", "volc"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
     st, j = req("GET", "/api/v1/capabilities")
     step("旧客户端 capabilities 不含 1.2", st, j, 200, lambda j: "tools" not in j["features"] and "bubble.freq" not in j["enums"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""])
-    st, j = r("GET", "/api/v1/info"); step("info fw r4.2", st, j, 200, lambda j: j["fw"] == "r4.2")
+    st, j = r("GET", "/api/v1/info"); step("info fw r4.3", st, j, 200, lambda j: j["fw"] == "r4.3")
     # §6.1 设置
     d12 = spec.default_settings(True)
     st, j = r("GET", "/api/v1/settings")
@@ -222,12 +222,74 @@ def v12():
     st, j = r("GET", "/api/v1/ota/source"); step("OTA 更新源", st, j, 200, lambda j: j["url"].startswith("https://") and isinstance(j["isDefault"], bool))
     st, j = r("PUT", "/api/v1/ota/source", {"url": "http://example.com/m.json"}); step("OTA 更新源必须 https", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "url")
 
+V13H = {"X-Kobi-Proto": "1.3"}
+def v13():
+    """协议 v1.3（CHANGES-r4.3.md）：版本与能力、power 组与新字段可见性、/power、/kobi/mood、/persona/preview、/chats、/coredump 扩展"""
+    def r(m, p, body=None, headers=None): return req(m, p, body, headers={**V13H, **(headers or {})})
+    # §1 能力
+    st, j = r("GET", "/api/v1/capabilities")
+    step("1.3 capabilities features", st, j, 200, lambda j: all(j["features"].get(k) is True for k in ("power", "persona", "chats", "chatSummary", "mood")) and isinstance(j["features"].get("coredumpUpload"), bool))
+    step("1.3 capabilities limits", st, j, 200, lambda j: {k: j["limits"].get(k) for k in ("chatSessions", "chatMessagesPerSession", "chatBytes", "chatSearchMax", "summaryMaxChars")} == {"chatSessions": 24, "chatMessagesPerSession": 60, "chatBytes": 1572864, "chatSearchMax": 50, "summaryMaxChars": 400})
+    step("1.3 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["power.dimAfterMin"] == [0, 1, 2, 5, 10] and j["enums"]["power.nightWakeSec"] == [15, 30, 60] and j["enums"]["kobi.speechStyle"] == ["natural", "brief", "playful", "formal", "classical"] and j["enums"]["kobi.moodLevel"] == ["low", "normal", "high"])
+    st, j = req("GET", "/api/v1/capabilities", headers=V12H)
+    step("1.2 客户端 capabilities 不含 1.3", st, j, 200, lambda j: "power" not in j["features"] and "chats" not in j["features"] and "chatSessions" not in j["limits"] and "power.dimAfterMin" not in j["enums"])
+    # §2/§3/§5/§6 设置
+    d13 = spec.default_settings(3)
+    st, j = r("GET", "/api/v1/settings")
+    step("1.3 settings power 组与新字段默认值", st, j, 200, lambda j: set(j["settings"]) == set(spec.groups(3)) and j["settings"]["power"] == d13["power"]
+         and all(j["settings"]["kobi"][k] == d13["kobi"][k] for k in ("callUser", "speechStyle", "emoji", "mood", "moodLevel"))
+         and j["settings"]["bubble"]["srcMood"] is True and j["settings"]["ai"]["autoSummary"] is True and j["settings"]["ai"]["memoryTopK"] == 6 and j["settings"]["memory"]["saveChats"] is True)
+    st, j = req("GET", "/api/v1/settings", headers=V12H)
+    step("1.2 客户端 settings 不含 1.3", st, j, 200, lambda j: "power" not in j["settings"] and "callUser" not in j["settings"]["kobi"] and "srcMood" not in j["settings"]["bubble"] and "autoSummary" not in j["settings"]["ai"] and "saveChats" not in j["settings"]["memory"])
+    st, j = req("PATCH", "/api/v1/settings", {"power": {"nightMode": True}}, headers=V12H); step("1.2 客户端 PATCH power → unknown_field", st, j, 400, E("unknown_field"))
+    st, j = req("PATCH", "/api/v1/settings/kobi", {"callUser": "皇上"}, headers=V12H); step("1.2 客户端 PATCH kobi.callUser → unknown_field", st, j, 400, E("unknown_field"))
+    st, j = r("PATCH", "/api/v1/settings/power", {"dimAfterMin": 3}); step("power.dimAfterMin 非法档", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "power.dimAfterMin")
+    st, j = r("PATCH", "/api/v1/settings/power", {"nightLevel": 11}); step("power.nightLevel 上限 10", st, j, 400, lambda j: j["error"]["field"] == "power.nightLevel")
+    st, j = r("PATCH", "/api/v1/settings/power", {"dimAfterMin": 5, "nightWakeSec": 60}); step("power 合法", st, j, 200, lambda j: j["values"]["dimAfterMin"] == 5 and j["values"]["nightWakeSec"] == 60)
+    st, j = r("PATCH", "/api/v1/settings/kobi", {"callUser": "皇{上"}); step("kobi.callUser 花括号", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "kobi.callUser")
+    st, j = r("PATCH", "/api/v1/settings/kobi", {"callUser": "一二三四五六七八九十十一十二"}); step("kobi.callUser 超 12 字", st, j, 400, lambda j: j["error"]["field"] == "kobi.callUser")
+    st, j = r("PATCH", "/api/v1/settings/kobi", {"speechStyle": "pirate"}); step("kobi.speechStyle 非法", st, j, 400, lambda j: j["error"]["field"] == "kobi.speechStyle")
+    st, j = r("PATCH", "/api/v1/settings/kobi", {"callUser": " 皇上 ", "speechStyle": "classical"}); step("称呼去首尾空格 + 古风", st, j, 200, lambda j: j["values"]["callUser"] == "皇上" and j["values"]["speechStyle"] == "classical")
+    st, j = r("PATCH", "/api/v1/settings/ai", {"memoryTopK": 13}); step("ai.memoryTopK 上限 12", st, j, 400, lambda j: j["error"]["field"] == "ai.memoryTopK")
+    # 只读状态
+    st, j = r("GET", "/api/v1/power"); step("GET /power", st, j, 200, lambda j: j["state"] in ("active", "dim", "off", "night", "night_wake", "ring") and isinstance(j["backlight"], (int, float)) and isinstance(j["nightWindow"], bool))
+    st, j = r("POST", "/api/v1/power"); step("POST /power 405", st, j, 405, E("method_not_allowed"))
+    st, j = r("GET", "/api/v1/kobi/mood"); step("GET /kobi/mood", st, j, 200, lambda j: isinstance(j["enabled"], bool) and j["state"] in ("calm", "happy", "curious", "bored", "sleepy", "sleeping", "shy"))
+    st, j = r("GET", "/api/v1/persona/preview"); step("人设预览含称呼与古风", st, j, 200, lambda j: "「皇上」" in j["text"] and "宫廷" in j["text"] and j["chars"] == len(j["text"]) and "sk-" not in j["text"])
+    # §4 对话记录（新设备：空）
+    seq0 = req("GET", "/api/v1/events?since=0", headers=V13H)[1]["seq"]
+    st, j = r("GET", "/api/v1/chats"); step("chats 列表（空）", st, j, 200, lambda j: j["items"] == [] and j["next"] is None and isinstance(j["rev"], int) and j["usage"]["sessions"] == 0)
+    st, j = r("GET", "/api/v1/chats?limit=0"); step("chats limit 0", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "limit")
+    st, j = r("GET", "/api/v1/chats?limit=51"); step("chats limit 51", st, j, 400, lambda j: j["error"]["field"] == "limit")
+    st, j = r("GET", "/api/v1/chats?cursor=zz"); step("chats 坏游标", st, j, 400, lambda j: j["error"]["code"] == "bad_cursor" and j["error"]["field"] == "cursor")
+    st, j = r("GET", "/api/v1/chats/999"); step("chats 不存在 404", st, j, 404, E("not_found"))
+    st, j = r("GET", "/api/v1/chats/abc"); step("chats 非数字 id 404", st, j, 404, E("not_found"))
+    st, j = r("GET", "/api/v1/chats/999/messages"); step("消息：会话不存在 404", st, j, 404, E("not_found"))
+    st, j = r("DELETE", "/api/v1/chats/999"); step("删除不存在的会话 404", st, j, 404, E("not_found"))
+    st, j = r("GET", "/api/v1/chats/search"); step("搜索缺 q", st, j, 400, lambda j: j["error"]["field"] == "q")
+    st, j = r("GET", "/api/v1/chats/search?q=" + "%E5%95%8A" * 33); step("搜索 q 超 32 字", st, j, 400, lambda j: j["error"]["field"] == "q")
+    st, j = r("GET", "/api/v1/chats/search?q=%E4%BD%A0%E5%A5%BD"); step("搜索（无结果）", st, j, 200, lambda j: j["items"] == [] and j["truncated"] is False)
+    st, j = r("GET", "/api/v1/chats/search?q=a&limit=51"); step("搜索 limit 51", st, j, 400, lambda j: j["error"]["field"] == "limit")
+    st, b, hd = req("GET", "/api/v1/chats/export", headers=V13H, raw=True); jj = json.loads(b) if st == 200 else None
+    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
+    st, j = r("POST", "/api/v1/chats"); step("POST /chats 405", st, j, 405, E("method_not_allowed"))
+    st, j = r("DELETE", "/api/v1/chats"); step("清空缺确认头", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "X-Kobi-Confirm")
+    st, j = r("DELETE", "/api/v1/chats", headers={"X-Kobi-Confirm": "clear-all"}); step("清空", st, j, 204)
+    st, j = r("GET", f"/api/v1/events?since={seq0}"); step("chats.changed cleared 事件", st, j, 200, lambda j: any(e["type"] == "chats.changed" and e["data"]["op"] == "cleared" and e["data"]["id"] is None for e in j["events"]))
+    # §7 崩溃转储（三份实现都没有转储）
+    st, j = r("GET", "/api/v1/coredump"); step("1.3 coredump state=none", st, j, 200, lambda j: j["present"] is False and j["state"] == "none")
+    st, j = req("GET", "/api/v1/coredump", headers=V12H); step("1.2 客户端 coredump 只有 present", st, j, 200, lambda j: j["present"] is False and "state" not in j)
+    st, j = r("GET", "/api/v1/coredump/file"); step("没有转储 → 404", st, j, 404, E("not_found"))
+    st, j = r("GET", "/api/v1/coredump/nope"); step("coredump 未知子路径 404", st, j, 404, E("not_found"))
+    # 收尾：设置复原，不影响后面的用例
+    st, j = r("PATCH", "/api/v1/settings", {"power": {"dimAfterMin": 0, "nightWakeSec": 30}, "kobi": {"callUser": "", "speechStyle": "natural"}}); step("1.3 设置复原", st, j, 200)
+
 def main():
     global TOK, SEAL
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
     BOOT = j.get("boot")
     # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
-    step("hello v1.1/1.2 字段", st, j, 200, lambda j: j["protoMinor"] == 2 and j["fw"] == "r4.2" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
          and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))
@@ -429,6 +491,7 @@ def main():
     except Exception as e: print("    ws:", e); okw = False
     step("WebSocket 推送", 200 if okw else 0, None, 200)
     v12()
+    v13()
     # 收尾：解除配对
     st, j = req("DELETE", "/api/v1/pair"); step("解除配对", st, j, 200, lambda j: j.get("revoked") is True)
     st, j = req("GET", "/api/v1/settings"); step("解除后 401", st, j, 401)

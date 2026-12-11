@@ -1,6 +1,6 @@
-# Kobi 设备管理协议 v1 / v1.1 / v1.2（局域网 HTTP + JSON）
+# Kobi 设备管理协议 v1 / v1.1 / v1.2 / v1.3（局域网 HTTP + JSON）
 
-> 适用固件：r4.0 起（v1）；r4.1 起 v1.1（`protoMinor:1`，客户端请求头 `X-Kobi-Proto: 1.1`）；**r4.2 起 v1.2**（`protoMinor:2`，`X-Kobi-Proto: 1.2`，增量见 §17 与 `CHANGES-r4.2.md`）。配套 App：`bond.zzion.kobi`（1.0.2 起按 v1.1）。
+> 适用固件：r4.0 起（v1）；r4.1 起 v1.1（`protoMinor:1`，客户端请求头 `X-Kobi-Proto: 1.1`）；r4.2 起 v1.2（`protoMinor:2`，`X-Kobi-Proto: 1.2`，增量见 §17 与 `CHANGES-r4.2.md`）；**r4.3 起 v1.3**（`protoMinor:3`，`X-Kobi-Proto: 1.3`，增量见 §18 与 `CHANGES-r4.3.md`）。配套 App：`bond.zzion.kobi`（1.0.2 起按 v1.1）。
 > **v1.1 的完整规范是同目录 `CHANGES-r4.1.md`（D3 定稿）**；本文正文仍是 v1，v1.1 的增量在 §16 汇总，错误码已并入 §0.1。本文件冻结后（`.frozen` 存在）只做**向后兼容**的修改，并记入文末 CHANGELOG。
 > 设置字段的唯一定义是 `spec.py`；本文的「设置字段」一节、`openapi.json` 都由 `gen_docs.py` 从它生成。
 > 联调替身：`python3 mock_server.py --port 8787`（纯 Python、带状态、严格按本文实现）。固件模拟器：`sim --http 8787`（同一套 C 实现）。

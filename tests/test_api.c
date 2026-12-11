@@ -57,11 +57,15 @@ static bool f_notify(const char *a, const char *t, const char *x, bool b) { (voi
 static bool f_stop(void) { return false; }
 static bool f_rng_ok(void) { return true; }
 
+/* r4.3：对话记录（serve 用；三方一致性里 /chats 与模拟器、mock 同样可用） */
+#include "kobi_core.h"
+static chatlog_t g_cl;
+static chatlog_t *f_chatlog(void) { return &g_cl; }
 static kapi_host_t HOST = {
     .now = f_now, .localtime = f_lt, .random = f_rand, .kv = &KVB, .data_dir = f_dir, .set = &g_set, .ext = &g_ext, .apply = f_apply,
     .info = f_info, .status = f_status, .storage = f_storage, .wifi_get = f_wifi, .wifi_connect = f_wconn,
     .selftest_start = f_st_start, .selftest_get = f_st_get, .weather_get = f_weather, .memory_extract = f_extract, .dream_generate = f_dream,
-    .notify = f_notify, .alarm_stop = f_stop, .rng_ok = f_rng_ok,
+    .notify = f_notify, .alarm_stop = f_stop, .rng_ok = f_rng_ok, .chatlog = f_chatlog,
 };
 
 
@@ -211,7 +215,7 @@ int main(int argc, char **argv)
         if (getenv("KAPI_DBG")) fprintf(stderr, "a\n");
         kobi_settings_load(&g_set, &KVB); if (getenv("KAPI_DBG")) fprintf(stderr, "b\n");
         kapi_ext_load(&g_ext, &KVB); if (getenv("KAPI_DBG")) fprintf(stderr, "c\n");
-        kapi_init(&HOST); if (getenv("KAPI_DBG")) fprintf(stderr, "d\n");
+        cl_init(&g_cl); kapi_init(&HOST); if (getenv("KAPI_DBG")) fprintf(stderr, "d\n");
         extern bool kapi_http_start(int port, void (*lock)(void), void (*unlock)(void));
         if (!kapi_http_start(atoi(argv[2]), lk, ulk)) return 1;
         printf("READY\n"); fflush(stdout);

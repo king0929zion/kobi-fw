@@ -109,7 +109,7 @@ def openapi():
         if pth.startswith("/api/v1/") and pth != "/api/v1/hello":
             for op in ops.values():
                 if isinstance(op, dict) and ("responses" in op): op.setdefault("parameters", []).append(proto_hdr)
-    return {"openapi": "3.1.0", "info": {"title": "Kobi 设备管理协议", "version": "1.2", "description": "见 API.md 与 CHANGES-r4.1.md（v1.1 D3）、CHANGES-r4.2.md（v1.2 D3）；设置字段由 spec.py 生成"},
+    return {"openapi": "3.1.0", "info": {"title": "Kobi 设备管理协议", "version": "1.3", "description": "见 API.md 与 CHANGES-r4.1.md（v1.1 D3）、CHANGES-r4.2.md（v1.2 D3）、CHANGES-r4.3.md（v1.3 D2）；设置字段由 spec.py 生成（v1.2 / v1.3 新字段的完整定义以对应 CHANGES 为准）"},
             "servers": [{"url": "http://kobi.local"}, {"url": "http://127.0.0.1:8787"}],
             "security": [{"bearer": []}],
             "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}, "parameters": {"KobiProto": proto_def},

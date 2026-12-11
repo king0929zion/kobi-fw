@@ -135,30 +135,58 @@ S12 = {
  "env": [("offset", "dec1", (-5.0, 2.0), -1.5, "温度基础偏移 °C（步 0.1）"), ("alerts", "bool", None, True, "温湿度越界冒气泡")],
 }
 
-def groups(v12=False):
-    return list(S) + ([g for g in S12 if g not in S] if v12 else [])
+# r4.3 协议 v1.3（CHANGES-r4.3.md §2/§3/§4/§5/§6）：只对 X-Kobi-Proto: 1.3 客户端可见
+S13 = {
+ "power": [("dimAfterMin", "int", [0, 1, 2, 5, 10], 0, "无人触摸 N 分钟后暗屏（背光 = max(4%, 亮度×20%)），0 = 不暗屏；≥ display.screenOffSec 时直接息屏"),
+           ("nightMode", "bool", None, False, "夜间模式：kobi.nightFrom–nightTo 时段闲置 60 秒后 Kobi 睡着、屏幕极暗（代替 nightSleep 的熄屏）"),
+           ("nightLevel", "int", (1, 10), 3, "夜间背光 %"),
+           ("nightWakeSec", "int", [15, 30, 60], 30, "夜间被触摸唤醒后，闲置多少秒回到极暗")],
+ "kobi": [("callUser", "call", (0, 12), "", "Kobi 对用户的称呼，0..12 字，不得含换行、控制字符、{ }；\"\" = 不刻意称呼"),
+          ("speechStyle", "enum", ["natural", "brief", "playful", "formal", "classical"], "natural", "说话风格：自然 / 简短 / 俏皮 / 正式 / 古风宫廷"),
+          ("emoji", "bool", None, False, "回复里允许 emoji（设备只显示字库内符号）"),
+          ("mood", "bool", None, True, "情绪状态机总开关；关 = r4.2 行为（默认表情 + 打盹）"),
+          ("moodLevel", "enum", ["low", "normal", "high"], "normal", "情绪灵敏度；low 不出情绪气泡")],
+ "bubble": [("srcMood", "bool", None, True, "来源：情绪（重逢问候、无聊、早安）")],
+ "ai": [("autoSummary", "bool", None, True, "长对话自动摘要（需已配置 AI 且联网）"),
+        ("memoryTopK", "int", (0, 12), 6, "每轮最多带入几颗相关星星")],
+ "memory": [("saveChats", "bool", None, True, "保存对话记录（关掉后新对话不落盘）")],
+}
 
-def fields(group, v12=False):
-    return S.get(group, []) + (S12.get(group, []) if v12 else [])
+def _lv(v12, v13=False):
+    """可见级别：0 = 1.0/1.1，2 = 1.2，3 = 1.3。v12 也可以直接传级别整数（mock 用）"""
+    if v13: return 3
+    if v12 is True: return 2
+    if not v12: return 0
+    return int(v12)
 
-def default_settings(v12=False):
+def groups(v12=False, v13=False):
+    lv = _lv(v12, v13); o = list(S)
+    if lv >= 2: o += [g for g in S12 if g not in o]
+    if lv >= 3: o += [g for g in S13 if g not in o]
+    return o
+
+def fields(group, v12=False, v13=False):
+    lv = _lv(v12, v13)
+    return S.get(group, []) + (S12.get(group, []) if lv >= 2 else []) + (S13.get(group, []) if lv >= 3 else [])
+
+def default_settings(v12=False, v13=False):
     import copy
-    return {g: {k: copy.deepcopy(d) for (k, t, c, d, _) in fields(g, v12)} for g in groups(v12)}
+    return {g: {k: copy.deepcopy(d) for (k, t, c, d, _) in fields(g, v12, v13)} for g in groups(v12, v13)}
 
-def field(group, key, v12=False):
-    for f in fields(group, v12):
+def field(group, key, v12=False, v13=False):
+    for f in fields(group, v12, v13):
         if f[0] == key:
-            if v12 and group == "ai" and key == "provider":
+            if _lv(v12, v13) >= 2 and group == "ai" and key == "provider":
                 return (f[0], f[1], AI_PRESETS + [""] + AI_PRESETS12, f[3], f[4])
             return f
     return None
 
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
 
-def check(group, key, v, v12=False):
+def check(group, key, v, v12=False, v13=False):
     """返回 (ok, 规范化值, 错误说明)。与固件 kapi.c 的 kf_check 一致。"""
     import re
-    f = field(group, key, v12)
+    f = field(group, key, v12, v13)
     if not f:
         return False, None, "unknown_field"
     _, t, c, d, _ = f
@@ -182,6 +210,12 @@ def check(group, key, v, v12=False):
             return False, None, "需要字符串"
         v2 = v.strip()
         return (c[0] <= len(v2) <= c[1] and "\n" not in v2 if key == "name" else c[0] <= len(v2) <= c[1], v2, f"长度 {c[0]}..{c[1]}")
+    if t == "call":   # r4.3 称呼：去首尾空格/制表/全角空格，0..12 码点，不含控制字符、{ }、U+2028/2029、C1（与 kpersona_call_valid 一致）
+        if not isinstance(v, str):
+            return False, None, "需要字符串"
+        v2 = v.strip(" \t\u3000")
+        bad = any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "{}" or ch in "\u2028\u2029" or 0x80 <= ord(ch) < 0xA0 for ch in v2)
+        return (not bad and c[0] <= len(v2) <= c[1], v2, "称呼 0..12 字，不能有换行、控制字符或花括号")
     if t == "time":
         return (isinstance(v, str) and re.match(TIME_RE, v) is not None, v, "格式 HH:MM")
     if t == "obj" and c == "city":

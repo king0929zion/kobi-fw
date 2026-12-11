@@ -6,7 +6,8 @@
 模拟专用接口（真设备没有，路径以 /__mock 开头，不需要令牌）：
   GET  /__mock/code          当前配对码（真设备只显示在屏幕上）
   POST /__mock/device        {"settings":{...}} 模拟在设备上改设置（推 settings.changed，source=device）
-  POST /__mock/seed          注入示例星星和白日梦（标题带 [mock]）
+  POST /__mock/seed          注入示例星星、白日梦和两段对话记录（标题带 [mock]）
+  POST /__mock/chat          r4.3：模拟设备上聊了一段（{"title","pairs":[["问","答"],…],"summary"}）
   POST /__mock/ring          {"id":...} 模拟闹钟响（勿扰且不放行闹钟时推 alarm.muted，一次性闹钟算消耗）
   GET  /__mock/confirm?yes=1|0   模拟在机身按「确认 / 取消」（v1.1 机身确认，返回 {"task":id|null}）；也接受 POST {"accept":bool}
   POST /__mock/pairwindow    {"open":true|false} 模拟在机身打开 / 关闭「配对新手机」窗口（3 分钟；不给 open = 打开）
@@ -16,13 +17,16 @@ v1.1（固件 r4.1，CHANGES-r4.1.md）：带 X-Kobi-Proto: 1.1 的请求为新�
 v1.2（固件 r4.2，CHANGES-r4.2.md）：带 X-Kobi-Proto: 1.2 的请求可见新设置组 bubble/env 与新字段、11 个 LLM 预设；
 /tools（工具表取自 tools-r4.2.json，与固件注册表逐字相同）、/tools/call（参数校验、机身确认、note_add/note_delete/set_volume 等常用工具执行）、
 /env、/env/history（固定示例读数）、/bubbles、/providers（读写删、切换、测试参数校验）、/diag、/ota/source。
+v1.3（固件 r4.3，CHANGES-r4.3.md）：带 X-Kobi-Proto: 1.3 的请求可见 power 组与人设/情绪/摘要/对话记录设置；/power、/kobi/mood（固定 active / calm）、
+/persona/preview（与固件同一模板）、/chats 全套（分页游标、详情、消息分页、搜索、导出 md/json、删除、清空、摘要清除，事件 chats.changed）、
+/coredump 1.3 字段（mock 没有转储：state=none，/coredump/file 404）。
 """
 import argparse, base64, copy, hashlib, json, os, random, re, secrets, select, socket, struct, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.2"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.3"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -36,7 +40,7 @@ class Device:
     def __init__(self, args):
         self.args = args
         self.lock = threading.RLock()
-        self.settings = spec.default_settings(True); self.rev = 1   # r4.2：内部总是完整（1.2）视图，给旧客户端的响应再过滤
+        self.settings = spec.default_settings(3); self.rev = 1   # 内部总是完整（1.3）视图，给旧客户端的响应再过滤
         self.clients = {}            # clientId -> {name, th, seal, pairedAt, lastSeen}
         self.pairing = None          # {clientId, name, code, nonce, exp, fails}
         self.last_pair_start = 0
@@ -62,6 +66,11 @@ class Device:
         self.gfail = []; self.lock_until = 0
         self.last_reset = None       # {"state","ts","failed"}，下一次配对成功后清除
         self.mx = {"running": False, "lastOkAt": None, "lastError": None, "sessions": []}
+        # ---- v1.3（r4.3）
+        self.chats = {}              # id(int) -> {id, title, createdAt, updatedAt, msgs:[{q,role,text,t}], nextQ, summary:{text,upto,at}|None}
+        self.chat_rev = 1; self.chat_next = 1
+        self.power = {"state": "active", "since": now()}
+        self.mood = {"state": "calm", "since": now(), "cause": "none"}
         self.load()
 
     # ---- 持久化（--state）
@@ -71,7 +80,7 @@ class Device:
             d = json.load(open(p))
             for k in ("settings", "rev", "clients", "colls", "next_int", "ai", "fw", "last_reset"):
                 if k in d: setattr(self, k, d[k])
-            for g, kv in spec.default_settings(True).items():   # r4.2：旧状态文件补齐 1.2 新组 / 新字段
+            for g, kv in spec.default_settings(3).items():   # 旧状态文件补齐 1.2 / 1.3 新组与新字段
                 for k, v in kv.items(): self.settings.setdefault(g, {}).setdefault(k, v)
             for c in self.clients.values(): c["seal"] = bytes.fromhex(c["seal"]) if isinstance(c["seal"], str) else c["seal"]
             for c in self.colls.values(): c["deleted"] = [tuple(x) for x in c["deleted"]]
@@ -112,15 +121,17 @@ def ver_cmp(a, b):
 # ---------------------------------------------------------------- 设置
 # r4.2：当前请求是否 1.2 客户端（X-Kobi-Proto >= 1.2）；mock 自己内部调用时按 1.2
 CUR = threading.local()
-def V12(): return getattr(CUR, "v12", True)
+def LV(): return getattr(CUR, "lv", 3)          # r4.3：客户端可见级别 0（1.0/1.1）/ 2（1.2）/ 3（1.3）；mock 内部调用按 1.3
+def V12(): return LV() >= 2
+def V13(): return LV() >= 3
 def group_view(g):
-    """旧客户端：去掉 1.2 新字段；ai.provider 是新预设时报 custom（CHANGES-r4.2 §4.6）"""
+    """旧客户端：去掉高版本新字段；ai.provider 是新预设时对 1.0/1.1 报 custom（CHANGES-r4.2 §4.6）"""
     v = D.settings[g]
-    if V12(): return v
-    o = {k: x for k, x in v.items() if spec.field(g, k)}
-    if g == "ai" and o.get("provider") in spec.AI_PRESETS12: o["provider"] = "custom"
+    if V13(): return v
+    o = {k: x for k, x in v.items() if spec.field(g, k, LV())}
+    if not V12() and g == "ai" and o.get("provider") in spec.AI_PRESETS12: o["provider"] = "custom"
     return o
-def settings_view(): return {g: group_view(g) for g in spec.groups(V12())}
+def settings_view(): return {g: group_view(g) for g in spec.groups(LV())}
 def settings_resp():
     return {"rev": D.rev, "settings": settings_view()}
 
@@ -128,13 +139,13 @@ def apply_settings(patch, source="app"):
     if not isinstance(patch, dict): raise ApiError(400, "bad_json", "需要对象")
     staged = {}
     for g, kv in patch.items():
-        if g not in spec.groups(V12()): raise ApiError(400, "unknown_field", "没有这个设置组", g)
+        if g not in spec.groups(LV()): raise ApiError(400, "unknown_field", "没有这个设置组", g)
         if not isinstance(kv, dict): raise ApiError(400, "bad_json", "需要对象", g)
         for k, v in kv.items():
-            f = spec.field(g, k, V12())
+            f = spec.field(g, k, LV())
             if not f: raise ApiError(400, "unknown_field", "没有这个设置", f"{g}.{k}")
             if v in spec.KNOWN_UNSUPPORTED.get(f"{g}.{k}", []): raise ApiError(400, "unsupported", "设备不支持这个取值", f"{g}.{k}")
-            ok, nv, msg = spec.check(g, k, v, V12())
+            ok, nv, msg = spec.check(g, k, v, LV())
             if not ok: raise ApiError(400, "bad_value", msg, f"{g}.{k}")
             if g == "ai" and k == "provider" and nv and nv not in D.ai:
                 raise ApiError(400, "bad_value", "这个服务商还没保存", "ai.provider")
@@ -367,11 +378,12 @@ def coll_delete(name, sid, q):
     return {"ok": True}
 
 # ---------------------------------------------------------------- 其他
+CHAT_LIMITS = {"chatSessions": 24, "chatMessagesPerSession": 60, "chatBytes": 1572864, "chatSearchMax": 50, "summaryMaxChars": 400}   # r4.3（固件 CL_MAX_*）
 def caps():
     enums = {}
-    for g in spec.groups(V12()):
-        for k, t, c, d, _ in spec.fields(g, V12()):
-            f = spec.field(g, k, V12()); c = f[2]
+    for g in spec.groups(LV()):
+        for k, t, c, d, _ in spec.fields(g, LV()):
+            f = spec.field(g, k, LV()); c = f[2]
             if t in ("enum",) or (t == "int" and isinstance(c, list)): enums[f"{g}.{k}"] = c
     return {"proto": spec.PROTO, "enums": enums,
             "labels": {"voice.ttsVoice": dict(zip(spec.TTS_VOICES, ["龙小淳", "龙安欢", "龙呼呼", "龙安昀", "龙婉", "龙安朗"])),
@@ -386,8 +398,9 @@ def caps():
                                       "moonshot": {"name": "Moonshot", "baseUrl": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k"}},
                        "ai.models": {"qwen": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen3-235b-a22b"], "deepseek": ["deepseek-chat", "deepseek-reasoner"]}},
             "features": {"wake": True, "realtime": True, "ota": True, "sd": False, "bt": True, "battery": False, "mdns": True, "mock": True,
-                         **({"tools": True, "env": True, "bubbles": True, "providers": True, "otaPull": False, "diag": True} if V12() else {})},
-            "limits": {k: L[k] for k in ("alarms", "notes", "calendar", "stars", "dreams", "bodyMax", "chunkMax")}}
+                         **({"tools": True, "env": True, "bubbles": True, "providers": True, "otaPull": False, "diag": True} if V12() else {}),
+                         **({"power": True, "persona": True, "chats": True, "chatSummary": True, "mood": True, "coredumpUpload": False} if V13() else {})},
+            "limits": {**{k: L[k] for k in ("alarms", "notes", "calendar", "stars", "dreams", "bodyMax", "chunkMax")}, **(CHAT_LIMITS if V13() else {})}}
 
 PRESET_DEF = caps()["labels"]["ai.presets"]
 
@@ -466,7 +479,7 @@ def route(method, pattern, auth=True):
 @route("GET", "/api/v1/hello", auth=False)
 def h_hello(m, q, b, ctx):
     return 200, {"proto": spec.PROTO, "fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "paired": bool(D.clients), "pairing": bool(D.pairing and D.pairing["exp"] > time.time()),
-                 "protoMinor": 2, "boot": D.boot, "deviceId": "KB-MOCK01", "pairWindow": {"open": pwin_open(), "expiresIn": pwin_left()}, "lastReset": D.last_reset}
+                 "protoMinor": 3, "boot": D.boot, "deviceId": "KB-MOCK01", "pairWindow": {"open": pwin_open(), "expiresIn": pwin_left()}, "lastReset": D.last_reset}
 
 @route("POST", "/api/v1/pair/start", auth=False)
 def h_pair_start(m, q, b, ctx):
@@ -552,20 +565,20 @@ def h_set_patch(m, q, b, ctx): apply_settings(body_json(b)); return 200, setting
 @route("POST", "/api/v1/settings/reset")
 def h_set_reset(m, q, b, ctx):
     o = body_json(b); gs = o.get("groups")
-    need(isinstance(gs, list) and all(g in spec.groups(V12()) for g in gs), "groups", "设置组名数组")
-    dflt = spec.default_settings(V12()); patch = {}
+    need(isinstance(gs, list) and all(g in spec.groups(LV()) for g in gs), "groups", "设置组名数组")
+    dflt = spec.default_settings(LV()); patch = {}
     for g in gs:
         patch[g] = {k: v for k, v in dflt[g].items() if not (g == "device" and k == "name") and not (g == "ai" and k == "provider")}
     apply_settings(patch); return 200, settings_resp()
 
 @route("GET", "/api/v1/settings/(?P<g>[a-z]+)")
 def h_setg_get(m, q, b, ctx):
-    if m["g"] not in spec.groups(V12()): raise ApiError(404, "not_found", "没有这个设置组")
+    if m["g"] not in spec.groups(LV()): raise ApiError(404, "not_found", "没有这个设置组")
     return 200, {"rev": D.rev, "group": m["g"], "values": group_view(m["g"])}
 
 @route("PATCH", "/api/v1/settings/(?P<g>[a-z]+)")
 def h_setg_patch(m, q, b, ctx):
-    if m["g"] not in spec.groups(V12()): raise ApiError(404, "not_found", "没有这个设置组")
+    if m["g"] not in spec.groups(LV()): raise ApiError(404, "not_found", "没有这个设置组")
     apply_settings({m["g"]: body_json(b)}); return 200, {"rev": D.rev, "group": m["g"], "values": group_view(m["g"])}
 
 # Wi-Fi / 蓝牙
@@ -939,8 +952,6 @@ def h_st(m, q, b, ctx):
 @route("GET", "/api/v1/selftest")
 def h_st_get(m, q, b, ctx): return 200, D.selftest
 
-@route("GET", "/api/v1/coredump")
-def h_core(m, q, b, ctx): return 200, {"present": False}
 
 @route("POST", "/api/v1/reboot")
 def h_reboot(m, q, b, ctx):
@@ -1025,7 +1036,10 @@ def m_seed(m, q, b, ctx):
     for i, (w, s, imp, st) in enumerate([("[mock] 第一次叫你 Kobi", "[mock] 那天我有了名字", 3, "kept"), ("[mock] 一起熬夜调屏幕", "[mock] 屏幕亮的那一刻你笑了", 2, "kept"), ("[mock] 你说明天去看海", "[mock] 记得带上我", 2, "pending")]):
         x = mk_star(what=w, summary=s, importance=imp, status=st, sourceTitle="[mock] 对话", happenedAt=now() - 86400 * (i + 1)); D.colls["stars"]["items"][x["id"]] = x
     d = mk_dream(title="[mock] 电子元件王国", body="[mock] 示例白日梦正文。", inspiredBy="开发板"); D.colls["dreams"]["items"][d["id"]] = d
-    coll_touch("stars"); coll_touch("dreams"); return 200, {"ok": True}
+    coll_touch("stars"); coll_touch("dreams")
+    chat_add("[mock] 周末去哪玩", [("周末去哪玩比较好？", "去江边走走吧，天气不错。"), ("要带什么？", "带件薄外套和水。")], now() - 7200)   # r4.3：示例对话记录
+    chat_add("[mock] 番茄钟", [("帮我开个 25 分钟番茄钟", "好的，已经开始计时。")], now() - 3600)
+    return 200, {"ok": True}
 
 @route("POST", "/__mock/ring", auth=False)
 def m_ring(m, q, b, ctx):
@@ -1328,6 +1342,10 @@ class H(BaseHTTPRequestHandler):
     def _send(self, st, obj, extra_headers=None):
         if isinstance(obj, tuple) and obj[0] == "bytes":
             data, ctype, extra_headers = obj[1], "application/octet-stream", obj[2]
+        elif isinstance(obj, tuple) and obj[0] == "text":   # r4.3：("text", 内容, ctype, 额外头)
+            data, ctype, extra_headers = obj[1].encode(), obj[2], obj[3]
+        elif isinstance(obj, tuple) and obj[0] == "json":   # r4.3：("json", 对象, 额外头)
+            data, ctype, extra_headers = json.dumps(obj[1], ensure_ascii=False).encode(), "application/json; charset=utf-8", obj[2]
         else:
             data, ctype = (json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""), "application/json; charset=utf-8"
         self.send_response(st); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(data)))
@@ -1357,7 +1375,8 @@ class H(BaseHTTPRequestHandler):
                 if not hit: raise ApiError(405, "method_not_allowed", "方法不对")
                 _, rx, need_auth, fn = hit
                 ctx = {"headers": self.headers, "cid": None}
-                CUR.v12 = (self.headers.get("X-Kobi-Proto") or "") >= "1.2"
+                pv = self.headers.get("X-Kobi-Proto") or ""
+                CUR.lv = 3 if pv >= "1.3" else 2 if pv >= "1.2" else 0
                 if need_auth:
                     ctx["cid"] = auth(self.headers, q)
                     if not ctx["cid"]: raise ApiError(401, "unauthorized", "需要配对令牌")
@@ -1418,6 +1437,184 @@ class H(BaseHTTPRequestHandler):
         except OSError:
             pass
         self.close_connection = True
+
+# ---------------------------------------------------------------- v1.3（固件 r4.3，CHANGES-r4.3.md）
+# 息屏与夜间（只读状态）、情绪（只读）、人设预览、对话记录（列表分页 / 详情 / 消息分页 / 搜索 / 导出 / 删除 / 清空 / 摘要）、崩溃转储扩展。
+# mock 没有真实屏幕与崩溃：/power 恒为 active、/kobi/mood 恒为 calm（或 enabled=false）、/coredump 恒为无转储。
+PS13 = ["性格温柔：语气体贴，句子短而舒缓，先回应感受再给答案。表情多用 calm 或 happy。",
+        "性格活泼：语气热情轻快，可以用感叹句，回答一到三句。表情多用 happy 或 surprised。",
+        "性格平静：语气克制，尽量一两句话说完，不用感叹号。表情多用 calm。",
+        "性格调皮：语气俏皮，偶尔开个小玩笑，但一定给出有用的答案。表情多用 curious 或 happy。"]
+STY13 = {"natural": "", "brief": "说话风格简短：每次尽量一两句话，不寒暄。", "playful": "说话风格俏皮：轻松有趣，可以用语气词，但不油腻。",
+         "formal": "说话风格正式：措辞得体礼貌，不用网络用语。", "classical": "说话风格古风宫廷：用宫廷奏对的口吻（如「回禀」「遵旨」），内容仍要清楚简短。"}
+LR13 = {"zh": "请用简体中文回答。", "en": "Always reply in English.", "auto": "使用用户提问所用的语言回答。"}
+
+def persona_text():
+    """与固件 kpersona_build 同一模板（kr43.c）"""
+    st = D.settings; k = st["kobi"]
+    t = f"你是桌宠 {st['device']['name'] or 'Kobi'}，回答简短口语化。"
+    t += PS13[["gentle", "lively", "quiet", "cheeky"].index(k["personality"])] if k["personality"] in ("gentle", "lively", "quiet", "cheeky") else PS13[1]
+    t += STY13.get(k.get("speechStyle", "natural"), "")
+    if k.get("callUser"): t += f"称呼用户为「{k['callUser']}」，自然地使用，不必每句都叫。"
+    if not k.get("emoji"): t += "不要使用 emoji。"
+    t += "回复第一行以 [emo:calm|happy|curious|puzzled|surprised|aggrieved] 标记情绪，标记不会展示给用户。"
+    t += LR13.get(st["device"]["replyLang"], LR13["zh"])
+    if st["ai"]["persona"]: t += "\n\n主人设定的人设（优先遵守）：" + st["ai"]["persona"]
+    return t
+
+@route("GET", "/api/v1/power")
+def h_power(m, q, b, ctx):
+    return 200, {"state": D.power["state"], "backlight": D.settings["display"]["brightness"], "nightWindow": night_window(), "since": D.power["since"]}
+
+def night_window():
+    a, z = D.settings["kobi"]["nightFrom"], D.settings["kobi"]["nightTo"]
+    t = time.strftime("%H:%M", time.localtime())
+    return (a <= t < z) if a <= z else (t >= a or t < z)
+
+@route("GET", "/api/v1/kobi/mood")
+def h_mood(m, q, b, ctx):
+    en = D.settings["kobi"]["mood"]
+    exp = {"calm": "neutre", "happy": "heureux", "curious": "curieux"}.get(D.mood["state"], "neutre") if en else "neutre"
+    return 200, {"enabled": en, "state": D.mood["state"] if en else "calm", "expression": exp, "since": D.mood["since"], "cause": D.mood["cause"] if en else "none"}
+
+@route("GET", "/api/v1/persona/preview")
+def h_persona(m, q, b, ctx):
+    t = persona_text(); return 200, {"text": t, "chars": len(t)}
+
+# ---- 对话记录
+def chat_bytes(c): return 64 + sum(len(x["text"].encode()) + 24 for x in c["msgs"]) + (len(c["summary"]["text"].encode()) if c.get("summary") else 0)
+def chat_sum_state(c):
+    if not D.settings["ai"]["autoSummary"] or not ai_ready(): return "ok" if c.get("summary") else "off"
+    return "ok" if c.get("summary") else "none"
+def chat_obj(c, full):
+    o = {"id": str(c["id"]), "title": c["title"], "createdAt": c["createdAt"], "updatedAt": c["updatedAt"], "count": len(c["msgs"])}
+    if full: o["firstQ"] = c["msgs"][0]["q"] if c["msgs"] else 0; o["lastQ"] = c["msgs"][-1]["q"] if c["msgs"] else 0
+    su = c.get("summary"); u = {}
+    if full and su: u["text"] = su["text"]; u["upto"] = su["upto"]
+    u["at"] = su["at"] if su else None; u["state"] = chat_sum_state(c)
+    o["summary"] = u; o["bytes"] = chat_bytes(c)
+    return o
+def chat_order(): return sorted(D.chats.values(), key=lambda c: (-c["updatedAt"], -c["id"]))
+def chat_changed(cid, op):
+    D.chat_rev += 1; D.emit("chats.changed", {"id": str(cid) if cid else None, "op": op, "rev": D.chat_rev})
+def q_int(q, k, dflt, lo, hi):
+    if k not in q: return dflt
+    v = q[k]
+    if not re.match(r"^-?\d+$", v or "") or not lo <= int(v) <= hi: raise ApiError(400, "bad_value", f"{k} 范围 {lo}..{hi}", k)
+    return int(v)
+def chat_get(cid):
+    c = D.chats.get(int(cid)) if re.match(r"^\d+$", cid or "") and int(cid) > 0 else None
+    if not c: raise ApiError(404, "not_found", "没有这个会话")
+    return c
+
+@route("GET", "/api/v1/chats/search")
+def h_chat_search(m, q, b, ctx):
+    s = q.get("q")
+    if s is None or not 1 <= len(s) <= 32: raise ApiError(400, "bad_value", "q 1..32 字", "q")
+    lim = q_int(q, "limit", 20, 1, 50); items = []; trunc = False; scanned = 0
+    for c in chat_order():
+        if len(items) >= lim: break
+        if scanned + chat_bytes(c) > CHAT_LIMITS["chatBytes"]: trunc = True; break
+        scanned += chat_bytes(c)
+        for x in reversed(c["msgs"]):
+            if len(items) >= lim: break
+            i = x["text"].lower().find(s.lower())
+            if i < 0: continue
+            a = max(0, i - 20); sn = x["text"][a:a + 60]
+            items.append({"chatId": str(c["id"]), "q": x["q"], "role": x["role"], "t": x["t"], "snippet": ("…" if a else "") + sn})
+    if len(items) >= lim: trunc = True
+    return 200, {"items": items, "truncated": trunc}
+
+@route("GET", "/api/v1/chats/export")
+def h_chat_export_all(m, q, b, ctx):
+    return 200, ("json", {"exportedAt": now(), "fw": D.fw, "chats": [{"chat": chat_obj(c, True), "messages": c["msgs"]} for c in chat_order()]},
+                 {"Content-Disposition": 'attachment; filename="kobi-chats.json"'})
+
+@route("GET", "/api/v1/chats")
+def h_chats(m, q, b, ctx):
+    lim = q_int(q, "limit", 20, 1, 50); off = 0; cur = q.get("cursor")
+    if cur:
+        mm = re.match(r"^(\d+)\.(\d+)$", cur)
+        if not mm or int(mm.group(1)) != D.chat_rev or int(mm.group(2)) > len(D.chats): raise ApiError(400, "bad_cursor", "游标已过期，请从头再拉", "cursor")
+        off = int(mm.group(2))
+    od = chat_order(); page = od[off:off + lim]
+    return 200, {"rev": D.chat_rev, "items": [chat_obj(c, False) for c in page], "next": f"{D.chat_rev}.{off + len(page)}" if off + len(page) < len(od) else None,
+                 "usage": {"sessions": len(od), "bytes": sum(chat_bytes(c) for c in od)}}
+
+@route("DELETE", "/api/v1/chats")
+def h_chats_clear(m, q, b, ctx):
+    if ctx["headers"].get("X-Kobi-Confirm") != "clear-all": raise ApiError(400, "bad_value", "需要请求头 X-Kobi-Confirm: clear-all", "X-Kobi-Confirm")
+    D.chats.clear(); chat_changed(None, "cleared"); return 204, None
+
+CHAT_ID = r"/api/v1/chats/(?P<id>(?!search$|export$)[^/]+)"
+@route("GET", CHAT_ID)
+def h_chat(m, q, b, ctx): return 200, chat_obj(chat_get(m["id"]), True)
+
+@route("DELETE", CHAT_ID)
+def h_chat_del(m, q, b, ctx):
+    c = chat_get(m["id"]); del D.chats[c["id"]]; chat_changed(c["id"], "deleted"); return 204, None
+
+@route("GET", CHAT_ID + "/messages")
+def h_chat_msgs(m, q, b, ctx):
+    c = chat_get(m["id"]); bf = q_int(q, "before", 0, 0, 0x7fffffff); lim = q_int(q, "limit", 50, 1, 100)
+    ms = c["msgs"]; end = len(ms) if not bf else len([x for x in ms if x["q"] < bf]); st = max(0, end - lim)
+    return 200, {"items": ms[st:end], "next": ms[st]["q"] if end - st and st > 0 else None}
+
+@route("DELETE", CHAT_ID + "/messages/(?P<q>[^/]+)")
+def h_chat_msg_del(m, q, b, ctx):
+    c = chat_get(m["id"])
+    k = next((i for i, x in enumerate(c["msgs"]) if re.match(r"^\d+$", m["q"]) and x["q"] == int(m["q"])), None)
+    if k is None: raise ApiError(404, "not_found", "没有这条消息")
+    qq = c["msgs"].pop(k)["q"]
+    if not c["msgs"]: del D.chats[c["id"]]; chat_changed(c["id"], "deleted")
+    else:
+        if c.get("summary") and qq <= c["summary"]["upto"]: c["summary"] = None   # 被摘要覆盖的消息删了：摘要一并清掉
+        chat_changed(c["id"], "updated")
+    return 204, None
+
+@route("DELETE", CHAT_ID + "/summary")
+def h_chat_sum_del(m, q, b, ctx):
+    c = chat_get(m["id"]); c["summary"] = None; chat_changed(c["id"], "summary"); return 204, None
+
+@route("GET", CHAT_ID + "/export")
+def h_chat_export(m, q, b, ctx):
+    c = chat_get(m["id"]); f = q.get("format", "md")
+    if f == "json": return 200, ("json", {"chat": chat_obj(c, True), "messages": c["msgs"]}, {"Content-Disposition": f'attachment; filename="kobi-chat-{c["id"]}.json"'})
+    if f != "md": raise ApiError(400, "bad_value", "format 只能是 md 或 json", "format")
+    t = f"# {c['title'] or '对话'}\n\n" + (f"> 摘要：{c['summary']['text']}\n\n" if c.get("summary") else "")
+    for x in c["msgs"]:
+        t += f"**{(D.settings['device']['name'] or 'Kobi') if x['role'] == 'ai' else '我'}**（{time.strftime('%Y-%m-%d %H:%M', time.gmtime(x['t']))} UTC）\n\n{x['text']}\n\n"
+    return 200, ("text", t, "text/markdown; charset=utf-8", {"Content-Disposition": f'attachment; filename="kobi-chat-{c["id"]}.md"'})
+
+def chat_add(title, pairs, at=None):
+    """mock 注入一段对话：pairs = [(用户, Kobi), …]"""
+    at = at or now(); cid = D.chat_next; D.chat_next += 1
+    c = {"id": cid, "title": title[:24], "createdAt": at, "updatedAt": at, "msgs": [], "summary": None}
+    qn = 1
+    for u, a in pairs:
+        c["msgs"].append({"q": qn, "role": "user", "text": u, "t": at}); qn += 1; at += 5
+        c["msgs"].append({"q": qn, "role": "ai", "text": a, "t": at}); qn += 1; at += 5
+    c["msgs"] = c["msgs"][-CHAT_LIMITS["chatMessagesPerSession"]:]   # 每会话 ≤ 60 条（固件同）
+    c["updatedAt"] = at; D.chats[cid] = c
+    while len(D.chats) > CHAT_LIMITS["chatSessions"]: del D.chats[min(D.chats.values(), key=lambda x: x["updatedAt"])["id"]]
+    chat_changed(cid, "created"); return c
+
+@route("POST", "/__mock/chat", auth=False)
+def m_chat(m, q, b, ctx):
+    """模拟设备上聊了一段：{"title","pairs":[["问","答"],…],"summary":"…"(可选，覆盖到最后一条)}"""
+    o = body_json(b); c = chat_add(o.get("title") or "对话", [tuple(p) for p in o.get("pairs", [])])
+    if o.get("summary"): c["summary"] = {"text": o["summary"][:400], "upto": c["msgs"][-1]["q"] if c["msgs"] else 0, "at": now()}
+    return 200, chat_obj(c, True)
+
+# ---- 崩溃转储（mock 没有转储）
+@route("GET", "/api/v1/coredump")
+def h_core(m, q, b, ctx): return 200, ({"present": False, "state": "none"} if V13() else {"present": False})
+
+@route("DELETE", "/api/v1/coredump")
+def h_core_del(m, q, b, ctx): return 204, None
+
+@route("GET", "/api/v1/coredump/file")
+def h_core_file(m, q, b, ctx): raise ApiError(404, "not_found", "没有崩溃转储")
 
 START = time.time()
 
