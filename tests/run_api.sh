@@ -14,7 +14,7 @@ PYS=${PYTHON_PIL:-python3}; [ -x /usr/local/bin/python3 ] && PYS=${PYTHON_PIL:-/
 mkdir -p build-host
 # 跑一个检查：成功只打最后一行（汇总），失败打全量输出并让整个脚本失败（管道 | tail 会吞掉退出码，r4.0 修正）
 run1() { o=$1; shift; if "$@" > "$o" 2>&1; then tail -1 "$o"; else cat "$o"; echo "✗ 失败：$*"; exit 1; fi; }
-$CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJ tests/test_api.c sim/kapi_http.c $S/kapi.c $S/kapi_crypto.c $S/r41_logic.c $S/settings.c $S/aicfg.c $S/r3_store.c $S/r3_net.c $S/r3_life.c $S/weather.c $S/aichat.c $S/chatlog.c $CJ/cJSON.c -lm -lpthread -o build-host/test_api_dbg
+$CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJ tests/test_api.c sim/kapi_http.c $S/kapi.c $S/kapi_crypto.c $S/r41_logic.c $S/settings.c $S/aicfg.c $S/r3_store.c $S/r3_net.c $S/r3_life.c $S/weather.c $S/aichat.c $S/chatlog.c $S/calc.c $S/ktools.c $S/ktools_exec.c $S/kenv.c $S/kbub.c $S/kprov.c $CJ/cJSON.c -lm -lpthread -o build-host/test_api_dbg
 ./build-host/test_api_dbg unit
 # 日程文件格式：App 写的档设备能读、旧格式与隔离条目恢复、设备写 fired / 换键顺序不改 ver（自己起停一个 serve）
 echo "[日程文件格式] 主机 kapi + 设备 sch_parse"; run1 build-host/calfmt.out $PY tests/host_calendar_format.py build-host/test_api_dbg $(( ${API_PORT:-18790} + 3 )) build-host/calfmt

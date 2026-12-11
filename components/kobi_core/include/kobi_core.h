@@ -121,17 +121,18 @@ int ai_next_sentence_end(const char *text, int from);
 /* ===================== AI 服务商（多个 OpenAI 兼容服务商，存 /data/ai.json） ===================== */
 #define PROV_MAX 8
 typedef struct { const char *id, *name, *base, *model; } ai_preset_t;
-extern const ai_preset_t AI_PRESETS[];      /* OpenAI DeepSeek 通义千问 Moonshot 自定义 */
+extern const ai_preset_t AI_PRESETS[];      /* r4.2：11 个（OpenAI DeepSeek 通义 Kimi 智谱 豆包 硅基流动 OpenRouter Anthropic Gemini 自定义），custom 在最后 */
 extern const int AI_PRESET_N;
 extern const ai_preset_t STT_PRESETS[], TTS_PRESETS[];
 extern const int STT_PRESET_N, TTS_PRESET_N;
-typedef struct { char id[12]; char preset[12]; char name[32]; char base[160]; char key[200]; char model[64]; bool tested; } ai_prov_t;
+typedef struct { char id[12]; char preset[12]; char name[32]; char base[160]; char key[200]; char model[64]; bool tested; uint8_t tools, tools_fb; } ai_prov_t;   /* r4.2：tools 0 auto 1 on 2 off；tools_fb = auto 时已因模型不支持降级为文本协议 */
 /* 语音服务：preset "same" = 沿用默认对话服务商的地址和 Key */
 typedef struct { char preset[12]; char base[160]; char key[200]; char model[64]; bool stream; } ai_voice_cfg_t;
 typedef struct {
     ai_prov_t p[PROV_MAX]; int n;
     char def_id[12];
     ai_voice_cfg_t stt, tts;
+    bool had_plain_keys;                  /* r4.2：读到的 ai.json 里有明文 Key（r4.1 旧档）→ 调用方应立即重写（Key 搬进 NVS） */
 } ai_cfg_t;
 void ai_cfg_defaults(ai_cfg_t *c);
 char *ai_cfg_to_json(const ai_cfg_t *c);              /* 调用者 free */

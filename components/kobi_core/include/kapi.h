@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 #define KAPI_PROTO 1
-#define KAPI_PROTO_MINOR 1                         /* r4.1：协议 v1.1（CHANGES-r4.1.md）；App 用请求头 X-Kobi-Proto: 1.1 声明 */
+#define KAPI_PROTO_MINOR 2                         /* r4.2：协议 v1.2（CHANGES-r4.2.md）；App 用请求头 X-Kobi-Proto: 1.2 声明（1.1 / 无 = 旧客户端） */
 #define KAPI_BODY_MAX (512 * 1024)
 #define KAPI_CHUNK_MAX (64 * 1024)
 
@@ -32,11 +32,16 @@ typedef struct {
     bool fwd; bool fwd_apps[KAPI_FWD_N]; bool dnd_sched; char dnd_from[6], dnd_to[6];
     int  remind_lead, remind_way; bool phone_cal;
     int  wx_src, unit;
+    /* ---- r4.2（协议 1.2，DESIGN-r4.2；NVS 键见 kapi_ext_load） ---- */
+    bool bub_on, bub_quiet, bub_src[5]; int bub_freq;      /* bubble.*：src 顺序 sched env weather thought app */
+    int  env_off10; bool env_alerts;                       /* env.offset（0.1 °C，−50..20）、env.alerts */
+    bool ai_tools, perf;                                   /* ai.tools、device.perfStats */
+    int  asr_prov, tts_prov;                               /* voice.asrProvider / ttsProvider：0 dashscope 1 openai 2 volc */
 } kapi_ext_t;
 void kapi_ext_defaults(kapi_ext_t *x);
 void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv);
 void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv);
-#define KAPI_SCHEMA 4                              /* NVS 键 x_schema：r4.0 = 4；旧版没有这个键 */
+#define KAPI_SCHEMA 5                              /* NVS 键 x_schema：r4.0 = 4，r4.2 = 5（Key 搬进 NVS）；旧版没有这个键 */
 /* 开机在 kobi_settings_load + kapi_ext_load 之后调用一次：从 r2/r3/r3.1/r3.2 升级时补齐新键并写 x_schema。
  * 返回迁移前的版本（0 = 旧版；>= KAPI_SCHEMA 表示无需迁移）。 */
 int  kapi_migrate(kobi_settings_t *s, kapi_ext_t *x, const kv_backend_t *kv);
@@ -107,6 +112,9 @@ typedef struct {
     void (*pair_window_changed)(bool open);                /* 配对窗口开 / 关（mDNS TXT pw=0|1、设置页刷新） */
     void (*memory_status)(cJSON *o);                       /* GET /memory/extract：提炼进度（running、lastOkAt、lastError、sessions） */
     void (*ai_test_fail)(const char *target, const char *why);   /* 未配置等没能开始：把自检结果落成终态（GET /ai/test 看到同一结果） */
+    /* ---- r4.2 ---- */
+    int  (*provider_test)(int kind, const char *id);       /* POST /providers/test：0 已开始；409 忙。结果用 kapi_task_done("provider_test", …) */
+    void (*perf_get)(cJSON *o);                            /* /info.perf（device.perfStats 打开时） */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);
@@ -126,6 +134,10 @@ typedef struct {
     char xsize[24];                      /* 非空时加 X-Kobi-Size 头 */
 } kapi_resp_t;
 void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs);
+/* r4.2：设备内部请求（AI 工具执行器）：不需要令牌，按 1.2 客户端处理，事件 source 记为 "ai"。
+ * 返回状态码；*resp（可空）为解析后的响应体（调用者 cJSON_Delete）。只能在 UI 线程调用 */
+int  kapi_internal(const char *method, const char *path, const char *query, const char *body, cJSON **resp);
+int64_t kapi_now(void);
 bool kapi_token_ok(const char *auth_or_token);           /* WebSocket 鉴权（?token=） */
 /* 需要在 HTTP 任务里（不在 UI 线程）处理的路径（目前只有天气搜索） */
 bool kapi_path_offthread(const char *path);

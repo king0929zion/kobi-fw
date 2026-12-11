@@ -1,5 +1,6 @@
 /* Kobi 设备管理协议 v1 —— 设备端实现（见 kapi.h 与 /workspace/kobi-protocol/API.md）。 */
 #include "kapi.h"
+#include "kenv.h"
 #include "kobi_r3.h"
 #include <string.h>
 #include <stdio.h>
@@ -43,6 +44,8 @@ void kapi_ext_defaults(kapi_ext_t *x)
     x->fwd = true; static const bool FA[KAPI_FWD_N] = {1, 0, 1, 1, 0, 1, 0}; memcpy(x->fwd_apps, FA, sizeof FA);
     x->dnd_sched = false; cpy(x->dnd_from, 6, "22:30"); cpy(x->dnd_to, 6, "07:30");
     x->remind_lead = 10; x->remind_way = 0; x->phone_cal = false; x->wx_src = 0; x->unit = 0;
+    x->bub_on = true; x->bub_quiet = true; for (int i = 0; i < 5; i++) x->bub_src[i] = true; x->bub_freq = 1;
+    x->env_off10 = -15; x->env_alerts = true; x->ai_tools = true; x->perf = false; x->asr_prov = 0; x->tts_prov = 0;
 }
 #define XI(k, f) x->f = kv->get_i32(k, x->f)
 /* 布尔键只认 0/1，其余（NVS 损坏、旧版异常值）回默认 */
@@ -64,6 +67,8 @@ void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
     if (fa >= 0) for (int i = 0; i < KAPI_FWD_N; i++) x->fwd_apps[i] = (fa >> i) & 1;
     XB("x_dnds", dnd_sched); XS("x_dfrom", dnd_from); XS("x_dto", dnd_to);
     XI("x_rlead", remind_lead); XI("x_rway", remind_way); XB("x_pcal", phone_cal); XI("x_wxsrc", wx_src); XI("x_unit", unit);
+    XB("x_bub", bub_on); XB("x_bquiet", bub_quiet); XI("x_bfreq", bub_freq); { int32_t bs = kv->get_i32("x_bsrc", -1); if (bs >= 0 && bs < 32) for (int i = 0; i < 5; i++) x->bub_src[i] = (bs >> i) & 1; }
+    XI("x_eoff", env_off10); XB("x_ealert", env_alerts); XB("x_aitools", ai_tools); XB("x_perf", perf); XI("x_asr", asr_prov); XI("x_tts", tts_prov);
     /* 越界值回默认（升级、NVS 损坏） */
     kapi_ext_t d; kapi_ext_defaults(&d); int m;
     if (x->wallpaper < 0 || x->wallpaper > 2) x->wallpaper = d.wallpaper;
@@ -87,6 +92,10 @@ void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
     if (x->remind_way < 0 || x->remind_way > 2) x->remind_way = 0;
     if (x->unit != 0 && x->unit != 1) x->unit = d.unit;
     x->wx_src = 0; x->wake_word = 0;
+    if (x->bub_freq < 0 || x->bub_freq > 2) x->bub_freq = 1;
+    if (x->env_off10 < -50 || x->env_off10 > 20) x->env_off10 = -15;
+    if (x->asr_prov < 0 || x->asr_prov > 2) x->asr_prov = 0;
+    if (x->tts_prov < 0 || x->tts_prov > 2) x->tts_prov = 0;
 }
 void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv)
 {
@@ -104,6 +113,9 @@ void kapi_ext_save(const kapi_ext_t *x, const kv_backend_t *kv)
     int fa = 0; for (int i = 0; i < KAPI_FWD_N; i++) if (x->fwd_apps[i]) fa |= 1 << i;
     WI("x_fwd", x->fwd); WI("x_fwdapps", fa); WI("x_dnds", x->dnd_sched); WS("x_dfrom", x->dnd_from); WS("x_dto", x->dnd_to);
     WI("x_rlead", x->remind_lead); WI("x_rway", x->remind_way); WI("x_pcal", x->phone_cal); WI("x_wxsrc", x->wx_src); WI("x_unit", x->unit);
+    { int bs = 0; for (int i = 0; i < 5; i++) if (x->bub_src[i]) bs |= 1 << i;
+      WI("x_bub", x->bub_on); WI("x_bquiet", x->bub_quiet); WI("x_bfreq", x->bub_freq); WI("x_bsrc", bs);
+      WI("x_eoff", x->env_off10); WI("x_ealert", x->env_alerts); WI("x_aitools", x->ai_tools); WI("x_perf", x->perf); WI("x_asr", x->asr_prov); WI("x_tts", x->tts_prov); }
     WI("x_schema", KAPI_SCHEMA);
     if (kv->commit) kv->commit();
 }
@@ -175,12 +187,13 @@ int kapi_temp_round(float c, int unit)
 }
 
 /* ====================================================================== 字段表 */
-typedef enum { FT_BOOL, FT_INT, FT_ENUM, FT_ENUMS, FT_STR, FT_TIME, FT_CITY, FT_FWD, FT_PROVIDER } ft_t;
+typedef enum { FT_BOOL, FT_INT, FT_ENUM, FT_ENUMS, FT_STR, FT_TIME, FT_CITY, FT_FWD, FT_PROVIDER, FT_DEC1 } ft_t;   /* r4.2：FT_DEC1 = 存 0.1 单位整数，对外一位小数 */
 enum { W_SET, W_EXT };
 typedef struct {
     const char *g, *k; ft_t t; int w; size_t off, cap;
     int lo, hi; const int *iv; int niv; const char *const *ev; int nev;
     const char *const *unsup;
+    bool v12;                       /* r4.2：只对协议 1.2 客户端可见（旧 App 看不到也改不了） */
 } kf_t;
 #define OS(f) W_SET, offsetof(kobi_settings_t, f), sizeof(((kobi_settings_t *)0)->f)
 #define OX(f) W_EXT, offsetof(kapi_ext_t, f), sizeof(((kapi_ext_t *)0)->f)
@@ -191,7 +204,9 @@ static const char *const STT_M[] = {"paraformer-realtime-v2"}, *const TTS_M[] = 
 static const char *const TTS_V[] = {"longxiaochun_v3", "longanhuan_v3", "longhuhu_v3", "longanyun_v3", "longwan_v3", "longanlang_v3"};
 static const char *const RT_M[] = {"qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"};
 static const char *const RT_V[] = {"Tina", "Serena", "Momo", "Maia", "Raymond", "Evan"};
-static const char *const PRESETS[] = {"qwen", "deepseek", "custom", "openai", "moonshot", ""};
+static const char *const PRESETS[] = {"qwen", "deepseek", "custom", "openai", "moonshot", "", "zhipu", "doubao", "siliconflow", "openrouter", "anthropic", "gemini"};   /* r4.2：前 6 个是 v1/v1.1 枚举（"" = 未选），后 6 个只对 1.2 客户端 */
+#define NPRE_OLD 6
+#define NPRE 12
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers" /* 字段表按需省略尾部成员，缺省为 0/NULL */
 static const kf_t F[] = {
@@ -226,7 +241,7 @@ static const kf_t F[] = {
     {"clock", "ntp", FT_BOOL, OX(ntp)},
     {"clock", "tz", FT_ENUM, OX(tz_idx), 0, 0, NULL, 0, KAPI_TZ_ID, 10},
     {"clock", "aod", FT_BOOL, OX(aod)},
-    {"ai", "provider", FT_PROVIDER, W_EXT, 0, 0, 0, 0, NULL, 0, PRESETS, 6},
+    {"ai", "provider", FT_PROVIDER, W_EXT, 0, 0, 0, 0, NULL, 0, PRESETS, NPRE},
     {"ai", "persona", FT_STR, OX(persona), 0, 800},
     {"ai", "ctxBudget", FT_INT, OS(ctx_budget), 0, 0, IV(2000, 6000, 12000, 24000)},
     {"ai", "maxTokens", FT_INT, OS(max_tokens), 0, 0, IV(0, 256, 512, 1024)},
@@ -257,14 +272,31 @@ static const kf_t F[] = {
     {"weather", "source", FT_ENUM, OX(wx_src), 0, 0, NULL, 0, EV("openmeteo"), UNS_WX},
     {"weather", "city", FT_CITY, W_SET, 0, 0},
     {"weather", "unit", FT_ENUM, OX(unit), 0, 0, NULL, 0, EV("c", "f")},
+    /* ---- r4.2（协议 1.2；旧客户端不可见） ---- */
+    {"ai", "tools", FT_BOOL, OX(ai_tools), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"voice", "asrProvider", FT_ENUM, OX(asr_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc"), NULL, true},
+    {"voice", "ttsProvider", FT_ENUM, OX(tts_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc"), NULL, true},
+    {"device", "perfStats", FT_BOOL, OX(perf), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "enabled", FT_BOOL, OX(bub_on), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "freq", FT_ENUM, OX(bub_freq), 0, 0, NULL, 0, EV("low", "normal", "high"), NULL, true},
+    {"bubble", "quietNight", FT_BOOL, OX(bub_quiet), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "srcSched", FT_BOOL, OX(bub_src[0]), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "srcEnv", FT_BOOL, OX(bub_src[1]), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "srcWeather", FT_BOOL, OX(bub_src[2]), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "srcThought", FT_BOOL, OX(bub_src[3]), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"bubble", "srcApp", FT_BOOL, OX(bub_src[4]), 0, 0, NULL, 0, NULL, 0, NULL, true},
+    {"env", "offset", FT_DEC1, OX(env_off10), -50, 20, NULL, 0, NULL, 0, NULL, true},
+    {"env", "alerts", FT_BOOL, OX(env_alerts), 0, 0, NULL, 0, NULL, 0, NULL, true},
 };
 #pragma GCC diagnostic pop
 #define NF ((int)(sizeof F / sizeof F[0]))
-static const char *const GROUPS[] = {"device", "display", "kobi", "clock", "ai", "voice", "memory", "notify", "sched", "weather"};
+static const char *const GROUPS[] = {"device", "display", "kobi", "clock", "ai", "voice", "memory", "notify", "sched", "weather", "bubble", "env"};   /* r4.2：最后两组只对 1.2 客户端 */
+#define NG_OLD 10
 #define NG 10
-static bool group_ok(const char *g) { for (int i = 0; i < NG; i++) if (!strcmp(GROUPS[i], g)) return true; return false; }
+static bool s_v12 = true;   /* 当前请求是 1.2 客户端（设备内部、快照计算时为 true） */
+static bool group_ok(const char *g) { for (int i = 0; i < (s_v12 ? NG : NG_OLD); i++) if (!strcmp(GROUPS[i], g)) return true; return false; }
 static void *fptr(const kf_t *f) { return (char *)(f->w == W_SET ? (void *)H->set : (void *)H->ext) + f->off; }
-static const kf_t *ffind(const char *g, const char *k) { for (int i = 0; i < NF; i++) if (!strcmp(F[i].g, g) && !strcmp(F[i].k, k)) return &F[i]; return NULL; }
+static const kf_t *ffind(const char *g, const char *k) { for (int i = 0; i < NF; i++) if (!strcmp(F[i].g, g) && !strcmp(F[i].k, k) && (s_v12 || !F[i].v12)) return &F[i]; return NULL; }
 
 /* ====================================================================== AI 配置（/data/ai.json） */
 static char *dpath(char *o, size_t cap, const char *name) { snprintf(o, cap, "%s/%s", H && H->data_dir ? H->data_dir() : ".", name); return o; }
@@ -273,6 +305,7 @@ static void ai_load(ai_cfg_t *c)
     char p[256]; ai_cfg_defaults(c);
     char *s = kfs_read(dpath(p, sizeof p, "ai.json"), 256 * 1024, NULL, NULL);
     if (s) { ai_cfg_from_json(c, s); free(s); }
+    if (c->had_plain_keys) { char *j = ai_cfg_to_json(c); if (j) { kfs_write_str(p, j); memset(j, 0, strlen(j)); free(j); } c->had_plain_keys = false; }   /* r4.2：旧档里的明文 Key 搬进 NVS 并重写 ai.json */
 }
 static bool ai_store(const ai_cfg_t *c)
 {
@@ -288,7 +321,7 @@ static const char *ai_def_preset(void)
     if (!c) return out;
     ai_load(c);
     const ai_prov_t *d = NULL; for (int i = 0; i < c->n; i++) if (!strcmp(c->p[i].id, c->def_id)) d = &c->p[i];
-    if (d) { cpy(out, sizeof out, d->preset); bool known = false; for (int i = 0; i < 5; i++) if (!strcmp(out, PRESETS[i])) known = true; if (!known) cpy(out, sizeof out, "custom"); }
+    if (d) { cpy(out, sizeof out, d->preset); bool known = false; for (int i = 0; i < NPRE; i++) if (PRESETS[i][0] && !strcmp(out, PRESETS[i])) known = true; if (!known) cpy(out, sizeof out, "custom"); }
     free(c); return out;
 }
 
@@ -301,6 +334,7 @@ static cJSON *fget(const kf_t *f)
     switch (f->t) {
     case FT_BOOL: return cJSON_CreateBool(*(bool *)p);
     case FT_INT: return cJSON_CreateNumber(*(int *)p);
+    case FT_DEC1: return cJSON_CreateNumber(*(int *)p / 10.0);
     case FT_ENUM: { int i = *(int *)p; return cJSON_CreateString(i >= 0 && i < f->nev ? f->ev[i] : f->ev[0]); }
     case FT_ENUMS: case FT_STR: case FT_TIME: return cJSON_CreateString((char *)p);
     case FT_FWD: { cJSON *o = cJSON_CreateObject(); for (int i = 0; i < KAPI_FWD_N; i++) cJSON_AddBoolToObject(o, KAPI_FWD_APPS[i], ((bool *)p)[i]); return o; }
@@ -339,7 +373,7 @@ static bool fcheck(const kf_t *f, const cJSON *v, kerr_t *e)
         return true;
     }
     case FT_ENUM: case FT_ENUMS: case FT_PROVIDER:
-        if (cJSON_IsString(v)) for (int i = 0; i < f->nev; i++) if (!strcmp(f->ev[i], v->valuestring)) {
+        if (cJSON_IsString(v)) for (int i = 0; i < (f->t == FT_PROVIDER && !s_v12 ? NPRE_OLD : f->nev); i++) if (!strcmp(f->ev[i], v->valuestring)) {
             if (f->t == FT_PROVIDER && v->valuestring[0]) { ai_cfg_t *c = malloc(sizeof *c); ai_load(c); bool ok = ai_find_preset(c, v->valuestring) >= 0; free(c); if (!ok) return ferr(e, 400, "bad_value", fld, "这个服务商还没保存"); }
             return true;
         }
@@ -353,6 +387,9 @@ static bool fcheck(const kf_t *f, const cJSON *v, kerr_t *e)
         return true;
     }
     case FT_TIME: return (cJSON_IsString(v) && kapi_hhmm(v->valuestring, NULL)) || ferr(e, 400, "bad_value", fld, "格式 HH:MM");
+    case FT_DEC1: { double d = cJSON_IsNumber(v) ? v->valuedouble * 10 : 1e9; long r = (long)(d < 0 ? d - .5 : d + .5);
+        if (!cJSON_IsNumber(v) || d < f->lo - 1e-6 || d > f->hi + 1e-6 || (d - r) > 1e-6 || (r - d) > 1e-6) { char m[48]; snprintf(m, sizeof m, "范围 %.1f..%.1f，步 0.1", f->lo / 10.0, f->hi / 10.0); return ferr(e, 400, "bad_value", fld, m); }
+        return true; }
     case FT_CITY: {
         const cJSON *n = cJSON_GetObjectItemCaseSensitive(v, "name"), *la = cJSON_GetObjectItemCaseSensitive(v, "lat"), *lo = cJSON_GetObjectItemCaseSensitive(v, "lon");
         if (!cJSON_IsObject(v) || cJSON_GetArraySize(v) != 3 || !cJSON_IsString(n) || !cJSON_IsNumber(la) || !cJSON_IsNumber(lo)) return ferr(e, 400, "bad_value", fld, "需要 {name,lat,lon}");
@@ -378,6 +415,7 @@ static void fset(const kf_t *f, const cJSON *v)
     switch (f->t) {
     case FT_BOOL: *(bool *)p = cJSON_IsTrue(v); break;
     case FT_INT: *(int *)p = (int)v->valuedouble; break;
+    case FT_DEC1: { double d = v->valuedouble * 10; *(int *)p = (int)(d < 0 ? d - .5 : d + .5); break; }
     case FT_ENUM: for (int i = 0; i < f->nev; i++) if (!strcmp(f->ev[i], v->valuestring)) *(int *)p = i; break;
     case FT_ENUMS: case FT_TIME: cpy((char *)p, f->cap, v->valuestring); break;
     case FT_STR: { const char *s = v->valuestring; while (*s == ' ') s++; cpy((char *)p, f->cap, s); size_t n = strlen((char *)p); while (n && ((char *)p)[n - 1] == ' ') ((char *)p)[--n] = 0; break; }
@@ -396,13 +434,13 @@ static void fset(const kf_t *f, const cJSON *v)
 static cJSON *group_json(const char *g)
 {
     cJSON *o = cJSON_CreateObject();
-    for (int i = 0; i < NF; i++) if (!strcmp(F[i].g, g)) cJSON_AddItemToObject(o, F[i].k, fget(&F[i]));
+    for (int i = 0; i < NF; i++) if (!strcmp(F[i].g, g) && (s_v12 || !F[i].v12)) cJSON_AddItemToObject(o, F[i].k, fget(&F[i]));
     return o;
 }
 static cJSON *settings_json(void)
 {
     cJSON *s = cJSON_CreateObject();
-    for (int i = 0; i < NG; i++) cJSON_AddItemToObject(s, GROUPS[i], group_json(GROUPS[i]));
+    for (int i = 0; i < (s_v12 ? NG : NG_OLD); i++) cJSON_AddItemToObject(s, GROUPS[i], group_json(GROUPS[i]));
     return s;
 }
 
@@ -411,9 +449,13 @@ static int s_rev = 1;
 static cJSON *s_snap;          /* 上次推送时的完整设置 */
 static void persist_rev(void) { if (H->kv) H->kv->set_i32("x_rev", s_rev); }
 /* 与快照比较，生成 changes；有变化时 rev+1、推事件、更新快照。返回 changes 数（不含 provider 也可） */
+static void v12_filter(cJSON *settings);
+static void r42_apply(void);
 static int diff_emit(const char *source)
 {
+    bool v = s_v12; s_v12 = true;   /* 快照总是完整的（1.2 视图）；给旧客户端的响应再过滤 */
     cJSON *now = settings_json(), *changes = cJSON_CreateObject(); int n = 0;
+    s_v12 = v;
     for (int gi = 0; gi < NG; gi++) {
         cJSON *a = cJSON_GetObjectItem(s_snap, GROUPS[gi]), *b = cJSON_GetObjectItem(now, GROUPS[gi]), *it, *cg = NULL;
         cJSON_ArrayForEach(it, b) {
@@ -1444,6 +1486,7 @@ static cJSON *caps(void)
     cJSON *ft = cJSON_AddObjectToObject(o, "features");
     cJSON_AddBoolToObject(ft, "wake", true); cJSON_AddBoolToObject(ft, "realtime", true); cJSON_AddBoolToObject(ft, "ota", H->ota_begin != NULL);
     cJSON_AddBoolToObject(ft, "sd", true); cJSON_AddBoolToObject(ft, "bt", true); cJSON_AddBoolToObject(ft, "battery", false); cJSON_AddBoolToObject(ft, "mdns", true);
+    if (s_v12) { cJSON_AddBoolToObject(ft, "tools", true); cJSON_AddBoolToObject(ft, "env", kenv_state() != KENV_MISSING); cJSON_AddBoolToObject(ft, "bubbles", true); cJSON_AddBoolToObject(ft, "providers", true); }
     cJSON *lm = cJSON_AddObjectToObject(o, "limits");
     for (int i = 0; i < NC; i++) cJSON_AddNumberToObject(lm, CD[i].name, CD[i].max);
     cJSON_AddNumberToObject(lm, "bodyMax", KAPI_BODY_MAX); cJSON_AddNumberToObject(lm, "chunkMax", KAPI_CHUNK_MAX);
@@ -1454,7 +1497,10 @@ static cJSON *caps(void)
 static cJSON *ai_view(void)
 {
     ai_cfg_t *c = malloc(sizeof *c); ai_load(c);
-    cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "provider", ai_def_preset());
+    cJSON *o = cJSON_CreateObject(); const char *dp = ai_def_preset(); bool oldp = false;
+    for (int k = 0; k < NPRE_OLD; k++) if (!strcmp(PRESETS[k], dp)) oldp = true;
+    cJSON_AddStringToObject(o, "provider", oldp ? dp : "custom");
+    if (!oldp) cJSON_AddStringToObject(o, "providerV12", dp);   /* r4.2：当前是新预设（旧客户端视图里报 custom） */
     cJSON *ps = cJSON_AddArrayToObject(o, "providers"); bool vr = false;
     static const char *const PN[] = {"通义千问", "DeepSeek", "自定义", "OpenAI", "Moonshot"};
     for (int k = 0; k < 5; k++) {
@@ -1508,10 +1554,11 @@ static bool settings_patch(cJSON *patch, kapi_resp_t *rs)
     cJSON *ch = cJSON_CreateObject();
     for (int i = 0; i < NG; i++) { cJSON *a = cJSON_GetObjectItem(before, GROUPS[i]), *b = cJSON_GetObjectItem(s_snap, GROUPS[i]); if (!cJSON_Compare(a, b, true)) cJSON_AddTrueToObject(ch, GROUPS[i]); }
     apply_groups(ch); cJSON_Delete(ch); cJSON_Delete(before);
+    r42_apply();
     return true;
 }
-static cJSON *settings_resp(void) { cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", s_rev); cJSON_AddItemToObject(o, "settings", cJSON_Duplicate(s_snap, true)); return o; }
-static cJSON *group_resp(const char *g) { cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", s_rev); cJSON_AddStringToObject(o, "group", g); cJSON_AddItemToObject(o, "values", cJSON_Duplicate(cJSON_GetObjectItem(s_snap, g), true)); return o; }
+static cJSON *settings_resp(void) { cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", s_rev); cJSON *st = cJSON_Duplicate(s_snap, true); v12_filter(st); cJSON_AddItemToObject(o, "settings", st); return o; }
+static cJSON *group_resp(const char *g) { cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", s_rev); cJSON_AddStringToObject(o, "group", g); cJSON *w = cJSON_CreateObject(); cJSON_AddItemToObject(w, g, cJSON_Duplicate(cJSON_GetObjectItem(s_snap, g), true)); v12_filter(w); cJSON_AddItemToObject(o, "values", cJSON_DetachItemFromObject(w, g)); cJSON_Delete(w); return o; }
 
 static const char *s_expr8[] = {"calm", "happy", "curious", "confused", "aggrieved", "surprised", "sleepy", "shy"};
 
@@ -1588,6 +1635,7 @@ const char *kapi_debug_pending_confirm(void) { for (int i = 0; i < NTASK; i++) i
 #endif
 bool kapi_path_offthread(const char *path) { return path && !strcmp(path, "/api/v1/weather/search"); }
 
+#include "kapi_r42.inc"
 static void route(const kapi_req_t *rq, kapi_resp_t *rs)
 {
     const char *p = rq->path, *r;
@@ -1615,13 +1663,19 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     /* ---- 鉴权 ---- */
     /* r4.1：令牌只认 Authorization 头；URL 里的 ?token= 只在 WebSocket 握手（宿主处理）上接受，这里忽略（评审 5） */
     const char *a = rq->auth; if (a && !strncmp(a, "Bearer ", 7)) a += 7; else a = NULL;
-    s_cur = tok_find(a);
-    if (s_cur < 0) { err(rs, 401, "unauthorized", "需要配对令牌", NULL); return; }
-    s_cli[s_cur].seen = NOW();
-    const uint8_t *SK = s_cli[s_cur].seal;
+    static const uint8_t ZK[32];
+    const uint8_t *SK = ZK;
+    if (s_internal) s_cur = -1;   /* r4.2：设备内部请求（AI 工具执行器）不需要令牌；不会走到需要会话密钥的接口 */
+    else {
+        s_cur = tok_find(a);
+        if (s_cur < 0) { err(rs, 401, "unauthorized", "需要配对令牌", NULL); return; }
+        s_cli[s_cur].seen = NOW();
+        SK = s_cli[s_cur].seal;
+    }
+    if (route_r42(rq, rs, p, SK)) return;
 
     bool v11 = rq->proto && strcmp(rq->proto, "1.1") >= 0;   /* r4.1：X-Kobi-Proto: 1.1 的新客户端 */
-    if (!strcmp(p, "/api/v1/pair")) { NEED("DELETE"); cli_remove(s_cur); cJSON *o = ok_obj(); cJSON_AddTrueToObject(o, "revoked"); rs_json(rs, 200, o); return; }
+    if (!strcmp(p, "/api/v1/pair")) { NEED("DELETE"); if (s_cur < 0) { err(rs, 403, "forbidden", "内部请求不能解除配对", NULL); return; } cli_remove(s_cur); cJSON *o = ok_obj(); cJSON_AddTrueToObject(o, "revoked"); rs_json(rs, 200, o); return; }
     if (seg(p, "/api/v1/clients", &r)) {
         if (!r) { NEED("GET"); cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items");
             for (int i = 0; i < NCLI; i++) if (s_cli[i].used) { cJSON *c = cJSON_CreateObject(); cJSON_AddStringToObject(c, "clientId", s_cli[i].id); cJSON_AddStringToObject(c, "clientName", s_cli[i].name); cJSON_AddNumberToObject(c, "pairedAt", (double)s_cli[i].paired); cJSON_AddNumberToObject(c, "lastSeen", (double)s_cli[i].seen); cJSON_AddBoolToObject(c, "current", i == s_cur); cJSON_AddItemToArray(it, c); }
@@ -1638,7 +1692,9 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         task_t *t = tk_find(r); if (!t) { err(rs, 404, "not_found", "没有这个任务", NULL); return; }
         cJSON *o = cJSON_CreateObject(); tk_attach(o, t); rs_json(rs, 200, o); return;
     }
-    if (!strcmp(p, "/api/v1/info")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->info) H->info(o); rs_json(rs, 200, o); return; }
+    if (!strcmp(p, "/api/v1/info")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->info) H->info(o);
+        if (s_v12) { if (H->ext->perf && H->perf_get) { cJSON *pf = cJSON_AddObjectToObject(o, "perf"); H->perf_get(pf); } else cJSON_AddNullToObject(o, "perf"); }
+        rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/status")) { NEED("GET"); cJSON *o = cJSON_CreateObject(); if (H->status) H->status(o); rs_json(rs, 200, o); return; }
     if (!strcmp(p, "/api/v1/capabilities")) { NEED("GET"); rs_json(rs, 200, caps()); return; }
     /* ---- 设置 ---- */
@@ -2140,6 +2196,7 @@ void kapi_confirm(const char *task_id, bool yes)
 {
     task_t *t = tk_find(task_id);
     if (!H || !t || t->st != TK_AWAIT) return;
+    if (!strcmp(t->kind, "tool")) { r42_tool_confirm(t, yes); return; }   /* r4.2：AI / App 的破坏性工具调用 */
     if (!yes) {
         tk_set(t, TK_CANCEL, "cancelled", "已在设备上取消");
         if (!strcmp(t->kind, "ota") && s_ota.on && !strcmp(s_ota.tk, t->id)) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "已在设备上取消"); }
@@ -2167,9 +2224,10 @@ void kapi_confirm(const char *task_id, bool yes)
 }
 static void tick_r41(int64_t now)
 {
+    ktools_tick();
     /* 等机身确认超时 → expired（收起确认框） */
     for (int i = 0; i < NTASK; i++) { task_t *t = &s_tk[i];
-        if (t->id[0] && t->st == TK_AWAIT && t->deadline && now > t->deadline) {
+        if (t->id[0] && t->st == TK_AWAIT && t->deadline && now > t->deadline && strcmp(t->kind, "tool")) {   /* tool 任务由 ktools_tick 判超时 */
             tk_set(t, TK_EXPIRED, "timeout", "设备上 60 秒内没有确认");
             if (H->confirm_request) H->confirm_request(NULL, t->kind, NULL);
             if (!strcmp(t->kind, "ota") && s_ota.on && !strcmp(s_ota.tk, t->id)) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "确认超时"); }
@@ -2211,7 +2269,9 @@ void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs)
     memset(rs, 0, sizeof *rs);
     if (!H) { err(rs, 500, "internal", "未初始化", NULL); return; }
     if (rq->body_len > KAPI_BODY_MAX) { err(rs, 413, "too_large", "请求体超过 512 KiB", NULL); return; }
+    s_v12 = s_internal || (rq->proto && strcmp(rq->proto, "1.2") >= 0);   /* r4.2：X-Kobi-Proto: 1.2 才看得到新设置组 / 新预设 */
     route(rq, rs);
+    s_v12 = true;
     if (!rs->body) { rs->body = strdup(""); rs->len = 0; if (!rs->body) rs->status = 500; }
 }
 
@@ -2225,6 +2285,7 @@ void kapi_init(const kapi_host_t *h)
     s_rev = h->kv ? h->kv->get_i32("x_rev", 1) : 1; if (s_rev < 1) s_rev = 1;
     for (int i = 0; i < NC; i++) { cJSON_Delete(s_cs[i].meta); meta_load(i); }
     h->set->tz = KAPI_TZ_MIN[h->ext->tz_idx];
-    cJSON_Delete(s_snap); s_snap = settings_json();
+    s_v12 = true; cJSON_Delete(s_snap); s_snap = settings_json();
     for (int i = 0; i < NC; i++) kapi_touch(CD[i].name);
+    r42_init();
 }

@@ -1,15 +1,23 @@
 /* 多服务商 AI 配置（原型 pages-settings.js 的 PROVIDERS / STT_P / TTS_P / models 列表） */
 #include "kobi_core.h"
 #include "cJSON.h"
+#include "kprov.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+/* r4.2：预设扩到 11 个（DESIGN-r4.2 §4.2）。前 4 个与 custom 的 id 不变（协议 v1/v1.1 与 ai.json 兼容）；custom 必须在最后 */
 const ai_preset_t AI_PRESETS[] = {
     {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
     {"deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"},
     {"qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
-    {"moonshot", "Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
+    {"moonshot", "Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
+    {"zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"},
+    {"doubao", "豆包", "https://ark.cn-beijing.volces.com/api/v3", ""},
+    {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"},
+    {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat"},
+    {"anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-3-5-haiku-latest"},
+    {"gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash"},
     {"custom", "自定义", "", ""},
 };
 const int AI_PRESET_N = sizeof AI_PRESETS / sizeof AI_PRESETS[0];
@@ -37,11 +45,19 @@ void ai_cfg_defaults(ai_cfg_t *c)
     cpy(c->tts.preset, sizeof c->tts.preset, "same"); cpy(c->tts.model, sizeof c->tts.model, "tts-1"); c->tts.stream = true;
 }
 
-static cJSON *voice_json(const ai_voice_cfg_t *v)
+/* r4.2：Key 只存 NVS（kprov）。写 NVS 成功就不进 JSON；失败（NVS 满 / 坏）才留在 JSON 里，下次保存再搬，保证不丢 */
+static bool key_to_nvs(int kind, const char *id, const char *key)
+{
+    char cur[200]; kp_key_get(kind, id, cur, sizeof cur);
+    bool same = !strcmp(cur, key ? key : ""); memset(cur, 0, sizeof cur);
+    return same || kp_key_set(kind, id, key);
+}
+static cJSON *voice_json(const ai_voice_cfg_t *v, int kind)
 {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "preset", v->preset); cJSON_AddStringToObject(o, "base", v->base);
-    cJSON_AddStringToObject(o, "key", v->key); cJSON_AddStringToObject(o, "model", v->model);
+    if (!key_to_nvs(kind, "_txt", v->key)) cJSON_AddStringToObject(o, "key", v->key);
+    cJSON_AddStringToObject(o, "model", v->model);
     cJSON_AddBoolToObject(o, "stream", v->stream);
     return o;
 }
@@ -68,12 +84,15 @@ char *ai_cfg_to_json(const ai_cfg_t *c)
         cJSON *x = cJSON_CreateObject();
         cJSON_AddStringToObject(x, "id", p->id); cJSON_AddStringToObject(x, "preset", p->preset);
         cJSON_AddStringToObject(x, "name", p->name); cJSON_AddStringToObject(x, "base", p->base);
-        cJSON_AddStringToObject(x, "key", p->key); cJSON_AddStringToObject(x, "model", p->model);
+        if (!key_to_nvs(KP_LLM, p->id, p->key)) cJSON_AddStringToObject(x, "key", p->key);
+        cJSON_AddStringToObject(x, "model", p->model);
         cJSON_AddBoolToObject(x, "tested", p->tested);
+        if (p->tools) cJSON_AddNumberToObject(x, "tools", p->tools);
+        if (p->tools_fb) cJSON_AddTrueToObject(x, "toolsFb");
         cJSON_AddItemToArray(a, x);
     }
-    cJSON_AddItemToObject(o, "stt", voice_json(&c->stt));
-    cJSON_AddItemToObject(o, "tts", voice_json(&c->tts));
+    cJSON_AddItemToObject(o, "stt", voice_json(&c->stt, KP_ASR));
+    cJSON_AddItemToObject(o, "tts", voice_json(&c->tts, KP_TTS));
     char *s = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     return s;
@@ -94,13 +113,18 @@ bool ai_cfg_from_json(ai_cfg_t *c, const char *json)
         gs(x, "name", p->name, sizeof p->name); gs(x, "base", p->base, sizeof p->base);
         gs(x, "key", p->key, sizeof p->key); gs(x, "model", p->model, sizeof p->model);
         const cJSON *t = cJSON_GetObjectItemCaseSensitive(x, "tested"); p->tested = cJSON_IsTrue(t);
+        const cJSON *tm = cJSON_GetObjectItemCaseSensitive(x, "tools"); p->tools = cJSON_IsNumber(tm) && tm->valueint >= 0 && tm->valueint <= 2 ? (uint8_t)tm->valueint : 0;
+        p->tools_fb = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "toolsFb"));
+        if (p->key[0]) c->had_plain_keys = true;
         if (!p->id[0]) continue;
         trim_slash(p->base);
         c->n++;
     }
     voice_parse(cJSON_GetObjectItemCaseSensitive(o, "stt"), &c->stt);
     voice_parse(cJSON_GetObjectItemCaseSensitive(o, "tts"), &c->tts);
+    if (c->stt.key[0] || c->tts.key[0]) c->had_plain_keys = true;
     cJSON_Delete(o);
+    kp_load_keys(c);   /* r4.2：Key 从 NVS 装回内存（JSON 里还有明文 = r4.1 旧档，had_plain_keys 置位，调用方随即重写） */
     return true;
 }
 
@@ -142,6 +166,7 @@ const ai_prov_t *ai_cfg_default(const ai_cfg_t *c)
 bool ai_cfg_remove(ai_cfg_t *c, const char *id)
 {
     for (int i = 0; i < c->n; i++) if (!strcmp(c->p[i].id, id)) {
+        kp_key_set(KP_LLM, id, NULL);   /* r4.2：删服务商同时删 NVS 里的 Key */
         memmove(&c->p[i], &c->p[i + 1], sizeof(ai_prov_t) * (c->n - i - 1));
         c->n--;
         if (!strcmp(c->def_id, id)) {
