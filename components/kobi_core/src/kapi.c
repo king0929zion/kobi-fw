@@ -1461,6 +1461,8 @@ static cJSON *caps(void)
     cJSON *en = cJSON_AddObjectToObject(o, "enums");
     for (int i = 0; i < NF; i++) {
         const kf_t *f = &F[i]; char k[48]; snprintf(k, sizeof k, "%s.%s", f->g, f->k);
+        if (!s_v12 && f->v12) continue;   /* r4.2 收尾：旧客户端看不到 1.2 新字段（与 GET /settings 一致） */
+        if (f->t == FT_PROVIDER && !s_v12) { cJSON_AddItemToObject(en, k, cJSON_CreateStringArray(f->ev, 6)); continue; }   /* 旧客户端只见 v1/v1.1 的 6 个值（CHANGES-r4.2 §4.6） */
         if (f->t == FT_INT && f->iv) cJSON_AddItemToObject(en, k, cJSON_CreateIntArray(f->iv, f->niv));
         else if (f->t == FT_ENUM || f->t == FT_ENUMS || f->t == FT_PROVIDER) cJSON_AddItemToObject(en, k, cJSON_CreateStringArray(f->ev, f->nev));
     }

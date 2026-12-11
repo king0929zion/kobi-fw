@@ -112,12 +112,122 @@ def v11_restore(raw):
     st, j = req("POST", "/api/v1/restore/abort"); step("恢复取消", st, j, 200)
     st, j = req("GET", "/api/v1/restore"); step("取消后任务 cancelled", st, j, 200, lambda j: j["session"] is None and j["task"]["state"] == "cancelled")
 
+V12H = {"X-Kobi-Proto": "1.2"}
+TOOLS_REF = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools-r4.2.json"), encoding="utf-8"))
+
+def v12():
+    """协议 v1.2（CHANGES-r4.2.md）：版本与能力、新设置组、工具、温湿度、气泡、供应商、诊断、OTA 更新源"""
+    H = V12H
+    def r(m, p, body=None): return req(m, p, body, headers=H)
+    # §1 能力（旧客户端看不到新能力与新预设）
+    st, j = r("GET", "/api/v1/capabilities")
+    step("1.2 capabilities features", st, j, 200, lambda j: all(j["features"].get(k) is True for k in ("tools", "bubbles", "providers", "diag")) and isinstance(j["features"].get("env"), bool) and isinstance(j["features"].get("otaPull"), bool))
+    step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == ["dashscope", "openai", "volc"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
+    st, j = req("GET", "/api/v1/capabilities")
+    step("旧客户端 capabilities 不含 1.2", st, j, 200, lambda j: "tools" not in j["features"] and "bubble.freq" not in j["enums"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""])
+    st, j = r("GET", "/api/v1/info"); step("info fw r4.2", st, j, 200, lambda j: j["fw"] == "r4.2")
+    # §6.1 设置
+    d12 = spec.default_settings(True)
+    st, j = r("GET", "/api/v1/settings")
+    step("1.2 settings 新组 / 新字段默认值", st, j, 200, lambda j: set(j["settings"]) == set(spec.groups(True)) and j["settings"]["bubble"] == d12["bubble"] and j["settings"]["env"] == d12["env"]
+         and j["settings"]["ai"]["tools"] is True and j["settings"]["voice"]["asrProvider"] == "dashscope" and j["settings"]["device"]["perfStats"] is False)
+    st, j = req("GET", "/api/v1/settings"); step("旧客户端 settings 不含 1.2", st, j, 200, lambda j: "bubble" not in j["settings"] and "env" not in j["settings"] and "tools" not in j["settings"]["ai"] and "perfStats" not in j["settings"]["device"])
+    st, j = req("PATCH", "/api/v1/settings", {"bubble": {"freq": "low"}}); step("旧客户端 PATCH bubble → unknown_field", st, j, 400, E("unknown_field"))
+    st, j = req("PATCH", "/api/v1/settings/ai", {"tools": False}); step("旧客户端 PATCH ai.tools → unknown_field", st, j, 400, E("unknown_field"))
+    st, j = r("PATCH", "/api/v1/settings/bubble", {"freq": "high"}); step("bubble.freq 合法", st, j, 200, lambda j: j["values"]["freq"] == "high")
+    st, j = r("PATCH", "/api/v1/settings/bubble", {"freq": "max"}); step("bubble.freq 非法", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "bubble.freq")
+    st, j = r("PATCH", "/api/v1/settings/env", {"offset": -2.25}); step("env.offset 步 0.1", st, j, 400, lambda j: j["error"]["field"] == "env.offset")
+    st, j = r("PATCH", "/api/v1/settings/env", {"offset": 2.1}); step("env.offset 上限 2.0", st, j, 400, lambda j: j["error"]["field"] == "env.offset")
+    st, j = r("PATCH", "/api/v1/settings/env", {"offset": -2.3}); step("env.offset 合法", st, j, 200, lambda j: abs(j["values"]["offset"] + 2.3) < 1e-9)
+    st, j = r("PATCH", "/api/v1/settings", {"bubble": {"freq": "normal"}, "env": {"offset": -1.5}}); step("新组恢复默认", st, j, 200, lambda j: j["settings"]["bubble"]["freq"] == "normal" and j["settings"]["env"]["offset"] == -1.5)
+    # §2 工具
+    st, j = r("GET", "/api/v1/tools"); step("tools 列表与注册表一致", st, j, 200, lambda j: j["rev"] == 1 and j["items"] == TOOLS_REF and len(j["items"]) == 35)
+    st, j = r("GET", "/api/v1/events?since=0"); seq0 = j["seq"]
+    st, j = r("POST", "/api/v1/tools/call", {"args": {}}); step("tools/call 缺工具名", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "name")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "nope"}); step("未知工具 404", st, j, 404, E("unknown_tool"))
+    st, j = r("POST", "/api/v1/tools/call", {"name": "open_page", "args": {"page": "notes"}}); step("不对 App 开放 403", st, j, 403, E("forbidden"))
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_add", "args": []}); step("args 不是对象", st, j, 400, lambda j: j["error"]["code"] == "bad_args" and j["error"]["field"] == "args")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_add", "args": {}}); step("缺必填参数", st, j, 400, lambda j: j["error"]["code"] == "bad_args" and j["error"]["field"] == "text")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_add", "args": {"text": "x", "foo": 1}}); step("未知参数", st, j, 400, lambda j: j["error"]["code"] == "bad_args" and j["error"]["field"] == "foo")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "set_volume", "args": {"level": 101}}); step("整数越界", st, j, 400, lambda j: j["error"]["field"] == "level")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "set_volume", "args": {"level": "40"}}); step("类型不对", st, j, 400, lambda j: j["error"]["field"] == "level")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "alarm_add", "args": {"time": "25:00"}}); step("枚举 / 格式不对", st, j, 400, lambda j: j["error"]["field"] == "time")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "set_volume", "args": {"level": 37}}); step("工具改音量", st, j, 200, lambda j: j["ok"] is True and j["result"]["ok"] is True)
+    st, j = r("GET", "/api/v1/settings/display"); step("音量已同步到设置", st, j, 200, lambda j: j["values"]["volume"] == 37)
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_add", "args": {"text": "工具便签\n第二行"}}); step("工具新建便签", st, j, 200, lambda j: j["ok"] is True and j["result"]["id"] is not None)
+    nid = str(((j or {}).get("result") or {}).get("id"))
+    st, j = r("GET", f"/api/v1/notes/{nid}"); step("便签已写入", st, j, 200, lambda j: j["text"].startswith("工具便签"))
+    st, j = r("GET", f"/api/v1/events?since={seq0}"); step("tool.called 事件", st, j, 200, lambda j: any(e["type"] == "tool.called" and e["data"]["name"] == "note_add" and e["data"]["by"] == "app" and e["data"]["ok"] is True for e in j["events"]))
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_delete", "args": {"id": nid}})
+    step("删除工具：等机身确认", st, j, 202, lambda j: j["ok"] is False and j["status"] == "awaiting_confirm" and j["task"]["kind"] == "tool" and j["task"]["state"] == "awaiting_confirm")
+    t1 = ((j or {}).get("task") or {}).get("id")
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_delete", "args": {"id": nid}}); step("确认进行中再调 409", st, j, 409, E("busy"))
+    st, j = req("GET", "/__mock/confirm?yes=0", token=False); step("机身取消工具", st, j, 200, lambda j: j["task"] == t1)
+    wait(lambda: req("GET", f"/api/v1/tasks/{t1}")[1]["task"]["state"] != "awaiting_confirm")
+    st, j = r("GET", f"/api/v1/tasks/{t1}"); step("工具任务 cancelled", st, j, 200, lambda j: j["task"]["state"] == "cancelled")
+    st, j = r("GET", f"/api/v1/notes/{nid}"); step("取消后便签仍在", st, j, 200)
+    st, j = r("POST", "/api/v1/tools/call", {"name": "note_delete", "args": {"id": nid}}); t2 = ((j or {}).get("task") or {}).get("id"); step("再次删除", st, j, 202)
+    st, j = req("GET", "/__mock/confirm?yes=1", token=False); step("机身确认工具", st, j, 200, lambda j: j["task"] == t2)
+    wait(lambda: req("GET", f"/api/v1/tasks/{t2}")[1]["task"]["state"] not in ("awaiting_confirm", "running"))
+    st, j = r("GET", f"/api/v1/tasks/{t2}"); step("工具任务 succeeded", st, j, 200, lambda j: j["task"]["state"] == "succeeded")
+    st, j = r("GET", f"/api/v1/notes/{nid}"); step("确认后便签已删", st, j, 404, E("not_found"))
+    # §3 温湿度
+    st, j = r("GET", "/api/v1/env"); step("env", st, j, 200, lambda j: isinstance(j["present"], bool) and j["state"] in ("ok", "missing", "warming", "unknown"))
+    st, j = r("GET", "/api/v1/env/history?hours=0"); step("env/history hours=0", st, j, 400, lambda j: j["error"]["field"] == "hours")
+    st, j = r("GET", "/api/v1/env/history?hours=25"); step("env/history hours=25", st, j, 400, E("bad_value"))
+    st, j = r("GET", "/api/v1/env/history?hours=2"); step("env/history", st, j, 200, lambda j: j["interval"] == 600 and isinstance(j["items"], list) and all(len(x) == 3 for x in j["items"]))
+    # §5 气泡
+    for nm, body, fld in (("换行", {"text": "a\nb"}, "text"), ("空", {"text": ""}, "text"), ("超长", {"text": "字" * 61}, "text"), ("ttl 3", {"text": "hi", "ttl": 3}, "ttl"),
+                          ("ttl 小数", {"text": "hi", "ttl": 8.5}, "ttl"), ("important 非布尔", {"text": "hi", "important": 1}, "important"), ("action 页面不存在", {"text": "hi", "action": {"page": "nope"}}, "action")):
+        st, j = r("POST", "/api/v1/bubbles", body); step(f"气泡 {nm}", st, j, 400, lambda j, f=fld: j["error"]["code"] == "bad_value" and j["error"]["field"] == f)
+    st, j = r("POST", "/api/v1/bubbles", {"text": "快递到楼下了", "ttl": 8, "action": {"page": "notes"}})
+    step("气泡发送", st, j, 200, lambda j: isinstance(j["id"], str) and isinstance(j["shown"], bool) and isinstance(j["queued"], bool) and j["reason"] in (None, "disabled", "source_off", "rate", "quiet", "busy"))
+    st, j = r("GET", "/api/v1/bubbles"); step("气泡列表", st, j, 200, lambda j: {"current", "queue", "recent"} <= set(j) and isinstance(j["recent"], list))
+    st, j = r("DELETE", "/api/v1/bubbles/bzzzzzzz"); step("收起已结束的气泡 404", st, j, 404, E("not_found"))
+    st, j = r("PUT", "/api/v1/bubbles"); step("气泡方法不对 405", st, j, 405, E("method_not_allowed"))
+    st, j = r("PATCH", "/api/v1/settings/bubble", {"enabled": False}); step("关气泡总开关", st, j, 200)
+    st, j = r("POST", "/api/v1/bubbles", {"text": "关了就不显示"}); step("总开关关：reason disabled", st, j, 200, lambda j: j["shown"] is False and j["reason"] == "disabled")
+    st, j = r("PATCH", "/api/v1/settings/bubble", {"enabled": True}); step("开气泡总开关", st, j, 200)
+    # §4 供应商（Key 只回掩码）
+    KEY = "sk-test-conformance-zhipu-7f3a"
+    st, j = r("GET", "/api/v1/providers"); step("providers 预设", st, j, 200, lambda j: {p["id"] for p in j["presets"]["llm"]} == set(spec.AI_PRESETS + spec.AI_PRESETS12) and len(j["presets"]["llm"]) == 11
+         and [p["id"] for p in j["presets"]["asr"]] == ["dashscope", "openai", "volc"] and j["llm"]["active"] == "")
+    st, j = r("PUT", "/api/v1/providers/llm/nope", {"model": "m"}); step("LLM 未知预设 404", st, j, 404, E("not_found"))
+    st, j = r("PUT", "/api/v1/providers/xyz/abc", {"model": "m"}); step("未知类别 404", st, j, 404, E("not_found"))
+    st, j = r("PUT", "/api/v1/providers/llm/custom", {"model": "m"}); step("custom 缺 baseUrl（1.2）", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
+    st, j = r("PUT", "/api/v1/providers/llm/zhipu", {"tools": "maybe"}); step("tools 取值非法", st, j, 400, lambda j: j["error"]["field"] == "tools")
+    st, j = r("PUT", "/api/v1/providers/llm/zhipu", {"key": {"alg": "ks1", "n": "AAAAAAAAAAAAAAAA", "c": "AA==", "t": "AAAAAAAAAAAAAAAAAAAAAA=="}}); step("Key 解密失败（1.2）", st, j, 400, lambda j: j["error"]["field"] == "key")
+    st, j = r("PUT", "/api/v1/providers/llm/zhipu", {"key": ks1.seal(SEAL, KEY), "tools": "on"})
+    step("保存智谱（新预设）", st, j, 200, lambda j: j["llm"]["active"] == "zhipu" and any(x["id"] == "zhipu" and x["hasKey"] and x["ready"] and x["keyMask"] == KEY[:3] + "…" + KEY[-4:] and x["tools"] == "on" and x["kind"] == "openai" for x in j["llm"]["items"]) and KEY not in json.dumps(j))
+    st, j = req("GET", "/api/v1/ai"); step("旧客户端 /ai：新预设报 custom + providerV12", st, j, 200, lambda j: j["provider"] == "custom" and j["providerV12"] == "zhipu" and all(p["preset"] in spec.AI_PRESETS for p in j["providers"]))
+    st, j = req("GET", "/api/v1/settings/ai"); step("旧客户端 ai.provider 报 custom", st, j, 200, lambda j: j["values"]["provider"] == "custom")
+    st, j = r("GET", "/api/v1/settings/ai"); step("1.2 ai.provider 真实 id", st, j, 200, lambda j: j["values"]["provider"] == "zhipu")
+    st, j = r("PATCH", "/api/v1/providers", {"llm": "zhipu"}); step("切换 LLM", st, j, 200, lambda j: j["llm"]["active"] == "zhipu")
+    st, j = r("PATCH", "/api/v1/providers", {"llm": "gemini"}); step("切到未保存的 LLM 409", st, j, 409, lambda j: j["error"]["code"] == "not_configured" and j["error"]["field"] == "llm")
+    st, j = r("PATCH", "/api/v1/providers", {"foo": "x"}); step("providers 未知字段", st, j, 400, lambda j: j["error"]["code"] == "unknown_field" and j["error"]["field"] == "foo")
+    st, j = r("PUT", "/api/v1/providers/asr/openai", {"appId": "a1"}); step("ASR openai 不能填 appId", st, j, 400, lambda j: j["error"]["field"] == "appId")
+    st, j = r("PUT", "/api/v1/providers/asr/volc", {"baseUrl": "https://x.example"}); step("ASR volc 不能改地址", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
+    st, j = r("PUT", "/api/v1/providers/tts/nope", {"model": "m"}); step("TTS 未知供应商 404", st, j, 404, E("not_found"))
+    st, j = r("PUT", "/api/v1/providers/asr/volc", {"appId": "app-1"}); step("保存火山 ASR（无 Key）", st, j, 200, lambda j: any(x["id"] == "volc" and x["appId"] == "app-1" and x["hasKey"] is False and x["ready"] is False for x in j["asr"]["items"]))
+    st, j = r("PATCH", "/api/v1/providers", {"asr": "volc"}); step("切到没 Key 的 ASR 409", st, j, 409, lambda j: j["error"]["code"] == "not_configured" and j["error"]["field"] == "asr")
+    st, j = r("DELETE", "/api/v1/providers/asr/volc"); step("删除火山 ASR", st, j, 200, lambda j: all(x["id"] != "volc" for x in j["asr"]["items"]))
+    st, j = r("DELETE", "/api/v1/providers/asr/volc"); step("重复删除 404", st, j, 404, E("not_found"))
+    st, j = r("POST", "/api/v1/providers/test", {"kind": "video"}); step("测试连接 kind 非法", st, j, 400, lambda j: j["error"]["field"] == "kind")
+    st, j = r("GET", "/api/v1/providers"); step("任何视图都不含 Key 明文", st, j, 200, lambda j: KEY not in json.dumps(j))
+    st, j = r("DELETE", "/api/v1/providers/llm/zhipu"); step("删除智谱", st, j, 200, lambda j: j["llm"]["active"] == "" and all(x["id"] != "zhipu" for x in j["llm"]["items"]))
+    st, j = r("DELETE", "/api/v1/providers/llm/zhipu"); step("重复删除 LLM 404", st, j, 404, E("not_found"))
+    st, j = r("GET", f"/api/v1/events?since={seq0}"); step("providers.changed 事件不含 Key", st, j, 200, lambda j: any(e["type"] == "providers.changed" and e["data"]["kind"] == "llm" for e in j["events"]) and KEY not in json.dumps(j))
+    # 诊断 / OTA 更新源
+    st, j = r("GET", "/api/v1/diag"); step("diag（脱敏）", st, j, 200, lambda j: isinstance(j, dict) and KEY not in json.dumps(j) and TOK not in json.dumps(j))
+    st, j = r("GET", "/api/v1/ota/source"); step("OTA 更新源", st, j, 200, lambda j: j["url"].startswith("https://") and isinstance(j["isDefault"], bool))
+    st, j = r("PUT", "/api/v1/ota/source", {"url": "http://example.com/m.json"}); step("OTA 更新源必须 https", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "url")
+
 def main():
     global TOK, SEAL
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
     BOOT = j.get("boot")
     # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
-    step("hello v1.1 字段", st, j, 200, lambda j: j["protoMinor"] == 1 and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+    step("hello v1.1/1.2 字段", st, j, 200, lambda j: j["protoMinor"] == 2 and j["fw"] == "r4.2" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
          and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))
@@ -142,7 +252,11 @@ def main():
     for p in ("info", "status", "capabilities"):
         st, j = req("GET", "/api/v1/" + p); step(p, st, j, 200)
     st, caps = req("GET", "/api/v1/capabilities")
-    step("capabilities 枚举对齐 spec", 200, caps, 200, lambda c: all(c["enums"].get(f"{g}.{k}") == cc for g, fs in spec.S.items() for k, t, cc, d, _ in fs if t == "enum" or (t == "int" and isinstance(cc, list))))
+    def enums_ok(c):
+        bad = [f"{g}.{k}" for g, fs in spec.S.items() for k, t, cc, d, _ in fs if (t == "enum" or (t == "int" and isinstance(cc, list))) and c["enums"].get(f"{g}.{k}") != cc]
+        if bad: print("    枚举不同：", [(b, c["enums"].get(b)) for b in bad])
+        return not bad
+    step("capabilities 枚举对齐 spec", 200, caps, 200, enums_ok)
     st, j = req("GET", "/api/v1/status"); step("status 字段", st, j, 200, lambda j: {"online", "battery", "conn", "expression", "screen", "voice", "time"} <= set(j))
     # 设置：默认值与 spec 一致
     st, j = req("POST", "/api/v1/settings/reset", {"groups": [g for g in spec.S if g != "ai"]}); step("settings/reset", st, j, 200)
@@ -314,6 +428,7 @@ def main():
     try: okw = ws()
     except Exception as e: print("    ws:", e); okw = False
     step("WebSocket 推送", 200 if okw else 0, None, 200)
+    v12()
     # 收尾：解除配对
     st, j = req("DELETE", "/api/v1/pair"); step("解除配对", st, j, 200, lambda j: j.get("revoked") is True)
     st, j = req("GET", "/api/v1/settings"); step("解除后 401", st, j, 401)

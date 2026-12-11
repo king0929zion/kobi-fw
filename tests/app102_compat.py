@@ -56,7 +56,7 @@ def main():
     cid = "app102-" + os.urandom(3).hex()
     req("POST", "/__mock/pairwindow", {}, auth=False)   # 已有手机配对时（例如一致性用例之后）先在「机身」打开配对窗口
     st, j, _ = req("GET", "/api/v1/hello", auth=False)
-    rec("hello：protoMinor/boot/deviceId/pairWindow/lastReset 可解析", "OK" if st == 200 and j.get("protoMinor") == 1 and j.get("boot") and "lastReset" in j else "INCOMPAT", f"HTTP {st}")
+    rec("hello：protoMinor(≥1，App 只判 minor >= 1，Device.kt:92)/boot/deviceId/pairWindow/lastReset 可解析", "OK" if st == 200 and isinstance(j.get("protoMinor"), int) and j["protoMinor"] >= 1 and j.get("boot") and "lastReset" in j else "INCOMPAT", f"HTTP {st}")
     st, j, _ = req("POST", "/api/v1/pair/start", {"clientId": cid, "clientName": "App 1.0.2"}, auth=False)
     if st == 429: time.sleep(10.5); st, j, _ = req("POST", "/api/v1/pair/start", {"clientId": cid, "clientName": "App 1.0.2"}, auth=False)
     nonce = base64.b64decode(j["nonce"]); code = req("GET", "/__mock/code", auth=False)[1]["code"]; K = ks1.pair_key(code, nonce)

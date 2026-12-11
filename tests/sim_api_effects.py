@@ -125,7 +125,7 @@ s, j = rq('PUT', '/api/v1/ai/providers/deepseek', {'model': 'deepseek-chat', 'ke
 ok('保存 DeepSeek Key（ks1）→ 默认服务商', s == 200 and j['provider'] == 'deepseek' and j['providers'][0]['ready'])
 page('aisvc'); shot('17-device-ai-service')
 AJ = os.path.join(os.environ.get('KOBI_SIM_DATA', 'build-sim/data'), 'ai.json'); raw = open(AJ).read() if os.path.exists(AJ) else ''
-ok('Key 落到设备 ai.json（只在设备上）', 'sk-effects-test-000000' in raw)
+ok('Key 不写 /data/ai.json（r4.2 起只存 NVS，DESIGN-r4.2 §4.1）且服务商可用', 'sk-effects-test-000000' not in raw and j['providers'][0]['hasKey'])
 s, j = rq('GET', '/api/v1/backup'); names = [f['name'] for f in j['files']]
 ok('备份清单不含 ai.json', 'ai.json' not in names)
 rq('DELETE', '/api/v1/ai/providers/deepseek')

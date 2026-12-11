@@ -13,13 +13,16 @@
 
 v1.1（固件 r4.1，CHANGES-r4.1.md）：带 X-Kobi-Proto: 1.1 的请求为新客户端；恢复出厂 / 清空记忆 / OTA 对旧客户端 428 confirm_required，
 新客户端走「机身确认 + 任务回执」；任务、配对窗口、读档来源、便签纯文本不截断、闹钟 muted、白日梦全收藏、恢复 apply/plan 都已实现。
+v1.2（固件 r4.2，CHANGES-r4.2.md）：带 X-Kobi-Proto: 1.2 的请求可见新设置组 bubble/env 与新字段、11 个 LLM 预设；
+/tools（工具表取自 tools-r4.2.json，与固件注册表逐字相同）、/tools/call（参数校验、机身确认、note_add/note_delete/set_volume 等常用工具执行）、
+/env、/env/history（固定示例读数）、/bubbles、/providers（读写删、切换、测试参数校验）、/diag、/ota/source。
 """
 import argparse, base64, copy, hashlib, json, os, random, re, secrets, select, socket, struct, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.1"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.2"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -33,7 +36,7 @@ class Device:
     def __init__(self, args):
         self.args = args
         self.lock = threading.RLock()
-        self.settings = spec.default_settings(); self.rev = 1
+        self.settings = spec.default_settings(True); self.rev = 1   # r4.2：内部总是完整（1.2）视图，给旧客户端的响应再过滤
         self.clients = {}            # clientId -> {name, th, seal, pairedAt, lastSeen}
         self.pairing = None          # {clientId, name, code, nonce, exp, fails}
         self.last_pair_start = 0
@@ -68,6 +71,8 @@ class Device:
             d = json.load(open(p))
             for k in ("settings", "rev", "clients", "colls", "next_int", "ai", "fw", "last_reset"):
                 if k in d: setattr(self, k, d[k])
+            for g, kv in spec.default_settings(True).items():   # r4.2：旧状态文件补齐 1.2 新组 / 新字段
+                for k, v in kv.items(): self.settings.setdefault(g, {}).setdefault(k, v)
             for c in self.clients.values(): c["seal"] = bytes.fromhex(c["seal"]) if isinstance(c["seal"], str) else c["seal"]
             for c in self.colls.values(): c["deleted"] = [tuple(x) for x in c["deleted"]]
     def save(self):
@@ -105,20 +110,31 @@ def ver_cmp(a, b):
     return (na > nb) - (na < nb)
 
 # ---------------------------------------------------------------- 设置
+# r4.2：当前请求是否 1.2 客户端（X-Kobi-Proto >= 1.2）；mock 自己内部调用时按 1.2
+CUR = threading.local()
+def V12(): return getattr(CUR, "v12", True)
+def group_view(g):
+    """旧客户端：去掉 1.2 新字段；ai.provider 是新预设时报 custom（CHANGES-r4.2 §4.6）"""
+    v = D.settings[g]
+    if V12(): return v
+    o = {k: x for k, x in v.items() if spec.field(g, k)}
+    if g == "ai" and o.get("provider") in spec.AI_PRESETS12: o["provider"] = "custom"
+    return o
+def settings_view(): return {g: group_view(g) for g in spec.groups(V12())}
 def settings_resp():
-    return {"rev": D.rev, "settings": D.settings}
+    return {"rev": D.rev, "settings": settings_view()}
 
 def apply_settings(patch, source="app"):
     if not isinstance(patch, dict): raise ApiError(400, "bad_json", "需要对象")
     staged = {}
     for g, kv in patch.items():
-        if g not in spec.S: raise ApiError(400, "unknown_field", "没有这个设置组", g)
+        if g not in spec.groups(V12()): raise ApiError(400, "unknown_field", "没有这个设置组", g)
         if not isinstance(kv, dict): raise ApiError(400, "bad_json", "需要对象", g)
         for k, v in kv.items():
-            f = spec.field(g, k)
+            f = spec.field(g, k, V12())
             if not f: raise ApiError(400, "unknown_field", "没有这个设置", f"{g}.{k}")
             if v in spec.KNOWN_UNSUPPORTED.get(f"{g}.{k}", []): raise ApiError(400, "unsupported", "设备不支持这个取值", f"{g}.{k}")
-            ok, nv, msg = spec.check(g, k, v)
+            ok, nv, msg = spec.check(g, k, v, V12())
             if not ok: raise ApiError(400, "bad_value", msg, f"{g}.{k}")
             if g == "ai" and k == "provider" and nv and nv not in D.ai:
                 raise ApiError(400, "bad_value", "这个服务商还没保存", "ai.provider")
@@ -353,8 +369,9 @@ def coll_delete(name, sid, q):
 # ---------------------------------------------------------------- 其他
 def caps():
     enums = {}
-    for g, fs in spec.S.items():
-        for k, t, c, d, _ in fs:
+    for g in spec.groups(V12()):
+        for k, t, c, d, _ in spec.fields(g, V12()):
+            f = spec.field(g, k, V12()); c = f[2]
             if t in ("enum",) or (t == "int" and isinstance(c, list)): enums[f"{g}.{k}"] = c
     return {"proto": spec.PROTO, "enums": enums,
             "labels": {"voice.ttsVoice": dict(zip(spec.TTS_VOICES, ["龙小淳", "龙安欢", "龙呼呼", "龙安昀", "龙婉", "龙安朗"])),
@@ -368,7 +385,8 @@ def caps():
                                       "openai": {"name": "OpenAI", "baseUrl": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
                                       "moonshot": {"name": "Moonshot", "baseUrl": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k"}},
                        "ai.models": {"qwen": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen3-235b-a22b"], "deepseek": ["deepseek-chat", "deepseek-reasoner"]}},
-            "features": {"wake": True, "realtime": True, "ota": True, "sd": False, "bt": True, "battery": False, "mdns": True, "mock": True},
+            "features": {"wake": True, "realtime": True, "ota": True, "sd": False, "bt": True, "battery": False, "mdns": True, "mock": True,
+                         **({"tools": True, "env": True, "bubbles": True, "providers": True, "otaPull": False, "diag": True} if V12() else {})},
             "limits": {k: L[k] for k in ("alarms", "notes", "calendar", "stars", "dreams", "bodyMax", "chunkMax")}}
 
 PRESET_DEF = caps()["labels"]["ai.presets"]
@@ -380,7 +398,10 @@ def ai_view():
             a = D.ai[p]; ready = bool(a["key"] and a["model"] and re.match(r"^https?://\S+$", a["baseUrl"] or ""))
             provs.append({"preset": p, "name": PRESET_DEF[p]["name"], "baseUrl": a["baseUrl"], "model": a["model"], "hasKey": bool(a["key"]), "ready": ready})
     vr = bool(D.ai.get("qwen", {}).get("key"))
-    return {"provider": D.settings["ai"]["provider"], "providers": provs, "voiceReady": vr, "voiceMissing": None if vr else "DashScope Key"}
+    dp = D.settings["ai"]["provider"]
+    o = {"provider": "custom" if dp in spec.AI_PRESETS12 else dp, "providers": provs, "voiceReady": vr, "voiceMissing": None if vr else "DashScope Key"}
+    if dp in spec.AI_PRESETS12: o["providerV12"] = dp   # r4.2：当前是新预设（旧视图报 custom）
+    return o
 
 def ai_ready():
     p = D.settings["ai"]["provider"]
@@ -445,7 +466,7 @@ def route(method, pattern, auth=True):
 @route("GET", "/api/v1/hello", auth=False)
 def h_hello(m, q, b, ctx):
     return 200, {"proto": spec.PROTO, "fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "paired": bool(D.clients), "pairing": bool(D.pairing and D.pairing["exp"] > time.time()),
-                 "protoMinor": 1, "boot": D.boot, "deviceId": "KB-MOCK01", "pairWindow": {"open": pwin_open(), "expiresIn": pwin_left()}, "lastReset": D.last_reset}
+                 "protoMinor": 2, "boot": D.boot, "deviceId": "KB-MOCK01", "pairWindow": {"open": pwin_open(), "expiresIn": pwin_left()}, "lastReset": D.last_reset}
 
 @route("POST", "/api/v1/pair/start", auth=False)
 def h_pair_start(m, q, b, ctx):
@@ -511,7 +532,7 @@ def h_task(m, q, b, ctx):
 
 @route("GET", "/api/v1/info")
 def h_info(m, q, b, ctx):
-    return 200, {"fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "idf": "5.5.4", "uptime": int(time.time() - START),
+    return 200, {"fw": D.fw, "board": BOARD, "model": "Kobi One", "sn": "KB-MOCK01", "name": D.settings["device"]["name"], "idf": "5.5.6", "uptime": int(time.time() - START),
                  "bootReason": "poweron", "safeMode": False, "heap": {"internalFree": None, "psramFree": None, "internalMin": None, "psramMin": None},
                  "health": {"ota": "confirmed", "reason": None, "degraded": []},
                  "storage": {"total": 12451840, "used": 1048576, "free": 11403264}, "wifi": D.wifi["current"], "bt": {"on": D.settings["device"]["bt"]}, "app": {"partition": 10485760, "size": None}}
@@ -531,21 +552,21 @@ def h_set_patch(m, q, b, ctx): apply_settings(body_json(b)); return 200, setting
 @route("POST", "/api/v1/settings/reset")
 def h_set_reset(m, q, b, ctx):
     o = body_json(b); gs = o.get("groups")
-    need(isinstance(gs, list) and all(g in spec.S for g in gs), "groups", "设置组名数组")
-    dflt = spec.default_settings(); patch = {}
+    need(isinstance(gs, list) and all(g in spec.groups(V12()) for g in gs), "groups", "设置组名数组")
+    dflt = spec.default_settings(V12()); patch = {}
     for g in gs:
         patch[g] = {k: v for k, v in dflt[g].items() if not (g == "device" and k == "name") and not (g == "ai" and k == "provider")}
     apply_settings(patch); return 200, settings_resp()
 
 @route("GET", "/api/v1/settings/(?P<g>[a-z]+)")
 def h_setg_get(m, q, b, ctx):
-    if m["g"] not in spec.S: raise ApiError(404, "not_found", "没有这个设置组")
-    return 200, {"rev": D.rev, "group": m["g"], "values": D.settings[m["g"]]}
+    if m["g"] not in spec.groups(V12()): raise ApiError(404, "not_found", "没有这个设置组")
+    return 200, {"rev": D.rev, "group": m["g"], "values": group_view(m["g"])}
 
 @route("PATCH", "/api/v1/settings/(?P<g>[a-z]+)")
 def h_setg_patch(m, q, b, ctx):
-    if m["g"] not in spec.S: raise ApiError(404, "not_found", "没有这个设置组")
-    apply_settings({m["g"]: body_json(b)}); return 200, {"rev": D.rev, "group": m["g"], "values": D.settings[m["g"]]}
+    if m["g"] not in spec.groups(V12()): raise ApiError(404, "not_found", "没有这个设置组")
+    apply_settings({m["g"]: body_json(b)}); return 200, {"rev": D.rev, "group": m["g"], "values": group_view(m["g"])}
 
 # Wi-Fi / 蓝牙
 @route("GET", "/api/v1/wifi")
@@ -1044,6 +1065,251 @@ def m_confirm_post(m, q, b, ctx):
     o = body_json(b) if b else {}
     return m_confirm(m, {"yes": "1" if o.get("accept", True) else "0"}, b, ctx)
 
+# ---------------------------------------------------------------- v1.2（固件 r4.2，CHANGES-r4.2.md）
+TOOLS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools-r4.2.json"), encoding="utf-8"))   # 与固件 ktools 注册表逐字相同（tools/gen_tools_json）
+TOOL = {t["name"]: t for t in TOOLS}
+LLM_PRESETS = [("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat"), ("qwen", "通义千问", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+               ("moonshot", "Kimi（月之暗面）", "openai", "https://api.moonshot.cn/v1", "moonshot-v1-8k"), ("zhipu", "智谱 GLM", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+               ("doubao", "豆包 · 火山方舟", "openai", "https://ark.cn-beijing.volces.com/api/v3", ""), ("siliconflow", "硅基流动", "openai", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
+               ("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat"), ("openai", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-4o-mini"),
+               ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "claude-3-5-haiku-latest"), ("gemini", "Google Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash"),
+               ("custom", "自定义（OpenAI 兼容）", "openai", "", "")]
+LLM = {p[0]: p for p in LLM_PRESETS}
+SPEECH = ["dashscope", "openai", "volc"]
+SP_NAME = {"asr": {"dashscope": "通义 Paraformer", "openai": "OpenAI 兼容 Whisper", "volc": "火山引擎 · 豆包语音"},
+           "tts": {"dashscope": "通义 CosyVoice", "openai": "OpenAI 兼容 TTS", "volc": "火山引擎 · 豆包语音合成"}}
+D_SP = {"asr": {}, "tts": {}}      # 已保存的语音供应商（dashscope 视为总是可用的默认，不在这里）
+D_BUB = {"current": None, "queue": [], "recent": []}
+OTA_SRC = {"url": None}
+OTA_DEFAULT = "https://github.com/king0929zion/kobi-fw/releases/latest/download/ota-manifest.json"
+
+def mask(k): return "" if not k else ("…" if len(k) < 10 else k[:3] + "…" + k[-4:])
+def llm_ready(a): return bool(a.get("key") and a.get("model") and re.match(r"^https?://\S+$", a.get("baseUrl") or ""))
+def prov_view():
+    items = []
+    for pid, a in D.ai.items():
+        p = LLM.get(pid, (pid, pid, "openai", "", ""))
+        items.append({"id": pid, "name": a.get("name") or p[1], "kind": p[2], "baseUrl": a["baseUrl"], "model": a["model"], "hasKey": bool(a["key"]), "keyMask": mask(a["key"]),
+                      "ready": llm_ready(a), "tools": a.get("tools", "auto"), "toolsEffective": "off" if a.get("tools") == "off" else "native", "preset": pid != "custom"})
+    def sp(kind):
+        its = []
+        for sid, c in D_SP[kind].items():
+            x = {"id": sid, "name": SP_NAME[kind][sid], "model": c.get("model", "")}
+            if sid == "openai": x["baseUrl"] = c.get("baseUrl", "")
+            if sid == "volc": x["appId"] = c.get("appId", "")
+            x.update({"hasKey": bool(c.get("key")), "keyMask": mask(c.get("key")), "keyFrom": None, "ready": bool(c.get("key")) and (sid != "volc" or bool(c.get("appId"))), "streaming": sid == "dashscope"})
+            its.append(x)
+        return {"active": D.settings["voice"]["asrProvider" if kind == "asr" else "ttsProvider"], "items": its}
+    return {"llm": {"active": D.settings["ai"]["provider"], "items": items}, "asr": sp("asr"), "tts": sp("tts"),
+            "presets": {"llm": [{"id": p[0], "name": p[1], "kind": p[2], "baseUrl": p[3], "model": p[4]} for p in LLM_PRESETS],
+                        "asr": [{"id": i, "name": SP_NAME["asr"][i]} for i in SPEECH], "tts": [{"id": i, "name": SP_NAME["tts"][i]} for i in SPEECH]}}
+def prov_changed(kind): D.emit("providers.changed", {"kind": kind, "source": "app"})
+
+def tool_validate(t, a):
+    ps = t["parameters"].get("properties", {}); req = t["parameters"].get("required", [])
+    for k in a:
+        if k not in ps: raise ApiError(400, "bad_args", "没有这个参数", k)
+    for k, sch in ps.items():
+        v = a.get(k)
+        if v is None:
+            if k in req: raise ApiError(400, "bad_args", "缺少必填参数", k)
+            continue
+        ty = sch.get("type")
+        if ty == "integer":
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v): raise ApiError(400, "bad_args", "需要整数", k)
+            if ("minimum" in sch and v < sch["minimum"]) or ("maximum" in sch and v > sch["maximum"]) or ("enum" in sch and int(v) not in sch["enum"]): raise ApiError(400, "bad_args", "超出范围", k)
+        elif ty == "boolean":
+            if not isinstance(v, bool): raise ApiError(400, "bad_args", "需要 true/false", k)
+        elif k == "id":   # 固件参数类型 k：字符串（1..16 字节）或非负整数
+            if isinstance(v, bool) or not (isinstance(v, str) and 1 <= len(v.encode()) <= 16 or isinstance(v, int) and v >= 0): raise ApiError(400, "bad_args", "id 不合法", k)
+        else:
+            if not isinstance(v, str): raise ApiError(400, "bad_args", "需要文字", k)
+            if "enum" in sch and v not in sch["enum"]: raise ApiError(400, "bad_args", "取值不在允许范围", k)
+            if "pattern" in sch and not re.search(sch["pattern"], v): raise ApiError(400, "bad_args", "格式不对", k)
+            if ("minLength" in sch and len(v) < sch["minLength"]) or ("maxLength" in sch and len(v) > sch["maxLength"]): raise ApiError(400, "bad_args", "长度不对", k)
+
+def tool_exec(name, a):
+    try:
+        if name == "note_add":
+            o = coll_create("notes", {"text": a["text"], **({"pinned": True} if a.get("pinned") else {})}); return {"ok": True, "id": o["id"]}
+        if name == "note_delete": coll_delete("notes", str(a["id"]), {}); return {"ok": True}
+        if name == "note_list": return {"ok": True, "notes": [{"id": n["id"], "pinned": bool(n.get("pinned"))} for n in D.colls["notes"]["items"].values()][:a.get("limit", 10)], "count": len(D.colls["notes"]["items"])}
+        if name == "set_volume": apply_settings({"display": {"volume": a["level"]}}); return {"ok": True, "volume": a["level"]}
+        if name == "set_brightness": apply_settings({"display": {"brightness": a["level"]}}); return {"ok": True, "brightness": a["level"]}
+        if name == "env_get": return {"ok": True, **{k: ENV[k] for k in ("tempC", "rh", "comfort", "state")}}
+    except ApiError as e: return {"ok": False, "error": e.code, "message": e.message}
+    return {"ok": False, "error": "unavailable", "message": "mock 未实现这个工具"}
+
+def tool_run(name, a):
+    r = tool_exec(name, a); D.emit("tool.called", {"name": name, "by": "app", "ok": r["ok"], "error": None if r["ok"] else r.get("error")}); return r
+
+@route("GET", "/api/v1/tools")
+def h_tools(m, q, b, ctx): return 200, {"rev": 1, "items": TOOLS}
+
+@route("POST", "/api/v1/tools/call")
+def h_tool_call(m, q, b, ctx):
+    o = body_json(b); nm = o.get("name"); a = o.get("args")
+    if not isinstance(nm, str): raise ApiError(400, "bad_value", "需要工具名", "name")
+    if a is not None and not isinstance(a, dict): raise ApiError(400, "bad_args", "args 必须是对象", "args")
+    a = a or {}
+    t = TOOL.get(nm)
+    if not t: raise ApiError(404, "unknown_tool", "没有这个工具")
+    if not t["app"]: raise ApiError(403, "forbidden", "这个工具不对 App 开放")
+    tool_validate(t, a)
+    if t["confirm"] and (nm != "set_wifi" or a.get("on") is False):
+        if tk_active("tool"): raise ApiError(409, "busy", "已有一个操作在等待机身确认")
+        tk = tk_new("tool", "awaiting_confirm", time.time() + 60)
+        def yes():
+            r = tool_run(nm, a)
+            if r["ok"]: tk_set(tk, "succeeded", result=r)
+            else: tk_set(tk, "failed", r.get("error", "failed"), "工具执行失败", result=r)
+        tk["_on_yes"] = yes
+        return 202, {"ok": False, "status": "awaiting_confirm", "task": tk_view(tk)}
+    r = tool_run(nm, a); return 200, {"ok": r["ok"], "result": r}
+
+ENV = {"present": True, "state": "ok", "tempC": 23.4, "rh": 46, "rawTempC": 24.9, "rawRh": 42, "offsetC": -1.5,
+       "comfort": {"level": "comfortable", "text": "舒适", "temp": "comfortable", "humidity": "normal"}, "at": None,
+       "day": {"minC": 22.8, "maxC": 23.9, "minRh": 44, "maxRh": 49, "trend": "steady"}}
+@route("GET", "/api/v1/env")
+def h_env(m, q, b, ctx): return 200, {**ENV, "at": now()}
+
+@route("GET", "/api/v1/env/history")
+def h_env_hist(m, q, b, ctx):
+    h = q.get("hours", "24")
+    need(re.match(r"^-?\d+$", h or "") and 1 <= int(h) <= 24, "hours", "1..24")
+    t0 = now() // 600 * 600
+    return 200, {"interval": 600, "items": [[t0 - 600 * i, ENV["tempC"], ENV["rh"]] for i in range(min(int(h) * 6, 3) - 1, -1, -1)]}
+
+BUB_PAGES = ["clock", "alarms", "weather", "notes", "timer", "calendar", "calc", "pomo", "draw", "vmemo", "env", "settings"]
+@route("GET", "/api/v1/bubbles")
+def h_bub_get(m, q, b, ctx): return 200, {"current": D_BUB["current"], "queue": D_BUB["queue"], "recent": D_BUB["recent"][-20:]}
+
+@route("POST", "/api/v1/bubbles")
+def h_bub_post(m, q, b, ctx):
+    o = body_json(b); tx = o.get("text"); tl = o.get("ttl"); im = o.get("important"); ac = o.get("action")
+    need(isinstance(tx, str) and 1 <= len(tx) <= 60 and "\n" not in tx and "\r" not in tx, "text", "1..60 字，不能有换行")
+    need(tl is None or (isinstance(tl, (int, float)) and not isinstance(tl, bool) and tl == int(tl) and 4 <= tl <= 30), "ttl", "4..30 秒")
+    need(im is None or isinstance(im, bool), "important", "true/false")
+    need(ac is None or (isinstance(ac, dict) and ac.get("page") in BUB_PAGES), "action", "{page} 取值同 open_page")
+    st = D.settings["bubble"]; why = None
+    if not st["enabled"]: why = "disabled"
+    elif not st["srcApp"]: why = "source_off"
+    bid = "b" + secrets.token_hex(4)
+    it = {"id": bid, "text": tx, "source": "app", "at": now(), "ttl": int(tl or 8), "state": "shown" if not why else "dropped"}
+    D_BUB["recent"].append(it)
+    if not why:
+        if D_BUB["current"]: D_BUB["current"]["state"] = "dismissed"; D.emit("bubble.dismissed", {"id": D_BUB["current"]["id"], "how": "api"})
+        D_BUB["current"] = it; D.emit("bubble.shown", it)
+    return 200, {"id": bid, "shown": not why, "queued": False, "reason": why}
+
+@route("DELETE", "/api/v1/bubbles/(?P<id>[^/]+)")
+def h_bub_del(m, q, b, ctx):
+    c = D_BUB["current"]
+    if not c or c["id"] != m["id"]: raise ApiError(404, "not_found", "这个气泡已经结束")
+    c["state"] = "dismissed"; D_BUB["current"] = None; D.emit("bubble.dismissed", {"id": c["id"], "how": "api"}); return 200, {"ok": True}
+
+@route("GET", "/api/v1/providers")
+def h_prov(m, q, b, ctx): return 200, prov_view()
+
+@route("PATCH", "/api/v1/providers")
+def h_prov_patch(m, q, b, ctx):
+    o = body_json(b)
+    for k in o:
+        if k not in ("llm", "asr", "tts"): raise ApiError(400, "unknown_field", "只能是 llm / asr / tts", k)
+    if "llm" in o and not (o["llm"] in D.ai and llm_ready(D.ai[o["llm"]])): raise ApiError(409, "not_configured", "目标服务商还没配好", "llm")
+    for kind in ("asr", "tts"):
+        if kind in o:
+            v = o[kind]; c = D_SP[kind].get(v) if isinstance(v, str) else None
+            ok = v == "dashscope" and bool(D.ai.get("qwen", {}).get("key")) or bool(c and c.get("key") and (v != "volc" or c.get("appId")))
+            if not ok: raise ApiError(409, "not_configured", "目标服务商还没配好", kind)
+    patch = {}
+    if "llm" in o: patch["ai"] = {"provider": o["llm"]}
+    if "asr" in o: patch.setdefault("voice", {})["asrProvider"] = o["asr"]
+    if "tts" in o: patch.setdefault("voice", {})["ttsProvider"] = o["tts"]
+    apply_settings(patch)
+    for k in ("llm", "asr", "tts"):
+        if k in o: prov_changed(k)
+    return 200, prov_view()
+
+@route("POST", "/api/v1/providers/test")
+def h_prov_test(m, q, b, ctx):
+    o = body_json(b, required=False); k = o.get("kind")
+    need(k in ("llm", "asr", "tts"), "kind", "llm|asr|tts")
+    raise ApiError(409, "busy", "mock 不做真实连通性测试")
+
+def prov_item(method, rest, b, ctx):
+    parts = rest.split("/")
+    if len(parts) != 2: raise ApiError(404, "not_found", "路径 /providers/{llm|asr|tts}/{id}")
+    kind, pid = parts
+    if kind not in ("llm", "asr", "tts"): raise ApiError(404, "not_found", "类别只能是 llm / asr / tts")
+    if kind == "llm":
+        if pid not in LLM: raise ApiError(404, "not_found", "没有这个服务商预设")
+        if method == "DELETE":
+            if pid not in D.ai: raise ApiError(404, "not_found", "没有保存这个服务商")
+            del D.ai[pid]
+            if D.settings["ai"]["provider"] == pid:
+                nxt = next((x for x in D.ai if llm_ready(D.ai[x])), "")
+                D.settings["ai"]["provider"] = nxt; D.rev += 1; D.emit("settings.changed", {"rev": D.rev, "source": "app", "changes": {"ai": {"provider": nxt}}})
+            prov_changed("llm"); D.save(); return 200, prov_view()
+        o = body_json(b); p = LLM[pid]
+        cur = dict(D.ai.get(pid) or {"baseUrl": p[3], "model": p[4], "key": "", "tools": "auto", "name": p[1]})
+        if "baseUrl" in o: need(isinstance(o["baseUrl"], str) and re.match(r"^https?://\S+$", o["baseUrl"]) and len(o["baseUrl"]) <= 159, "baseUrl", "http(s):// 开头，≤ 159"); cur["baseUrl"] = o["baseUrl"].rstrip("/")
+        if "model" in o: need(isinstance(o["model"], str) and 1 <= len(o["model"].encode()) <= 63 and "\n" not in o["model"], "model", "1..63"); cur["model"] = o["model"]
+        if "tools" in o: need(o["tools"] in ("auto", "on", "off"), "tools", "auto|on|off"); cur["tools"] = o["tools"]
+        if "name" in o: need(pid == "custom" and isinstance(o["name"], str) and 1 <= len(o["name"]) <= 20, "name", "只有 custom 能改名，1..20 字"); cur["name"] = o["name"]
+        if "key" in o:
+            if o["key"] is None: cur["key"] = ""
+            else:
+                k = ks1.unseal(D.clients[ctx["cid"]]["seal"], o["key"]) if ctx.get("cid") else None
+                need(k is not None and 1 <= len(k) <= 199 and not re.search(r"\s", k), "key", "1..199 字符，无空白" if k is not None else "解密失败（ks1）"); cur["key"] = k
+        need(pid != "custom" or cur["baseUrl"], "baseUrl", "自定义服务商必须填 baseUrl")
+        if pid not in D.ai and len(D.ai) >= 8: raise ApiError(409, "full", "服务商已满（最多 8 个）")
+        D.ai[pid] = cur
+        if not D.settings["ai"]["provider"] and llm_ready(cur): apply_settings({"ai": {"provider": pid}})
+        prov_changed("llm"); D.save(); return 200, prov_view()
+    if pid not in SPEECH: raise ApiError(404, "not_found", "没有这个语音服务商")
+    if method == "DELETE":
+        if pid != "dashscope":
+            if pid not in D_SP[kind]: raise ApiError(404, "not_found", "没有保存这个语音服务商")
+            del D_SP[kind][pid]
+            fk = "asrProvider" if kind == "asr" else "ttsProvider"
+            if D.settings["voice"][fk] == pid: apply_settings({"voice": {fk: "dashscope"}})
+        else: D_SP[kind].pop("dashscope", None)
+        prov_changed(kind); return 200, prov_view()
+    o = body_json(b); cur = dict(D_SP[kind].get(pid) or {"model": "", "key": ""})
+    if "baseUrl" in o: need(pid == "openai" and isinstance(o["baseUrl"], str) and re.match(r"^https?://\S+$", o["baseUrl"]) and len(o["baseUrl"]) <= 159, "baseUrl", "http(s):// 开头，≤ 159"); cur["baseUrl"] = o["baseUrl"].rstrip("/")
+    if "model" in o: need(isinstance(o["model"], str) and 1 <= len(o["model"].encode()) <= 63, "model", "1..63"); cur["model"] = o["model"]
+    if "voice" in o: need(kind == "tts" and isinstance(o["voice"], str) and 1 <= len(o["voice"].encode()) <= 63, "voice", "1..63（只有 TTS）"); cur["voice"] = o["voice"]
+    if "appId" in o: need(pid == "volc" and isinstance(o["appId"], str) and 1 <= len(o["appId"].encode()) <= 32, "appId", "1..32（只有火山引擎）"); cur["appId"] = o["appId"]
+    if "key" in o:
+        if o["key"] is None: cur["key"] = ""
+        else:
+            k = ks1.unseal(D.clients[ctx["cid"]]["seal"], o["key"]) if ctx.get("cid") else None
+            need(k is not None and 1 <= len(k) <= 199 and not re.search(r"\s", k), "key", "1..199 字符，无空白" if k is not None else "解密失败（ks1）"); cur["key"] = k
+    D_SP[kind][pid] = cur; prov_changed(kind); return 200, prov_view()
+
+@route("PUT", "/api/v1/providers/(?P<rest>.+)")
+def h_prov_put(m, q, b, ctx): return prov_item("PUT", m["rest"], b, ctx)
+@route("DELETE", "/api/v1/providers/(?P<rest>.+)")
+def h_prov_del(m, q, b, ctx): return prov_item("DELETE", m["rest"], b, ctx)
+
+@route("GET", "/api/v1/diag")
+def h_diag(m, q, b, ctx):
+    return 200, {"v": 1, "fw": D.fw, "mock": True, "uptime": int(time.time() - START), "heap": None, "wifi": {"state": D.wifi["current"]["state"]}, "providers": {"llm": D.settings["ai"]["provider"]}}
+
+def ota_src(): return {"url": OTA_SRC["url"] or OTA_DEFAULT, "default": OTA_DEFAULT, "placeholder": not OTA_SRC["url"], "isDefault": not OTA_SRC["url"], "fw": D.fw}
+@route("GET", "/api/v1/ota/source")
+def h_ota_src(m, q, b, ctx): return 200, ota_src()
+@route("PUT", "/api/v1/ota/source")
+def h_ota_src_put(m, q, b, ctx):
+    o = body_json(b, required=False); u = o.get("url")
+    if u is None: OTA_SRC["url"] = None
+    else: need(isinstance(u, str) and u.startswith("https://") and 8 < len(u.encode()) < 160 and not re.search(r'[ \r\n"<>]', u), "url", "更新源必须是 https:// 地址（≤159 字节），或 null 恢复默认")
+    if u is not None: OTA_SRC["url"] = u
+    v = ota_src(); D.emit("ota.source", v); return 200, v
+@route("POST", "/api/v1/ota/check")
+def h_ota_check(m, q, b, ctx): raise ApiError(501, "not_supported", "mock 不拉取更新源")
+
 # ---------------------------------------------------------------- HTTP
 def auth(headers, q, allow_query=False):
     h = headers.get("Authorization", "")
@@ -1091,6 +1357,7 @@ class H(BaseHTTPRequestHandler):
                 if not hit: raise ApiError(405, "method_not_allowed", "方法不对")
                 _, rx, need_auth, fn = hit
                 ctx = {"headers": self.headers, "cid": None}
+                CUR.v12 = (self.headers.get("X-Kobi-Proto") or "") >= "1.2"
                 if need_auth:
                     ctx["cid"] = auth(self.headers, q)
                     if not ctx["cid"]: raise ApiError(401, "unauthorized", "需要配对令牌")

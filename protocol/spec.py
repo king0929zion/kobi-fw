@@ -119,22 +119,46 @@ APP_LOCAL = [
  ("固件", "autoCheck / channel(stable|beta)", "App 检查发布源，再走 /ota 推送"),
 ]
 
-def default_settings():
-    import copy
-    return {g: {k: copy.deepcopy(d) for (k, t, c, d, _) in fs} for g, fs in S.items()}
+# r4.2 协议 v1.2（CHANGES-r4.2.md §6.1）：只对 X-Kobi-Proto: 1.2 客户端可见的新字段 / 新组；旧客户端看不到，PATCH 报 unknown_field
+AI_PRESETS12 = ["zhipu", "doubao", "siliconflow", "openrouter", "anthropic", "gemini"]
+S12 = {
+ "device": [("perfStats", "bool", None, False, "性能统计调试开关（GET /info 的 perf）")],
+ "ai": [("tools", "bool", None, True, "AI 工具总开关")],
+ "voice": [("asrProvider", "enum", ["dashscope", "openai", "volc"], "dashscope", "语音识别供应商"),
+           ("ttsProvider", "enum", ["dashscope", "openai", "volc"], "dashscope", "语音合成供应商")],
+ "bubble": [("enabled", "bool", None, True, "桌面气泡总开关"),
+            ("freq", "enum", ["low", "normal", "high"], "normal", "频率档（每小时 1/3/6，日上限 12/30/60）"),
+            ("quietNight", "bool", None, True, "夜间时段不冒气泡"),
+            ("srcSched", "bool", None, True, "来源：日程/闹钟软提示"), ("srcEnv", "bool", None, True, "来源：温湿度"),
+            ("srcWeather", "bool", None, True, "来源：天气"), ("srcThought", "bool", None, True, "来源：AI 小念头"),
+            ("srcApp", "bool", None, True, "来源：App 推送")],
+ "env": [("offset", "dec1", (-5.0, 2.0), -1.5, "温度基础偏移 °C（步 0.1）"), ("alerts", "bool", None, True, "温湿度越界冒气泡")],
+}
 
-def field(group, key):
-    for f in S.get(group, []):
+def groups(v12=False):
+    return list(S) + ([g for g in S12 if g not in S] if v12 else [])
+
+def fields(group, v12=False):
+    return S.get(group, []) + (S12.get(group, []) if v12 else [])
+
+def default_settings(v12=False):
+    import copy
+    return {g: {k: copy.deepcopy(d) for (k, t, c, d, _) in fields(g, v12)} for g in groups(v12)}
+
+def field(group, key, v12=False):
+    for f in fields(group, v12):
         if f[0] == key:
+            if v12 and group == "ai" and key == "provider":
+                return (f[0], f[1], AI_PRESETS + [""] + AI_PRESETS12, f[3], f[4])
             return f
     return None
 
 TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
 
-def check(group, key, v):
+def check(group, key, v, v12=False):
     """返回 (ok, 规范化值, 错误说明)。与固件 kapi.c 的 kf_check 一致。"""
     import re
-    f = field(group, key)
+    f = field(group, key, v12)
     if not f:
         return False, None, "unknown_field"
     _, t, c, d, _ = f
@@ -148,6 +172,11 @@ def check(group, key, v):
         return (v in c, v, f"只能是 {c}")
     if t == "enum":
         return (isinstance(v, str) and v in c, v, f"只能是 {c}")
+    if t == "dec1":   # r4.2：一位小数（固件存 0.1 单位整数）
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False, None, "需要数字"
+        d = v * 10; r = round(d)
+        return (c[0] * 10 - 1e-6 <= d <= c[1] * 10 + 1e-6 and abs(d - r) <= 1e-6, r / 10, f"范围 {c[0]}..{c[1]}，步 0.1")
     if t == "str":
         if not isinstance(v, str):
             return False, None, "需要字符串"

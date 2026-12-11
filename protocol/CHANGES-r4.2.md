@@ -7,6 +7,7 @@
 
 ## 变更日志
 
+- **D2 2026-12-12 CST（固件实现补充）**：§3.1 `state` 增加 `unknown`（开机后第一次采样之前，约 30 秒内；数值字段为 `null`，`capabilities.features.env` 此时为 `true`）；§1 旧客户端（`X-Kobi-Proto` < 1.2）的 `GET /capabilities` 不含 1.2 新能力与新设置枚举，`enums["ai.provider"]` 只列 v1/v1.1 的 6 个值；`capabilities.features` 另有 `otaPull`、`diag`（见 docs/OTA.md 与 `GET /api/v1/diag`）。mock_server 已实现 1.2（tools / env / bubbles / providers / diag / ota/source），一致性用例 +84（共 350 步，mock / 主机 kapi / 模拟器三份记录逐条相同）。
 - **D1 2026-12-11 CST**：新增 §1 能力声明、§2 AI 工具、§3 温湿度、§4 供应商、§5 桌面气泡、§6 新设置组与事件、§7 兼容性、§8 新错误码。
 
 ---
@@ -63,7 +64,7 @@
  "at":1765462800,
  "day":{"minC":21.0,"maxC":24.1,"minRh":38,"maxRh":52,"trend":"rising"}}
 ```
-- `state`：`ok` | `missing`（未检测到传感器，或连续 3 次读失败；此时数值字段为 `null`）| `warming`（开机 20 分钟内，补偿仍在逼近，数值可用但误差更大）。
+- `state`：`ok` | `missing`（未检测到传感器，或连续 3 次读失败；此时数值字段为 `null`）| `unknown`（开机后尚未采样，D2）| `warming`（开机 20 分钟内，补偿仍在逼近，数值可用但误差更大）。
 - `comfort.temp`：`cold|cool|comfortable|warm|hot`；`comfort.humidity`：`dry|normal|humid`；`comfort.level` 两者合成：`comfortable` 当且仅当两项都在舒适/适中区间，否则取更严重一项。
 - `offsetC` 是本次实际减去的补偿量（基础偏移 + 背光项 + 开机升温项），`rawTempC/rawRh` 是传感器原始读数。
 - `trend`：最近 1 小时相对前 1 小时温度变化 `rising`（> +0.3）/`falling`（< −0.3）/`steady`。
