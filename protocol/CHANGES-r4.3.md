@@ -1,12 +1,13 @@
 # Kobi 设备管理协议 v1.3 变更（固件 r4.3 ⇄ App 下一版）
 
-> 状态：**D1 草案（2026-12-12 CST，动代码前发布）**。固件实现中的补充记为 D2，发布定稿记为 D3。App 线按本文件实现；字段名以本文件为准，D2/D3 只加不改，若必须改会在变更日志写明。
+> 状态：**D3 定稿（2026-12-12 CST，随固件 r4.3 发布）**，内容与 D2 相同。历史：D1 草案（动代码前发布）→ D2 固件实现补充 → D3 发布定稿。App 线按本文件实现；字段名以本文件为准，D2/D3 只加不改，若必须改会在变更日志写明。
 > 原则：v1 / v1.1 / v1.2 的路径、字段、状态码含义一律不删不改，只加。
 > 版本协商：新客户端发 `X-Kobi-Proto: 1.3`；设备 `hello.protoMinor = 3`、`fw: "r4.3"`。App 1.0.2（发 `1.1`）与 1.2 客户端看到的 `/settings`、`/capabilities` 与 r4.2 完全相同（§9）。
 > 所有新接口都要配对令牌；错误体沿用 `{"error":{"code","message","field?"}}`。设计依据见 `docs/DESIGN-r4.3.md`。
 
 ## 变更日志
 
+- **D3 2026-12-12 CST（发布定稿）**：随固件 r4.3 发布，内容与 D2 相同，无字段变化。
 - **D2 2026-12-12 CST（固件实现补充，只加不改）**：§4 列表项（`GET /chats`）不含 `firstQ`/`lastQ` 与 `summary.text/upto`（只有 `summary.state/at`），读详情 `GET /chats/{id}` 才有；`summary.state` 在 AI 未配置或 `ai.autoSummary=false` 时为 `off`（已有摘要仍报 `ok`）；导出类响应带 `Content-Disposition`。§4 删除一条**已被摘要覆盖**的消息时，摘要一并清除（不保留被删内容），下一轮按需重新生成。§7 `coredump.available` 在 App 拉 `GET /events`（或 WebSocket 连上）时推送，每次开机 / 每次擦除后最多一次；`GET /coredump` 对 1.3 客户端总有 `state`（无转储 = `none`）。§7 `/coredump/file` 的内容是 **ESP-IDF 闪存转储原样**（24 字节头 + ELF + CRC32），不是裸 ELF：设备只在 ELF 区内脱敏并**重算 CRC32**，`esp-coredump` 用 `--core-format raw` 直接解析；新增响应头 `X-Kobi-Format`（`idf-raw-crc32` 正常 / `idf-raw-badcrc` 原转储 CRC 就不对、未重算 / `elf` 非闪存布局）。文件名仍是 `.elf`（D1 定的，不改）。§6 `curious` 的 `cause=app`：某台已配对手机本次开机后第一次带令牌请求，或距它上次请求 ≥ 600 秒。
 - **D1 2026-12-12 CST**：§1 能力、§2 息屏与夜间（`power` 组）、§3 人设与称呼、§4 对话记录、§5 上下文摘要、§6 情绪、§7 崩溃转储、§8 事件、§9 兼容、§10 错误码。
 

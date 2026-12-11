@@ -1,9 +1,18 @@
-# Kobi OS 固件 r4.2 烧录说明
+# Kobi OS 固件 r4.3 烧录说明
+
+> **r4.3**（2026-12-12）：息屏与夜间（可选）、对话记忆与摘要、人设与称呼、对话记录同步到 App、情绪状态机、崩溃转储回传；设备管理协议 v1.3（`protoMinor:3`，App 1.0.2 照常可用）。改动详见 NOTES.md「r4.3」。
+>
+> **分区表与 r4.2 完全相同**（资源包 `kobi-res.bin` 也与 r4.2 字节相同）：
+> - **已是 r4.2 → r4.3 可 OTA**（设备「设置 › 系统更新」或 App，清单 `kobi-ota.json` + `kobi_os_fw.bin`，正式 RSA-3072 签名；注意默认更新源是私有仓库，设备匿名读不到，见 `docs/OTA.md` §1），**或 USB 只刷 app**（下面 §3 C，数据全保留）。
+> - **r4.1 及更早 → r4.3 仍须 USB 刷一次**，做法与 r4.1 → r4.2 相同（下面 §3 B，`upgrade-to-r4.3.sh` / `.bat`，保数据，**千万不要 `erase_flash`**）。
+> **r4.3 未经真机验证**（第 7 节列出第一次上板要确认的项）。
+
+以下 r4.2 说明仍适用（r4.3 沿用同一分区表）：
 
 > **r4.2**（2026-12-12）：AI 工具（内置应用 function calling）、温湿度应用、桌面消息气泡、供应商抽象层（LLM 11 个预设 + 语音 ASR/TTS 各 3 家）、资源分区（中文大字库移出应用镜像）、正式 OTA（设备拉取，RSA-3072 正式签名 + 开发 ECDSA 双公钥过渡）、诊断页、交互还原，ESP-IDF 升到 v5.5.6；设备管理协议 v1.2（`protoMinor:2`，App 1.0.2 照常可用）。改动详见 NOTES.md「r4.2」。
 >
 > **分区表变了**：ota_0 / ota_1 各 10 MiB → 7 MiB，腾出的 6 MiB 放资源分区 `res`（0xE20000）。nvs、otadata、phy_init、coredump、storage(/data) 的偏移和大小**完全没变**。
-> **因此 r4.1（及更早）→ r4.2 必须用 USB 刷一次**（OTA 不能跨分区表），按下面 B 用 `upgrade-to-r4.2.sh` / `.bat`：**设置、Wi-Fi、配对（NVS）和 /data 里的便签、日程、画作、聊天都保留。千万不要 `erase_flash`（全擦会清空全部数据）。**
+> **因此 r4.1（及更早）→ r4.2 / r4.3 必须用 USB 刷一次**（OTA 不能跨分区表），按下面 B 用 `upgrade-to-r4.3.sh` / `.bat`：**设置、Wi-Fi、配对（NVS）和 /data 里的便签、日程、画作、聊天都保留。千万不要 `erase_flash`（全擦会清空全部数据）。**
 > r4.2 之后的版本可以在设备「设置 › 系统更新」或 App 里走 OTA（见 `docs/OTA.md`）。
 > **r4.2 未经真机验证**（第 7 节列出第一次上板要确认的项）。
 
@@ -14,35 +23,36 @@
 
 | 你的板子现在是 | 用法 | 会不会清数据 |
 |---|---|---|
-| 出厂固件、r1、或想彻底重装 | **A. 全新安装**：`erase_flash` 后从 **0x0** 烧 `kobi-os-fw-r4.2-merged.bin` | 清空全部（设置、Wi-Fi、配对、便签、日程、画作、聊天） |
-| 已经是 r2、r3.x、r4.0、r4.0.1 或 r4.1 | **B. USB 升级到 r4.2**：运行 `upgrade-to-r4.2.sh` / `.bat` | **保留** NVS（设置、Wi-Fi、蓝牙与手机配对）和 /data（便签、日程、画作、聊天） |
+| 出厂固件、r1、或想彻底重装 | **A. 全新安装**：`erase_flash` 后从 **0x0** 烧 `kobi-os-fw-r4.3-merged.bin` | 清空全部（设置、Wi-Fi、配对、便签、日程、画作、聊天） |
+| 已经是 r2、r3.x、r4.0、r4.0.1 或 r4.1 | **B. USB 升级到 r4.3**：运行 `upgrade-to-r4.3.sh` / `.bat` | **保留** NVS（设置、Wi-Fi、蓝牙与手机配对）和 /data（便签、日程、画作、聊天） |
+| 已经是 r4.2 | **OTA**，或 **C. USB 只刷 app**（`ota_data_initial.bin` + app），B 也可以 | **保留**全部数据 |
 
 **为什么升级不能直接烧合并镜像**：合并镜像从 0x0 一直写到资源包末尾，中间空隙填 0xFF，**NVS 分区（0x9000–0xEFFF）在这段里，会被抹成空白**。/data（FAT，0x1420000 起）不在合并镜像范围内，但全新安装前的 `erase_flash` 会把它一起擦掉。
 
 **为什么必须写 ota_data_initial.bin**：如果板子之前通过 OTA 跑在旧的 ota_1（0xA20000）上，otadata 会指向 ota_1；新分区表里 ota_1 在 0x720000，内容不对。升级脚本会把 otadata 重置为「从 ota_0 启动」。
 
-**为什么必须写 kobi-res.bin**：r4.2 的 16 个中文大字库放在资源分区里（开机 mmap 就地使用，不占内存）。缺了或损坏时固件用内置小字库降级显示，并在开机时提示，不会无法开机。
+**为什么必须写 kobi-res.bin**（B / 全新安装）：r4.2 起的 16 个中文大字库放在资源分区里（开机 mmap 就地使用，不占内存）。缺了或损坏时固件用内置小字库降级显示，并在开机时提示，不会无法开机。
 
-## 1. 产物一览（发布目录 `kobi-fw-r4.2/`；烧录包 `kobi-os-fw-r4.2-flash.zip` 里是烧录用的同一批文件）
+## 1. 产物一览（发布目录 `kobi-fw-r4.3/`；烧录包 `kobi-os-fw-r4.3-flash.zip` 里是烧录用的同一批文件）
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `kobi-os-fw-r4.2-merged.bin` | **0x0** | 合并镜像，全新安装用（会覆盖 NVS） |
+| `kobi-os-fw-r4.3-merged.bin` | **0x0** | 合并镜像，全新安装用（会覆盖 NVS） |
 | `bootloader.bin` | 0x2000 | 二级引导（ESP32-C5 的引导程序在 0x2000，不是 0x0），开着应用回滚 |
-| `partition-table.bin` | 0x8000 | **r4.2 新分区表** |
+| `partition-table.bin` | 0x8000 | 分区表（r4.2 起，r4.3 未变） |
 | `ota_data_initial.bin` | 0xF000 | OTA 选择数据（让设备从 ota_0 启动） |
 | `coredump-blank.bin` | 0x12000 | 56 KiB 的 0xFF，升级时把 coredump 分区写成空白 |
-| `kobi-os-fw-r4.2-app.bin` | 0x20000 | 应用程序（4,370,864 B，占 7 MiB 应用分区 59.55%） |
+| `kobi-os-fw-r4.3-app.bin` | 0x20000 | 应用程序（4,407,136 B，占 7 MiB 应用分区 60.04%） |
 | `kobi-res.bin` | **0xE20000** | 资源包（KRES v1，16 个中文大字库，5,409,557 B，占 6 MiB 资源分区 86.0%） |
-| `upgrade-to-r4.2.sh` / `.bat` | — | 保数据 USB 升级脚本 |
+| `upgrade-to-r4.3.sh` / `.bat` | — | 保数据 USB 升级脚本（r2 … r4.2 均可用） |
 | `README-flash.txt` | — | 两种用法速查 |
 | `SHA256SUMS.txt` | — | 校验值 |
 
-发布目录另有：`RELEASE-r4.2.json`（版本、git 提交、配置摘要、分区占比、测试结果、是否真机验证）、`kobi-fw-r4.2-src.zip`（源码，不含私钥与构建目录）、`API.md` 与 `CHANGES-r4.2.md`（协议 v1.2）、`OTA.md`、`INTERACTION-PARITY-r4.2.md`、`NOTES.md`、本文件、`size-r4.2-vs-r4.1.txt`（map 对比）。
+发布目录另有：`RELEASE-r4.3.json`（版本、git 提交、配置摘要、分区占比、测试结果、是否真机验证）、`kobi-fw-r4.3-src.zip`（源码，不含私钥与构建目录）、`API.md` 与 `CHANGES-r4.3.md`（协议 v1.3）、`OTA.md`、`COREDUMP.md`、`SECURITY-ROADMAP.md`、`NOTES.md`、本文件；OTA 包 `kobi_os_fw.bin`（与 `kobi-os-fw-r4.3-app.bin` 同字节）+ 清单 `kobi-ota.json`；`kobi_os_fw.elf`（与本次 app 同一次构建，解析崩溃转储用，见 COREDUMP.md）。
 
 Flash 参数：SPI 模式 DIO（引导程序启动后自动切换 QIO）、80 MHz、32 MB。
 
-分区表（`partitions.csv`，r4.2）：
+分区表（`partitions.csv`，r4.2 起，r4.3 相同）：
 
 | 分区 | 类型 | 偏移 | 大小 | 与 r4.1 |
 |---|---|---|---|---|
@@ -75,42 +85,54 @@ pip install --upgrade esptool
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> erase_flash
-esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash 0x0 kobi-os-fw-r4.2-merged.bin
+esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash 0x0 kobi-os-fw-r4.3-merged.bin
 ```
 
 Windows 端口写 `COM5` 这类，macOS 写 `/dev/cu.usbmodem1101` 这类。也可以用分开的 bin（效果相同）：
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
-  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r4.2-app.bin 0xE20000 kobi-res.bin
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xF000 ota_data_initial.bin 0x20000 kobi-os-fw-r4.3-app.bin 0xE20000 kobi-res.bin
 ```
 
-### B. 从 r2 / r3.x / r4.0 / r4.0.1 / r4.1 升级（USB，保留设置和数据，**不要** erase_flash）
+### B. 从 r2 / r3.x / r4.0 / r4.0.1 / r4.1（或 r4.2）升级（USB，保留设置和数据，**不要** erase_flash）
 
 ```bash
 # macOS / Linux
-sh upgrade-to-r4.2.sh /dev/cu.usbmodem1101
+sh upgrade-to-r4.3.sh /dev/cu.usbmodem1101
 ```
 ```bat
 REM Windows
-upgrade-to-r4.2.bat COM5
+upgrade-to-r4.3.bat COM5
 ```
 
 脚本等价于：
 
 ```bash
 esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
-  0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r4.2-app.bin 0xe20000 kobi-res.bin
+  0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 coredump-blank.bin 0x20000 kobi-os-fw-r4.3-app.bin 0xe20000 kobi-res.bin
 ```
 
 只写 bootloader、分区表、ota_data、coredump（空白）、app 和资源包；NVS（0x9000）与 /data（0x1420000 起）不动。
 
-**升级保数据（r4.2 第一次开机自动做，不用手动操作）**：
+**升级保数据（从 r4.1 及更早升级时第一次开机自动做，不用手动操作）**：
 - 设置、Wi-Fi、蓝牙与手机配对都在 NVS 里，原样保留；已配对的手机照常连接。
 - 供应商迁移（幂等，`x_schema` 4 → 5）：`/data/ai.json` 里每个服务商的 API Key 搬进 NVS，再把 ai.json 原子重写为不含 Key 的版本；写 NVS 失败则保留原文件、下次开机重试。语音沿用通义（dashscope）。
 - /data 里的便签、日程、画作、聊天、记忆原样保留；温湿度 24 小时趋势第一次开机开始记录（`/data/env24.bin`）。
 - 以上迁移在主机测试里用 r4.1 的真实文件格式逐项核对过（test_r42），**没有拿真实旧板升级过**。
 - **回退到 r4.1**：用 r4.1 的 `upgrade-to-r4.1.sh`（会写回 r4.1 分区表，同样保数据）；r4.2 存进 NVS 的 Key 旧版读不到，AI 会显示「未配置」，在 App 里重填即可。
+
+### C. 从 r4.2 升级到 r4.3（USB 只刷 app，保留全部数据）
+
+分区表、引导程序、资源包都与 r4.2 相同，只需写 ota_data 和 app：
+
+```bash
+esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \
+  0xf000 ota_data_initial.bin 0x20000 kobi-os-fw-r4.3-app.bin
+```
+
+`ota_data_initial.bin` 必须一起写：r4.2 若曾 OTA 跑在 ota_1 上，不重置 otadata 会继续从 ota_1 启动旧版。也可以不接线，走 OTA（`docs/OTA.md`；默认更新源是私有仓库，需先改更新源或用 App 局域网直推）。
+r4.3 第一次开机：新增设置取默认值（息屏与夜间默认关、情绪默认开），对话记录文件读入时自动补序号与时间，无须迁移。**回退到 r4.2**：同样按 C 刷 r4.2 的 app，新字段被忽略。
 
 > 新版 esptool（v5）命令名也可写成 `esptool --chip esp32c5 -p ... write-flash ...`。
 
@@ -120,8 +142,9 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 
 1. 从乐鑫官网下载**最新版** Flash Download Tool（旧版本的芯片列表里没有 ESP32-C5，选不到就说明版本太旧）。
 2. 打开后 ChipType 选 **ESP32-C5**，WorkMode 选 Develop，LoadMode 选 USB。
-3. **全新安装**：第一行勾选 `kobi-os-fw-r4.2-merged.bin`，地址 **0x0**，其它行不勾；先点 **ERASE**，再点 **START**。
-   **从旧版升级（含 r4.1）**：**不要点 ERASE**，勾选六行：`bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`coredump-blank.bin` @0x12000、`kobi-os-fw-r4.2-app.bin` @0x20000、`kobi-res.bin` @0xE20000，点 START。
+3. **全新安装**：第一行勾选 `kobi-os-fw-r4.3-merged.bin`，地址 **0x0**，其它行不勾；先点 **ERASE**，再点 **START**。
+   **从 r4.2 升级**：**不要点 ERASE**，只勾两行：`ota_data_initial.bin` @0xF000、`kobi-os-fw-r4.3-app.bin` @0x20000，点 START。
+   **从更早版本升级（含 r4.1）**：**不要点 ERASE**，勾选六行：`bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`coredump-blank.bin` @0x12000、`kobi-os-fw-r4.3-app.bin` @0x20000、`kobi-res.bin` @0xE20000，点 START。
 4. SPI SPEED 选 80MHz，SPI MODE 选 **DIO**，FLASH SIZE 选 32MB（若无此项选 256Mbit）。
 5. COM 选设备端口，BAUD 选 460800。显示「完成」后按 RESET。
 
@@ -154,7 +177,9 @@ esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --f
 
 ## 7. 首次上机自查（未经真机验证的部分）
 
-r4.2 新增需要确认的：升级后开机不报「资源包缺失」、中文大字（时钟、天气、温湿度）显示正常；r4.1 的设置、配对、便签等都在，AI 服务商 Key 迁移后仍可用（App「AI 服务」显示 `hasKey`）；温湿度页读数与补偿是否合理（系数未标定，可在设置里调偏移）；桌面气泡显示、轻点跳转、横滑关闭，且不影响左拖进 AI / 右拖进应用中心 / 上推控制中心 / 顶边下拉通知；AI 用工具改亮度 / 新建便签，删除类操作弹机身确认；「设置 › 系统更新」检查更新与更改更新源（默认源是私有仓库，设备匿名读不到，会如实报 404）；「启动与诊断」页的帧率、渲染耗时、内存低水位读数（作为真机基线记下来）；各家供应商的「测试连接」。
+r4.3 新增需要确认的：暗屏（设置 › 显示与声音 › 息屏与夜间）与夜间极暗的背光是否看得清、触摸第一下只唤醒不误点；夜间 Kobi 睡觉、闹钟能点亮；情绪表情切换与问候气泡频率是否打扰；人设与称呼在 AI 回复里生效；App 里对话记录同步、搜索、导出；r4.2 → r4.3 OTA（验签、写入、重启后 90 秒内确认、回滚）；真实崩溃后（诊断页「触发测试崩溃」只在开发构建里有）App 下载转储，按 `COREDUMP.md` 用同版本 `kobi_os_fw.elf` 解析。
+
+r4.2 起需要确认的：升级后开机不报「资源包缺失」、中文大字（时钟、天气、温湿度）显示正常；r4.1 的设置、配对、便签等都在，AI 服务商 Key 迁移后仍可用（App「AI 服务」显示 `hasKey`）；温湿度页读数与补偿是否合理（系数未标定，可在设置里调偏移）；桌面气泡显示、轻点跳转、横滑关闭，且不影响左拖进 AI / 右拖进应用中心 / 上推控制中心 / 顶边下拉通知；AI 用工具改亮度 / 新建便签，删除类操作弹机身确认；「设置 › 系统更新」检查更新与更改更新源（默认源是私有仓库，设备匿名读不到，会如实报 404）；「启动与诊断」页的帧率、渲染耗时、内存低水位读数（作为真机基线记下来）；各家供应商的「测试连接」。
 
 r4.0 / r4.1 起需要确认的项仍然有效：mDNS 能被手机发现；配对码浮层；App 改设置即时生效；闹钟与日程提醒；OTA 健康确认与回滚；语音对话。
 
@@ -173,7 +198,7 @@ r4.0 / r4.1 起需要确认的项仍然有效：mDNS 能被手机发现；配对
 cd kobi-fw
 idf.py set-target esp32c5             # 第一次
 idf.py reconfigure build              # 新增/删除源文件或字体后必须 reconfigure（用 GLOB 收集）；构建同时打包 kobi-res.bin
-KOBI_DIST=<输出目录> python tools/make_dist.py <构建目录>    # 分开 bin、合并镜像、偏移校验、升级脚本、flash/src zip、文档、RELEASE-r4.2.json（不设 KOBI_DIST 则输出到 dist/r4/）
+KOBI_DIST=<输出目录> python tools/make_dist.py <构建目录>    # 分开 bin、合并镜像、偏移校验、升级脚本、flash/src zip、文档、RELEASE-<版本>.json、kobi_os_fw.elf；设 KOBI_OTA_MANIFEST=<kobi-ota.json> 时一并放入 OTA 包（不设 KOBI_DIST 则输出到 dist/r4/）
 idf.py -p <端口> flash monitor        # 一并写 app 与 res 分区
 ```
 
@@ -184,7 +209,7 @@ idf.py -p <端口> flash monitor        # 一并写 app 与 res 分区
 
 ## 10. 安全相关（正式发布前必须处理）
 
-- **OTA 签名（r4.2 起）**：设备拉取的更新清单要求正式签名 **RSA-3072（RSA-PSS）**，公钥 `main/ota_pub_release.pem`（SHA-256 指纹 `5992bff3…68da`）；过渡期同时接受开发 ECDSA-P256 签名（公钥 `main/ota_pub.pem`）。两把私钥都**不进 git、不进源码包和任何发布产物**。另有防降级（`secureVersion`）、实际分区表核对、全程 HTTPS、流式 SHA-256。详见 `docs/OTA.md`（含双公钥过渡的风险与收口计划）。App 局域网直推（`/api/v1/ota/*`）仍按 r4.1 用开发密钥校验。
+- **OTA 签名（r4.2 起）**：设备拉取的更新清单要求正式签名 **RSA-3072（RSA-PSS）**，公钥 `main/ota_pub_release.pem`（SHA-256 指纹 `5992bff3…68da`）；过渡期同时接受开发 ECDSA-P256 签名（公钥 `main/ota_pub.pem`）。两把私钥都**不进 git、不进源码包和任何发布产物**。另有防降级（`secureVersion`）、实际分区表核对、全程 HTTPS、流式 SHA-256。详见 `docs/OTA.md`（含双公钥过渡的风险与收口计划）。App 局域网直推（`/api/v1/ota/*`）仍按 r4.1 用开发密钥校验。**r4.3**：拉取通道默认仍双认；「只认正式」是编译开关 `CONFIG_KOBI_OTA_PULL_RELEASE_ONLY`（默认关，理由见 `docs/OTA.md` §5）。r4.3 的 `kobi-ota.json` 只带正式签名。
 - **API Key 改存 NVS**（r4.2）：不再写 `/data/ai.json`，协议只回掩码。但**未开启 Flash 加密和 NVS 加密，未开启 Secure Boot**：拿到板子的人可以用 esptool 读出 Flash，包括 NVS 里的 Key 和 Wi-Fi 密码。Secure Boot 将用 v2 **RSA-3072**（ESP32-C5 ROM 的 ECDSA 安全启动校验可被绕过，见 `docs/SECURITY-ROADMAP.md`），开启是一次性的 eFuse 操作，需上板确认流程后再做，r4.2 没有动。
 - **bootloader 需重烧**：开着应用回滚，升级脚本已包含 bootloader。
 - 默认更新源是私有仓库的发布页，设备匿名读不到；在决定公开发布渠道之前，用 USB 或 App 局域网直推升级（`docs/OTA.md` §1）。

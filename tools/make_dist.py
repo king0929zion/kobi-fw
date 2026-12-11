@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # 生成 r3.x 发布产物（目录 dist/r3，文件名与版本用 V）：分开 bin、合并镜像（从 0x0 烧）、偏移一致性校验、SHA256SUMS
 # 用法：. kobi-sdk/env.sh 后  python tools/make_dist.py [构建目录]
-import os, sys, shutil, hashlib, subprocess
+import os, sys, shutil, hashlib, subprocess, json
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B=sys.argv[1] if len(sys.argv)>1 else '/home/sandbox/kobi-build'
-R='r4'; V=os.environ.get('KOBI_V','r4.2')   # r4.0：合并 r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接）
+R='r4'; V=os.environ.get('KOBI_V','r4.3')   # r4.3：息屏与夜间、对话记忆、人设称呼、对话记录同步、情绪、崩溃转储回传 + 协议 v1.3
 D=os.environ.get('KOBI_DIST') or os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
 parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_table/partition-table.bin','partition-table.bin'),
        (0xf000,'ota_data_initial.bin','ota_data_initial.bin'),(0x20000,'kobi_os_fw.bin',f'kobi-os-fw-{V}-app.bin'),
@@ -30,8 +30,17 @@ CV=os.environ.get('KOBI_CMP_V',V)   # r4.0.1：界面与 r4.0 相同，沿用 co
 for cp in (f'compare-{CV}.png',f'compare-{CV}-dark.png'):   # r4.2：对照图可选（分数见 sim/scores）
     if os.path.exists(os.path.join(ROOT,cp)): shutil.copy(os.path.join(ROOT,cp),os.path.join(D,cp))
 shutil.copy(os.path.join(ROOT,'protocol','API.md'),os.path.join(D,'API.md'))   # r4.0：设备管理协议（App 对接）随包
-for extra in (('protocol',f'CHANGES-{V}.md'),('docs','SECURITY-ROADMAP.md'),('docs','OTA.md'),('docs',f'INTERACTION-PARITY-{V}.md'),('.','NOTES.md'),('.','FLASHING.md')):   # r4.1：协议 v1.1（D3）与安全路线图随包
+for extra in (('protocol',f'CHANGES-{V}.md'),('docs','SECURITY-ROADMAP.md'),('docs','OTA.md'),('docs',f'INTERACTION-PARITY-{V}.md'),('docs','COREDUMP.md'),('.','NOTES.md'),('.','FLASHING.md')):   # r4.1：协议与安全路线图随包；r4.3：COREDUMP.md
+
     if os.path.exists(os.path.join(ROOT,*extra)): shutil.copy(os.path.join(ROOT,*extra),os.path.join(D,extra[1]))
+# r4.3：随包 ELF（解析崩溃转储用，与 app 同一次构建）与 OTA 包（kobi_os_fw.bin = app 同字节 + 清单 kobi-ota.json，由 make_ota_release.py 预先生成）
+shutil.copy(os.path.join(B,'kobi_os_fw.elf'),os.path.join(D,'kobi_os_fw.elf'))
+_om=os.environ.get('KOBI_OTA_MANIFEST')
+if _om:
+    _mj=json.loads(open(_om,encoding='utf8').read()); _app=open(os.path.join(D,f'kobi-os-fw-{V}-app.bin'),'rb').read()
+    if _mj.get('version')!=V or _mj.get('size')!=len(_app) or _mj.get('sha256')!=hashlib.sha256(_app).hexdigest(): sys.exit('OTA 清单与本次 app 不一致，拒绝出包')
+    if b'PRIVATE KEY' in open(_om,'rb').read(): sys.exit('OTA 清单里出现私钥字样，拒绝出包')
+    shutil.copy(_om,os.path.join(D,'kobi-ota.json')); shutil.copy(os.path.join(D,f'kobi-os-fw-{V}-app.bin'),os.path.join(D,'kobi_os_fw.bin'))
 _sr=os.environ.get('KOBI_SIZE_REPORT')   # r4.1：体积与 map 对比报告（esp_idf_size --diff 的输出）
 if _sr and os.path.exists(_sr): shutil.copy(_sr,os.path.join(D,os.path.basename(_sr)))
 with open(os.path.join(D,'SHA256SUMS.txt'),'w') as f:
@@ -45,8 +54,9 @@ CD=(0x12000,0xE000)
 blank=os.path.join(D,'coredump-blank.bin'); open(blank,'wb').write(b'\xff'*CD[1])
 up_args=f'0x2000 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin {CD[0]:#x} coredump-blank.bin 0x20000 kobi-os-fw-{V}-app.bin 0xe20000 kobi-res.bin'
 sh=f'''#!/bin/sh
-# Kobi OS r2 … r4.1 → {V} 升级（USB 刷写；保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
-# r4.2 改了分区表（ota_0/ota_1 各 10M→7M，新增资源分区 res @0xE20000），r4.1 → r4.2 必须 USB 刷一次，不能 OTA。
+# Kobi OS r2 … r4.2 → {V} 升级（USB 刷写；保留设置、Wi-Fi、配对和 /data 里的便签/日程/画作/聊天）
+# r4.2 改了分区表（ota_0/ota_1 各 10M→7M，新增资源分区 res @0xE20000），{V} 与 r4.2 相同：r4.1 及更早 → {V} 必须 USB 刷一次（本脚本）；
+# r4.2 → {V} 可走 OTA，也可用本脚本（同样保数据）。
 # 用法：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
 # 只写 bootloader(0x2000)、分区表(0x8000)、ota_data(0xF000，回到 ota_0)、coredump(0x12000，写空白)、app(0x20000)、资源包(0xE20000)；
 # 不碰 NVS(0x9000–0xEFFF) 和 FAT(/data，0x1420000 起)。不要先 erase_flash（会清空全部数据）。
@@ -57,8 +67,8 @@ esptool.py --chip esp32c5 -p "$PORT" -b 460800 write_flash --flash_mode dio --fl
 echo "完成。按 RESET 或重新插拔 USB。"
 '''
 bat=f'''@echo off
-REM Kobi OS r2..r4.1 -> {V} 升级（USB 刷写，保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
-REM r4.2 改了分区表，r4.1 -> r4.2 必须 USB 刷一次。只写 bootloader / 分区表 / ota_data / coredump(空白) / app / 资源包，不碰 NVS(0x9000) 和 FAT(/data)。不要先 erase_flash。
+REM Kobi OS r2..r4.2 -> {V} 升级（USB 刷写，保留设置和 /data 数据）。用法：upgrade-to-{V}.bat COM5
+REM 分区表与 r4.2 相同：r4.1 及更早 -> {V} 必须 USB 刷一次；r4.2 -> {V} 也可走 OTA。只写 bootloader / 分区表 / ota_data / coredump(空白) / app / 资源包，不碰 NVS(0x9000) 和 FAT(/data)。不要先 erase_flash。
 if "%1"=="" (echo 用法: upgrade-to-{V}.bat COM5 & exit /b 1)
 cd /d "%~dp0"
 esptool.py --chip esp32c5 -p %1 -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB {up_args}
@@ -67,9 +77,9 @@ echo 完成。按 RESET 或重新插拔 USB。
 open(os.path.join(D,f'upgrade-to-{V}.sh'),'w').write(sh); open(os.path.join(D,f'upgrade-to-{V}.bat'),'w',newline='\r\n').write(bat)
 readme=f'''Kobi OS {V} 烧录包 · 两种用法（详见 FLASHING.md）
 
-【重要】r4.2 改了分区表：ota_0 / ota_1 各 10 MiB → 7 MiB，腾出的 6 MiB 放资源分区 res（0xE20000，中文大字库）。
-nvs / otadata / phy_init / coredump / storage(/data) 的偏移与大小都没变。
-所以 r4.1（及更早）→ r4.2 必须用 USB 刷一次（不能 OTA 跨分区表）；按下面 B 刷，NVS 与 /data 的数据保留，切勿 erase_flash（全擦会清空数据）。
+【分区】{V} 的分区表与 r4.2 完全相同（ota_0 / ota_1 各 7 MiB + 资源分区 res 6 MiB @0xE20000；nvs / otadata / phy_init / coredump / storage(/data) 与 r4.1 相同）。
+- 已是 r4.2：可直接 OTA 到 {V}（设备「设置 › 系统更新」或 App），也可按下面 C 用 USB 只刷 ota_data + app，或按 B 整套刷；数据都保留。
+- r4.1 及更早：分区表不同，必须按下面 B 用 USB 刷一次（不能 OTA 跨分区表）；NVS 与 /data 的数据保留，切勿 erase_flash（全擦会清空数据）。
 
 A. 全新安装（清空全部数据）
    esptool.py --chip esp32c5 -p <端口> erase_flash
@@ -77,17 +87,23 @@ A. 全新安装（清空全部数据）
    说明：合并镜像从 0x0 写到资源包末尾（{len(m):#x}），中间空隙填 0xFF，会覆盖 NVS(0x9000)：设置、Wi-Fi、蓝牙配对都会清空。
          /data(FAT，0x1420000) 不在合并镜像范围内，但全新安装前的 erase_flash 会把它一并擦掉。
 
-B. 从 r2 / r3.x / r4.0 / r4.0.1 / r4.1 升级（USB，保留设置、Wi-Fi、配对和 /data 里的便签、日程、画作、聊天）
+B. 从 r2 / r3.x / r4.0 / r4.0.1 / r4.1 / r4.2 升级（USB，保留设置、Wi-Fi、配对和 /data 里的便签、日程、画作、聊天）
    macOS / Linux：sh upgrade-to-{V}.sh /dev/cu.usbmodem1101
    Windows：      upgrade-to-{V}.bat COM5
    等价命令：
    esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \\
      {up_args}
    必须连 ota_data_initial.bin 一起写（让设备从新的 ota_0 启动），kobi-res.bin 也必须写（缺了会用内置小字库降级显示并提示）。
-   第一次开机自动迁移：/data/ai.json 里的 API Key 搬进 NVS 并从文件里删除（只做一次）。
+   从 r4.1 及更早升级时第一次开机自动迁移：/data/ai.json 里的 API Key 搬进 NVS 并从文件里删除（只做一次）。
    不要只用合并镜像升级 —— 那样会清掉 NVS。
 
-回退到 r4.1：同样 USB 刷 r4.1 的升级包（含 r4.1 分区表）；r4.2 存在 NVS 里的 Key 旧版读不到，需要在 App 里重填。
+C. 从 r4.2 用 USB 只刷 app（保留全部数据；分区表、引导程序、资源包都不变）
+   esptool.py --chip esp32c5 -p <端口> -b 460800 write_flash --flash_mode dio --flash_freq 80m --flash_size 32MB \\
+     0xf000 ota_data_initial.bin 0x20000 kobi-os-fw-{V}-app.bin
+   ota_data_initial.bin 必须一起写：r4.2 若曾 OTA 跑在 ota_1 上，不重置 otadata 会继续从 ota_1 启动旧版本。
+
+回退到 r4.2：分区表相同，USB 按 C 的方式刷 r4.2 的 app 即可；{V} 新增的设置字段被忽略，功能退回 r4.2。
+回退到 r4.1：USB 刷 r4.1 的升级包（含 r4.1 分区表）；NVS 里的 Key 旧版读不到，需要在 App 里重填。
 
 校验：sha256sum -c SHA256SUMS.txt
 '''
@@ -117,10 +133,11 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'app_partition':0x700000,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/0x700000,2),'app_limit_92pct':int(0x700000*.92),
      'res_size':os.path.getsize(os.path.join(D,'kobi-res.bin')),'res_partition':0x600000,'res_offset':'0xe20000',
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.0：r3.2 对照修复 + r4 语音 + 设备管理协议 v1（App 对接，局域网 HTTP+WebSocket，屏幕 6 位码配对换令牌）+ 五项设置生效（字号、NTP、语速、提醒方式、°F）+ NVS 迁移；修 App 新建日程被设备隔离、mDNS TXT 补 paired；分区表与 r3 相同'),
-     'protocol':os.environ.get('KOBI_PROTO','API.md（设备管理协议 v1，proto=1）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["sched.remindLead（全局提前提醒）未接，设备按每条日程自己的 remind"]')),
+     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.3：息屏与夜间模式（可选，默认关）、对话记忆与上下文摘要、人设与称呼、对话记录同步到 App、情绪状态机（可调可关）、崩溃转储回传（App 下载，脱敏并重算 CRC32）；协议 v1.3；分区表与 r4.2 相同，r4.2→r4.3 可 OTA 或 USB 只刷 app，r4.1 及更早须 USB 刷一次（保数据，勿 erase_flash）'),
+     'protocol':os.environ.get('KOBI_PROTO','API.md §18 + CHANGES-r4.3.md（设备管理协议 v1.3 D3，proto=1 protoMinor=3；App 1.0.2 兼容：0 不兼容 / 3 小差异，与 r4.2 相同）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["未真机验证（暗屏与夜间极暗、触摸唤醒、情绪与气泡手感、对话摘要在真实模型上的效果、真实崩溃写入与 esp-coredump 解析、OTA 拉取与回滚）", "默认 OTA 更新源为私有仓库发布页，设备匿名不可读（docs/OTA.md §1 方案待定）", "拉取通道仍双认（正式 RSA-3072 + 开发 ECDSA），CONFIG_KOBI_OTA_PULL_RELEASE_ONLY 默认关（docs/OTA.md §5）；App 直推仍为开发 ECDSA", "Flash/NVS 加密与 Secure Boot v2 只出路线图", "火山引擎流式 ASR/TTS 未做（整句 HTTP）"]')),
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_usb_required_from_r41':True,'upgrade':f'upgrade-to-{V}.sh/.bat（USB，分区表变化，不能 OTA 跨版）：写 '+up_args+'，保留 NVS 与 FAT；勿 erase_flash',
+     'upgrade_usb_required_from_r41':True,'ota_from_r42':True,'ptab':'kobi-pt-r42','upgrade':f'r4.2→{V}：OTA（kobi-ota.json + kobi_os_fw.bin），或 USB 只写 0xf000 ota_data_initial.bin 0x20000 kobi-os-fw-{V}-app.bin；r4.1 及更早：upgrade-to-{V}.sh/.bat（USB，跨分区表不能 OTA）写 '+up_args+'，保留 NVS 与 FAT；勿 erase_flash',
+     'ota_manifest':'kobi-ota.json' if os.environ.get('KOBI_OTA_MANIFEST') else None,
      'psram_xip':False,'memory_check':_xc.stdout.strip().splitlines(),
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':os.environ.get('KOBI_OTA_KEY','正式 RSA-3072（main/ota_pub_release.pem）+ 开发 ECDSA-P256（main/ota_pub.pem）双公钥过渡，见 docs/OTA.md；私钥不进 git、不进任何产物')}
 json.dump(rel,open(os.path.join(D,f'RELEASE-{V}.json'),'w'),ensure_ascii=False,indent=1)

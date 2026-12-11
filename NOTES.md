@@ -1,4 +1,29 @@
-# Kobi OS 固件 r4.2 · 状态说明
+# Kobi OS 固件 r4.3 · 状态说明
+
+## r4.3（2026-12-12）：息屏与夜间、对话记忆、人设与称呼、对话记录同步、情绪状态机、崩溃转储回传 + 协议 v1.3
+
+> 设计：`docs/DESIGN-r4.3.md`；协议：`protocol/CHANGES-r4.3.md`（v1.3）+ `API.md` §18；崩溃转储：`docs/COREDUMP.md`；OTA：`docs/OTA.md` §5。
+> **分区表不变**（与 r4.2 相同：ota 7 MiB ×2 + res 6 MiB @0xE20000，资源包字节相同）。**r4.2 → r4.3 可 OTA**，或 USB 只刷 ota_data + app（FLASHING §3 C）；**r4.1 及更早须按 r4.2 的说明 USB 刷一次**（`upgrade-to-r4.3.sh/.bat`，保数据，勿全擦）。**仍未真机验证**。
+
+- 功能：息屏与夜间（设置组 `power`：暗屏 1/2/5/10 分钟、夜间极暗 + Kobi 睡觉、触摸只唤醒；全部可选，默认关，关着与 r4.2 一致；气泡夜间静默改为 nightSleep 或 nightMode 任一开启即生效）；对话记忆与上下文摘要（kctx）；人设与称呼（`kobi.callUser` / `speechStyle` / `emoji`，`/persona/preview`）；对话记录同步到 App（`/chats` 列表游标、详情、消息分页、搜索、导出、删除、清空、摘要，轮转上限 24 会话 / 每会话 60 条 / 1.5 MiB）；情绪状态机（`kobi.mood` 默认开、`moodLevel` 可调可关，情绪气泡受 `bubble.srcMood` 控制）；崩溃转储回传（`/coredump` 摘要、`/coredump/file` 为 IDF 闪存转储原样，只在 ELF 区脱敏并重算 CRC32，`esp-coredump --core-format raw` 可直接解析，擦除）。
+- OTA 拉取通道：**默认仍双认**（正式 RSA-3072 或开发 ECDSA 任一通过，界面标「开发签名」）；「只认正式」是编译开关 `CONFIG_KOBI_OTA_PULL_RELEASE_ONLY`（默认关），理由见 OTA.md §5。App 直推仍为 v1 开发 ECDSA。本版 OTA 清单 `kobi-ota.json` 只带正式签名（ptab `kobi-pt-r42`）。
+- 体积（目标板 IDF v5.5.6 干净重编）：app **4,407,136 B**（0x433F60），7 MiB 分区 **60.04%**（92% 上限 6,752,829 B）；res 5,409,557 B / 6 MiB（与 r4.2 相同）；内部 SRAM 静态余量 **37,712 B**（r4.2 38,080 B，下限 32 KB）；PSRAM XIP 关闭，check_xip 通过。
+- 测试（`tests/last_run.txt`）：test_core 171/0、r3 453/0、r41 176/0、r42 878/0、r43 152/0、r43 协议 89/0、voice 212/0、api unit 78/0、日程格式 19/0、三方一致性 392×3/0（含 1.3 新增 42 步）、App 1.0.2 兼容 0 不兼容、模拟器 e2e 77/0、sim_r41 65/0、sim_r42 32/0、sim_r43 29/0、ota 52/0、kres 21/0、交互轨迹 10 场景 0 超阈值、无阴影审计 144 状态 6473 对象 0 违规、44 页对照浅 9.07 / 深 10.06 不劣化。
+- 随包：`kobi_os_fw.elf`（与本次 app 同一次构建，解析崩溃转储必须用它）、`COREDUMP.md`、OTA 包（`kobi_os_fw.bin` + `kobi-ota.json`）。
+
+### 未真机验证（第一次上板逐项确认，FLASHING §7）
+
+全部。尤其：暗屏 / 夜间极暗的背光级别与触摸唤醒不误触、情绪切换与问候气泡的频率、对话摘要在真实模型上的效果、真实崩溃写入与 `esp-coredump` 解析、r4.2 → r4.3 OTA 拉取（RSA 验签、HTTPS 跳转、写入与回滚）。
+
+### 已知未做 / 待决定
+
+- 默认更新源仍是私有仓库发布页，设备匿名读不到（docs/OTA.md §1 三个方案待定）；在此之前 OTA 需改更新源、App 局域网直推或 USB。
+- Flash / NVS 加密与 Secure Boot v2（RSA-3072）只在路线图。
+- 火山引擎流式 ASR/TTS 未做。
+
+---
+
+# Kobi OS 固件 r4.2 · 状态说明（历史）
 
 ## r4.2（2026-12-12）：AI 工具、温湿度、桌面气泡、供应商抽象层、资源分区、正式 OTA、诊断页、交互还原 + 协议 v1.2
 

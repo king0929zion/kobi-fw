@@ -527,7 +527,7 @@ App 本地设置（不进设备）：
 | 诊断 / OTA | `GET /api/v1/diag`（脱敏诊断包，同设备「启动与诊断」页导出）；设备拉取式 OTA：`GET/PUT /api/v1/ota/source`、`POST /api/v1/ota/check`、`POST /api/v1/ota/install`（机身确认）；清单签名与防降级见 `docs/OTA.md` | OTA.md |
 | 测试 | `api_conformance.py` 350 步（含 v1.2 84 步），mock / 主机 kapi / 模拟器逐条相同；`tools-r4.2.json` 为工具表快照 | D2 |
 
-## 18. v1.3 增量汇总（固件 r4.3；规范全文见 `CHANGES-r4.3.md` D2）
+## 18. v1.3 增量汇总（固件 r4.3；规范全文见 `CHANGES-r4.3.md` D3）
 
 只加不改：v1 / v1.1 / v1.2 的字段、路径、状态码含义不变。新设置只对请求头 `X-Kobi-Proto: 1.3` 的客户端可见；新接口路径对所有已配对客户端可用，但只在 1.3 文档化。App 1.0.2（发 `1.1`）看到的与 r4.2 相同。
 
@@ -555,4 +555,4 @@ App 本地设置（不进设备）：
   - **请求体超限**（§0）：设备先读完并丢弃请求体，再回 `413 too_large`，客户端不会在发送途中被断开。
 - **v1.1（2026-12-09，r4.1，`protoMinor:1`）**：新增内容见 §16 与 `CHANGES-r4.1.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；§0.1 并入 7 个新错误码（`locked` 扩展用途）；`openapi.json` 版本 `1.1`，加 `tasks`、`memory/extract`、`restore` 查询路径与 `X-Kobi-Proto` 头、便签块 `cont`、闹钟 `lastRing`、日程 `lastRemind` 等字段。App 1.0.2 兼容性见 `CHANGES-r4.1.md` §15。
 - **v1.2（2026-12-12，r4.2，`protoMinor:2`）**：新增内容见 §17 与 `CHANGES-r4.2.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；只对 `X-Kobi-Proto: 1.2` 可见；`openapi.json` 版本 `1.2`（新接口的完整定义以 CHANGES-r4.2.md 为准）。
-- **v1.3（2026-12-12，r4.3，`protoMinor:3`）**：新增内容见 §18 与 `CHANGES-r4.3.md`（D1 → D2）。`proto` 仍为 1；新设置只对 `X-Kobi-Proto: 1.3` 可见；`openapi.json` 版本 `1.3`。
+- **v1.3（2026-12-12，r4.3，`protoMinor:3`）**：新增内容见 §18 与 `CHANGES-r4.3.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；新设置只对 `X-Kobi-Proto: 1.3` 可见；`openapi.json` 版本 `1.3`。

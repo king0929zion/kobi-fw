@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Kobi OS r4.2 正式 OTA 发布清单生成（manifest v2）。
+"""Kobi OS 正式 OTA 发布清单生成（manifest v2，r4.2 起；r4.3 沿用）。
 
 签名内容（UTF-8，竖线分隔，与固件 kota_message 一致）：
     board|version|secureVersion|size|sha256|channel|ptab
 签名：
     rsa-pss-3072  正式发布密钥（RSA-3072，PSS，MGF1-SHA256，salt 32，SHA-256）—— 私钥只在发布机上，绝不进仓库
-    ecdsa-p256    开发密钥（tools/ota_keys/dev_private.pem）—— 只在 --dev 时附加，供开发板测试；r4.3 起设备不再接受
+    ecdsa-p256    开发密钥（tools/ota_keys/dev_private.pem）—— 只在 --dev 时附加，供开发板测试。
+                  r4.3 设备拉取通道默认仍双认（正式或开发任一通过，界面标出「开发签名」）；只认正式是编译开关
+                  CONFIG_KOBI_OTA_PULL_RELEASE_ONLY（默认关），开启后设备拒绝只有开发签名的清单。见 docs/OTA.md §5
 
 用法：
-    make_ota_release.py --app build/kobi_os_fw.bin --version r4.2 --url https://…/kobi_os_fw.bin \
+    make_ota_release.py --app build/kobi_os_fw.bin --version r4.3 --url https://…/kobi_os_fw.bin \
         --key /path/release_private.pem [--dev tools/ota_keys/dev_private.pem] [--res build/kobi-res.bin --res-url …] \
         [--channel stable] [--secure-version 1] [--ptab kobi-pt-r42] [--notes "…"] -o kobi-ota.json
 输出清单里不含任何私钥信息；同时在 stderr 打印公钥指纹（DER SubjectPublicKeyInfo 的 SHA-256）。
@@ -55,7 +57,7 @@ def main():
         r = open(a.res, 'rb').read()
         if r[:4] != b'KRES': sys.exit('资源包格式不对')
         m['res'] = {'version': a.res_version, 'size': len(r), 'sha256': hashlib.sha256(r).hexdigest(), 'url': a.res_url or '', 'ota': False,
-                    'note': '资源分区 r4.2 只能用 USB 刷写；设备只比较版本并提示'}
+                    'note': '资源分区只能用 USB 刷写；设备只比较版本并提示'}
     msg = message(m).encode()
     sigs = []
     if a.key:
