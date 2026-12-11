@@ -177,7 +177,9 @@ void kapi_confirm(const char *task_id, bool yes);
 void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg, cJSON *result);   /* 接管 result */
 /* r4.2 正式 OTA（设备从更新源拉取）：stage 1 下载中 2 安装完成将重启 -1 失败；同时发 "ota" 事件（source:"pull"） */
 void kapi_ota_pull_progress(int stage, int pct, const char *msg);
-#define KOBI_OTA_DEFAULT_URL "https://github.com/king0929zion/kobi-fw/releases/latest/download/kobi-ota.json"   /* 占位：私有仓库匿名读不到，见 docs/OTA-r4.2.md */
+/* 默认更新源（占位，待皇上定）：发布页 + 清单固定文件名。仓库是私有的，设备匿名请求会得到 404，见 docs/OTA.md §1 */
+#define KOBI_OTA_SOURCE_PAGE "https://github.com/king0929zion/kobi-fw/releases"
+#define KOBI_OTA_DEFAULT_URL KOBI_OTA_SOURCE_PAGE "/latest/download/kobi-ota.json"
 const char *kapi_ota_url(void);                            /* 设置里的更新源，空 = 默认占位地址 */
 /* 配对窗口（机身「配对新手机」）：没有已配对手机时总是开着；有时需在机身打开，限时 */
 void kapi_pair_window_open(int sec);

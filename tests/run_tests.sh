@@ -43,3 +43,5 @@ i=0; while [ $i -lt 50 ] && ! grep -q READY build-host/mock_voice.out 2>/dev/nul
 kill $MOCK 2>/dev/null || true
 # r4.0 设备管理协议：主机单测 + 三方一致性（mock / 主机 kapi / 模拟器）+ 模拟器端到端
 sh tests/run_api.sh
+# r4.2 正式 OTA（kota：签名正确/错误/降级/HTTP/分区表/哈希/回滚）+ 资源分区 KRES（缺失/损坏/截断/不完整降级）
+sh tests/run_ota.sh

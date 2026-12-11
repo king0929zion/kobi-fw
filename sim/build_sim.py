@@ -9,6 +9,11 @@ OUT=os.path.join(ROOT,'build-sim'); os.makedirs(OUT,exist_ok=True)
 OPT=os.environ.get('SIM_OPT','-O0')
 inc=['-I'+os.path.join(ROOT,'sim'),'-I'+LV,'-I'+os.path.join(ROOT,'components/kobi_ui/include'),'-I'+os.path.join(ROOT,'components/kobi_ui/src'),
      '-I'+os.path.join(ROOT,'components/kobi_core/include'),'-I'+os.path.join(ROOT,'components/kobi_voice/include'),'-I'+IDF+'/components/json/cJSON']
+# r4.2：kota（OTA 验签）用 mbedtls —— 与主机测试同一个库（tests/build_mbedtls_host.sh，取自 IDF 5.5.6 源码）
+MBED=next((d for d in ('/workspace/kobi-sdk-556/esp-idf','/workspace/kobi-sdk/esp-idf') if os.path.isdir(d)),IDF)+'/components/mbedtls/mbedtls'
+MBEDLIB=os.path.join(ROOT,'build-host/libmbedcrypto_host.a')
+if not os.path.exists(MBEDLIB): subprocess.run(['sh',os.path.join(ROOT,'tests/build_mbedtls_host.sh')],check=True,env=dict(os.environ,CC=CC))
+inc.append('-I'+MBED+'/include')
 flags=[OPT,'-g0','-fno-sanitize=undefined','-DLV_CONF_INCLUDE_SIMPLE=1','-DLV_LVGL_H_INCLUDE_SIMPLE=1','-DKOBI_SIM=1','-w']
 srcs=[f for f in glob.glob(LV+'/src/**/*.c',recursive=True)]
 RES=[l.strip() for l in open(os.path.join(ROOT,'tools/res_fonts.txt'),encoding='utf8') if l.startswith('kobi_font_')]
@@ -30,5 +35,5 @@ for o,e in res:
     if e: errs.append(e)
 if errs:
     print('\n'.join(errs)[:6000]); sys.exit(1)
-r=subprocess.run([CC]+[o for o,_ in res]+['-lm','-lpthread','-o',os.path.join(OUT,'kobi_sim')],capture_output=True,text=True)
+r=subprocess.run([CC]+[o for o,_ in res]+[MBEDLIB,'-lm','-lpthread','-o',os.path.join(OUT,'kobi_sim')],capture_output=True,text=True)
 print(r.stderr[:3000]); sys.exit(r.returncode)

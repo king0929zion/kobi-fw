@@ -892,8 +892,19 @@ static void upd_found(lv_timer_t *t) { (void)t; s_ut = NULL; upd_draw(false); }
 static void ota_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; s_ust = stage; s_upct = pct; snprintf(s_umsg, sizeof s_umsg, "%s", msg ? msg : ""); if (s_ub && !s_ut) upd_draw(false); }
 static void upd_check(lv_event_t *e) { (void)e; upd_draw(true); }
 static void upd_install(lv_event_t *e) { (void)e; s_ust = 1; s_upct = 0; snprintf(s_umsg, sizeof s_umsg, "准备下载"); upd_draw(false); hal_ota_install_async(ota_cb, NULL); }
-static void url_done(const char *t, void *ud) { (void)ud; if (t) { snprintf(g_set.ota_url, sizeof g_set.ota_url, "%s", t); kui_settings_save(); } if (s_ub) upd_draw(false); }
-static void upd_url(lv_event_t *e) { (void)e; kui_keyboard_open_ex("更新地址（元数据 JSON）", g_set.ota_url, KB_URL, 159, url_done, NULL); }
+static void url_done(const char *t, void *ud)
+{
+    (void)ud;
+    if (t) {
+        if (!*t) g_set.ota_url[0] = 0;                                    /* 清空 = 恢复默认（占位）源 */
+        else if (strncmp(t, "https://", 8)) { kui_toast("更新地址必须以 https:// 开头"); if (s_ub) upd_draw(false); return; }
+        else snprintf(g_set.ota_url, sizeof g_set.ota_url, "%s", t);
+        kui_settings_save();
+    }
+    if (s_ub) upd_draw(false);
+}
+static void upd_url(lv_event_t *e) { (void)e; kui_keyboard_open_ex("更新清单地址（https，留空恢复默认）", g_set.ota_url, KB_URL, 159, url_done, NULL); }
+static void upd_reset(lv_event_t *e) { (void)e; g_set.ota_url[0] = 0; kui_settings_save(); s_ust = -2; upd_draw(false); }
 static void upd_draw(bool checking)
 {
     if (!s_ub) return;
@@ -907,17 +918,19 @@ static void upd_draw(bool checking)
         if (s_ut) lv_timer_delete(s_ut);
         s_ut = lv_timer_create(upd_found, 1300, NULL); lv_timer_set_repeat_count(s_ut, 1);
         s_ust = -2;
-        if (g_set.ota_url[0]) hal_ota_check_async(g_set.ota_url, ota_cb, NULL);
+        hal_ota_check_async(kapi_ota_url(), ota_cb, NULL);   /* r4.2：总有更新源（未设置时用默认占位源） */
         return;
     }
+    const bool def = !g_set.ota_url[0];
     lv_obj_t *h = kui_obj(s_ub); lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(h, 4, 0);
     lv_obj_set_flex_flow(h, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(h, 10, 0);
     kui_icon(h, "update", 26, T.primary);
     lv_obj_t *g = kui_obj(h); lv_obj_set_size(g, LV_SIZE_CONTENT, LV_SIZE_CONTENT); lv_obj_set_flex_flow(g, LV_FLEX_FLOW_COLUMN);
     kui_label(g, "Kobi OS 固件 " KOBI_FW_VERSION, &kobi_font_b14, T.on_surface);
-    const char *sub = !g_set.ota_url[0] ? "当前版本 · 已是本机可获得的最新版本" : s_ust == 0 && s_upct == 100 ? s_umsg : s_ust == 0 ? "当前版本 · 已是最新版本" :
+    const char *sub = s_ust == 0 && s_upct == 100 ? s_umsg : s_ust == 0 ? "当前版本 · 已是最新版本" :
                       s_ust == 1 ? "正在下载…" : s_ust == 2 ? "安装完成" : s_ust == -1 ? s_umsg : "当前版本";
-    kui_label(g, sub, F_BODY_S, s_ust == -1 ? T.error : T.on_surface_var);
+    lv_obj_t *sl = kui_label(g, sub, F_BODY_S, s_ust == -1 ? T.error : T.on_surface_var);
+    lv_obj_set_width(sl, 220); lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
     if (s_ust == 1) {
         lv_obj_t *tr = kui_obj(s_ub); lv_obj_set_size(tr, lv_pct(100), 8); lv_obj_set_style_margin_top(tr, 12, 0);
         lv_obj_set_style_radius(tr, 4, 0); lv_obj_set_style_bg_color(tr, T.sc_highest, 0); lv_obj_set_style_bg_opa(tr, LV_OPA_COVER, 0);
@@ -925,15 +938,24 @@ static void upd_draw(bool checking)
         lv_obj_set_style_bg_color(bar, T.primary, 0); lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
         return;
     }
-    const char *note = g_set.ota_url[0] ? "· 更新包须带本机板型与有效签名，否则拒绝安装\n· 新版本运行正常后才确认，失败会自动回到旧版本\n· USB 烧录始终可用（见烧录说明）"
-                                        : "· 未设置更新地址：可在下方填写 OTA 元数据地址\n· 分区表已预留双 OTA 分区，已开启回滚\n· 新版本也可用 USB 烧录（见烧录说明）";
+    /* 更新源 */
+    lv_obj_t *l = kui_list(s_ub); lv_obj_set_style_margin_top(l, 10, 0);
+    lv_obj_t *r = kui_row(l, "globe", def ? "更新源（默认 · 占位）" : "更新源（自定义）", NULL, false, upd_url, NULL);
+    (void)r;
+    kui_list_done(l);
+    lv_obj_t *u = kui_label(s_ub, def ? KOBI_OTA_SOURCE_PAGE : g_set.ota_url, F_BODY_S, T.on_surface_var);
+    lv_obj_set_width(u, lv_pct(100)); lv_label_set_long_mode(u, LV_LABEL_LONG_WRAP); lv_obj_set_style_margin_top(u, 6, 0); lv_obj_set_style_pad_hor(u, 4, 0);
+    const char *note = def ? "· 默认源是私有仓库，设备无法匿名读取；更新源待定，可改成自己的 https 地址\n"
+                             "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本"
+                           : "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 仅 HTTPS；板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本\n· USB 烧录始终可用（见烧录说明）";
     lv_obj_t *n = kui_label(s_ub, note, F_BODY_M, T.on_surface_var);
     lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_line_space(n, 5, 0); lv_obj_set_style_margin_top(n, 8, 0); lv_obj_set_style_margin_bottom(n, 10, 0);
     lv_obj_t *br = kui_obj(s_ub); lv_obj_set_size(br, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(br, 8, 0); lv_obj_set_style_pad_row(br, 8, 0);
     if (s_ust == 0 && s_upct == 100) kui_btn(br, "update", "下载并安装", BTN_FILLED, upd_install, NULL);
     kui_btn(br, "refresh", "重新检查", BTN_TONAL, upd_check, NULL);
-    kui_btn(br, "edit", g_set.ota_url[0] ? "更新地址" : "设置更新地址", BTN_TEXT, upd_url, NULL);
+    kui_btn(br, "edit", "更改更新源", BTN_TEXT, upd_url, NULL);
+    if (!def) kui_btn(br, "undo", "恢复默认", BTN_TEXT, upd_reset, NULL);
 }
 static void update_create(lv_obj_t *root, void *p)
 {

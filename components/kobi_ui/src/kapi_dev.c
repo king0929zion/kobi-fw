@@ -544,6 +544,36 @@ static lv_timer_t *s_tick;
 static int s_hour_ctr;
 static void tick(lv_timer_t *t) { (void)t; hal_ui_heartbeat(); kapi_tick(); if (++s_hour_ctr >= 3600) { s_hour_ctr = 0; hourly(); } }
 extern int r42_provider_test(int kind, const char *id);   /* r42_provtest.c */
+extern void r42_diag_json(cJSON *o);                    /* r42_diag.c */
+/* ---- r4.2 正式 OTA（设备从更新源拉取，docs/OTA.md）：检查 / 机身确认后安装。异步开始，避免任务尚未建立就回执 ---- */
+static bool s_opc_busy, s_opi_busy;
+static void opc_cb(int stage, int pct, const char *msg, void *ud)
+{
+    (void)ud; s_opc_busy = false;
+    cJSON *r = cJSON_CreateObject();
+    if (stage == 0) {
+        bool up = pct == 100; cJSON_AddBoolToObject(r, "update", up); cJSON_AddStringToObject(r, "message", msg ? msg : "");
+        char v[16] = ""; uint32_t sz = 0; int key = 0;
+        if (up && hal_ota_checked(v, sizeof v, &sz, &key)) { cJSON_AddStringToObject(r, "version", v); cJSON_AddNumberToObject(r, "size", sz); cJSON_AddStringToObject(r, "signedBy", key == 1 ? "release" : "dev"); }
+        kapi_task_done("ota_check", true, NULL, NULL, r);
+    } else { cJSON_Delete(r); kapi_task_done("ota_check", false, "check_failed", msg, NULL); }
+}
+static char s_opc_url[160];
+static void opc_start(void *p) { (void)p; hal_ota_check_async(s_opc_url, opc_cb, NULL); }
+static int ota_pull_check(const char *url)
+{
+    if (s_opc_busy || s_opi_busy) return 409;
+    snprintf(s_opc_url, sizeof s_opc_url, "%s", url ? url : ""); s_opc_busy = true;
+    lv_async_call(opc_start, NULL); return 0;
+}
+static void opi_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; if (stage != 1) s_opi_busy = false; kapi_ota_pull_progress(stage, pct, msg); }
+static void opi_start(void *p) { (void)p; hal_ota_install_async(opi_cb, NULL); }
+static int ota_pull_install(void)
+{
+    if (s_opi_busy || s_opc_busy) return 409;
+    if (!hal_ota_checked(NULL, 0, NULL, NULL)) return 412;
+    s_opi_busy = true; lv_async_call(opi_start, NULL); return 0;
+}
 extern void r42_perf_get(cJSON *o);                     /* r42_diag.c */
 void kapi_dev_init(void)
 {
@@ -569,6 +599,7 @@ void kapi_dev_init(void)
         .memory_extract = memory_extract, .dream_generate = dream_generate, .changed = changed, .clients_changed = clients_changed,
         .rng_ok = hal_rng_ok, .confirm_request = confirm_request, .pair_window_changed = pair_window_changed, .memory_status = memory_status, .ai_test_fail = ai_test_fail,
         .provider_test = r42_provider_test, .perf_get = r42_perf_get,   /* r4.2 */
+        .diag_get = r42_diag_json, .ota_pull_check = ota_pull_check, .ota_pull_install = ota_pull_install,
     };
     mx_load();
     (void)rnd;

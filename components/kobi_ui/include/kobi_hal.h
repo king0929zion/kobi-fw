@@ -154,6 +154,9 @@ bool hal_coredump_export(const char *path);
 typedef void (*hal_ota_cb_t)(int stage, int pct, const char *msg, void *ud);   /* stage 0 检查结果 1 下载中 2 完成（将重启）-1 失败 */
 void hal_ota_check_async(const char *meta_url, hal_ota_cb_t cb, void *ud);
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud);   /* 安装上次检查通过的版本 */
+/* r4.2 正式 OTA（kota）：上次检查通过的版本（返回 1）；key 1 正式签名 2 开发签名。hal_ptab_id：设备实际分区表核对结果 */
+int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key);
+const char *hal_ptab_id(void);
 void hal_ota_mark_valid(void);                           /* 健康检查通过后确认新版本 */
 bool hal_ota_pending_verify(void);
 /* r3：配网 / 网页管理（SoftAP 或局域网 HTTP 服务，限时 + 配对码） */

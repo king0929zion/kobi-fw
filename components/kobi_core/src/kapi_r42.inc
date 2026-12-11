@@ -253,7 +253,8 @@ const char *kapi_ota_url(void) { return H && H->set && H->set->ota_url[0] ? H->s
 static bool ota_url_ok(const char *u) { size_t n = u ? strlen(u) : 0; return n > 8 && n < sizeof(((kobi_settings_t *)0)->ota_url) && !strncmp(u, "https://", 8) && !strpbrk(u, " \r\n\"<>"); }
 static void ota_src_view(cJSON *o)
 {
-    cJSON_AddStringToObject(o, "url", kapi_ota_url()); cJSON_AddStringToObject(o, "default", KOBI_OTA_DEFAULT_URL);
+    cJSON_AddStringToObject(o, "url", kapi_ota_url()); cJSON_AddStringToObject(o, "default", KOBI_OTA_DEFAULT_URL); cJSON_AddStringToObject(o, "sourcePage", KOBI_OTA_SOURCE_PAGE);
+    cJSON_AddBoolToObject(o, "placeholder", !(H->set && H->set->ota_url[0]));   /* 默认源是占位：私有仓库，设备匿名读不到 */
     cJSON_AddBoolToObject(o, "isDefault", !(H->set && H->set->ota_url[0]));
     cJSON_AddNumberToObject(o, "secureVersion", KOBI_SECURE_VERSION); cJSON_AddStringToObject(o, "ptab", KOBI_PTAB_ID); cJSON_AddStringToObject(o, "fw", KOBI_FW_VERSION);
 }

@@ -1,5 +1,5 @@
 /* Kobi OS r4.2 正式 OTA：更新清单（manifest v2）解析、检查与验签（纯逻辑 + mbedtls，主机可测）。
- * 清单格式与签名内容见 docs/OTA-r4.2.md；生成工具 tools/make_ota_release.py。
+ * 清单格式与签名内容见 docs/OTA.md；生成工具 tools/make_ota_release.py。
  * 信任（过渡版，SECURITY-ROADMAP §4 第 2 步）：
  *   - 正式密钥 RSA-3072（RSA-PSS / SHA-256 / salt 32），签 v2 内容  board|version|secureVersion|size|sha256|channel|ptab
  *   - 开发密钥 ECDSA-P256（main/ota_pub.pem，不换），也接受签同一 v2 内容（仅供开发测试，下一版 r4.3 起拒绝）
@@ -32,6 +32,16 @@ int  kota_verify(const kota_manifest_t *m, const char *release_pem, size_t rlen,
 bool kota_verify_one(const char *alg, const char *pem, size_t plen, const char *msg, size_t mlen, const char *sig_b64);
 /* 公钥指纹：DER SubjectPublicKeyInfo 的 SHA-256 十六进制（前 16 位作 kid） */
 bool kota_key_fp(const char *pem, size_t plen, char out[65]);
+/* 分区表核对：把设备实际的分区布局（esp_partition 枚举结果）对照本固件期望的 r4.2 布局，
+ * 完全一致返回 KOBI_PTAB_ID（"kobi-pt-r42"），否则返回 "unknown"（清单 ptab 永远对不上 → 拒绝 OTA，提示 USB 刷写） */
+typedef struct { const char *label; uint32_t addr, size; } kota_part_t;
+const char *kota_ptab_id(const kota_part_t *parts, int n);
+/* 下载流校验：边收边算 SHA-256，超长立即拒绝；结束时核对长度与哈希。错误返回一句中文原因，NULL = 通过 */
+typedef struct { uint32_t want, got; uint8_t sha[32]; void *ctx; } kota_dl_t;
+const char *kota_dl_begin(kota_dl_t *d, const kota_manifest_t *m);
+const char *kota_dl_feed(kota_dl_t *d, const void *buf, size_t n);
+const char *kota_dl_end(kota_dl_t *d);                 /* 总会释放内部上下文 */
+void kota_dl_abort(kota_dl_t *d);
 #ifdef __cplusplus
 }
 #endif

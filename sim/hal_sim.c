@@ -230,7 +230,15 @@ bool hal_factory_reset(void) { return true; }
 void hal_boot_info(hal_bootinfo_t *o) { memset(o, 0, sizeof *o); o->last_stage = 12; o->reset_reason = 1; o->heap_min_int = 120000; o->heap_min_psram = 6900000; o->largest_int = 90000; }
 const char *hal_reset_reason_text(int r) { (void)r; return "上电"; }
 bool hal_coredump_export(const char *p) { (void)p; return false; }
-void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud) { (void)u; cb(0, 0, "已是最新版本", ud); }
+/* r4.2：模拟器不联网。更新源是默认占位（私有仓库）时如实报不可读；其它地址报已是最新 */
+void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud)
+{
+    if (!u || strncmp(u, "https://", 8)) { cb(-1, 0, "更新地址必须是 https://", ud); return; }
+    if (strstr(u, "github.com/king0929zion/kobi-fw/")) { cb(-1, 0, "更新源不可读（HTTP 404）：私有仓库设备无法匿名读取", ud); return; }
+    cb(0, 0, "已是最新版本", ud);
+}
+int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key) { (void)ver; (void)vn; (void)size; (void)key; return 0; }
+const char *hal_ptab_id(void) { return "kobi-pt-r42"; }
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud) { cb(-1, 0, "模拟器不支持", ud); }
 void hal_ota_mark_valid(void) {}
 bool hal_ota_pending_verify(void) { return false; }

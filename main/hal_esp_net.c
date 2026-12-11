@@ -210,7 +210,11 @@ typedef struct { char url[420]; char auth[230]; hal_http_cb_t cb; void *ud; int 
 static esp_err_t get_ev(esp_http_client_event_t *e)
 {
     get_job_t *j = (get_job_t *)e->user_data;
-    if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0 && !rb_append(&j->rb, e->data, e->data_len)) return ESP_FAIL;
+    if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0) {
+        int sc = esp_http_client_get_status_code(e->client);
+        if (sc >= 300 && sc < 400) return ESP_OK;   /* r4.2：自动跟随跳转时不收跳转响应自己的正文（GitHub 发布附件 302 → 对象存储） */
+        if (!rb_append(&j->rb, e->data, e->data_len)) return ESP_FAIL;
+    }
     return ESP_OK;
 }
 static void get_ui(void *p) { get_job_t *j = (get_job_t *)p; j->cb(j->status, j->rb.buf, j->rb.len, j->ud); rb_free(&j->rb); free(j); }
@@ -256,7 +260,6 @@ static void chat_post(chat_job_t *j, const char *delta, bool done, int err)
     c->id = j->id; c->delta = delta ? strdup(delta) : NULL; c->done = done; c->err = err; c->cb = j->cb; c->ud = j->ud;
     hal_ui_post(chat_ui, c);
 }
-static void on_delta(const char *d, void *ud) { chat_post((chat_job_t *)ud, d, false, 0); }
 esp_http_client_handle_t hal_open_post(const hal_ai_cfg_t *cfg, const char *path, const char *ctype, int len, int timeout, esp_err_t *err)
 {
     char url[256]; ai_join_url(url, sizeof url, cfg->base, path);
@@ -535,7 +538,6 @@ bool hal_tts_playing(void) { return s_tts_playing; }
 /* ================= OTA（元数据：板型、版本、大小、SHA256、ECDSA 签名；回滚已开启） ================= */
 extern const char ota_pub_pem_start[] asm("_binary_ota_pub_pem_start");
 extern const char ota_pub_pem_end[] asm("_binary_ota_pub_pem_end");
-static ota_meta_t s_meta; static bool s_meta_ok;
 static bool ota_sig_ok(const ota_meta_t *m)
 {
     char msg[200]; snprintf(msg, sizeof msg, "%s|%s|%u|%s", m->board, m->version, (unsigned)m->size, m->sha256);
@@ -555,62 +557,109 @@ static void ota_post(hal_ota_cb_t cb, void *ud, int st, int pct, const char *msg
     ota_post_t *o = (ota_post_t *)calloc(1, sizeof *o); if (!o) return;
     o->cb = cb; o->ud = ud; o->stage = st; o->pct = pct; snprintf(o->msg, sizeof o->msg, "%s", msg ? msg : ""); hal_ui_post(ota_ui, o);
 }
+/* ---- r4.2 设备拉取（正式 OTA，docs/OTA.md）：清单 v2 → 板型 / 分区表 / 防降级 / 仅 HTTPS → 正式 RSA-3072 或开发 ECDSA 验签
+ *      → 下载边写边算 SHA-256（超长立即停）→ 长度与哈希核对 → esp_ota_end 镜像校验 → 切换启动分区 → 重启；新版本健康确认失败自动回滚 ---- */
+#include "kota.h"
+extern const char ota_rel_pem_start[] asm("_binary_ota_pub_release_pem_start");
+extern const char ota_rel_pem_end[] asm("_binary_ota_pub_release_pem_end");
+static kota_manifest_t *s_km; static bool s_km_ok; static int s_km_key;
+const char *hal_ptab_id(void)
+{
+    kota_part_t P[12]; int n = 0;
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, NULL);
+    for (; it && n < 12; it = esp_partition_next(it)) { const esp_partition_t *p = esp_partition_get(it); P[n++] = (kota_part_t){p->label, p->address, p->size}; }
+    if (it) esp_partition_iterator_release(it);
+    return kota_ptab_id(P, n);
+}
 static void ota_meta_got(int st, const char *body, size_t len, void *ud)
 {
     void **x = (void **)ud; hal_ota_cb_t cb = (hal_ota_cb_t)x[0]; void *uud = x[1]; free(x);
     (void)len;
-    s_meta_ok = false;
-    if (st != 200 || !body) { cb(-1, 0, st == -2 ? "更新信息过大" : "无法获取更新信息", uud); return; }
-    if (!ota_meta_parse(body, &s_meta)) { cb(-1, 0, "更新信息格式错误", uud); return; }
+    s_km_ok = false; s_km_key = 0;
+    if (st != 200 || !body) {
+        char m[96];
+        if (st == 404 || st == 401 || st == 403) snprintf(m, sizeof m, "更新源不可读（HTTP %d）：私有仓库设备无法匿名读取", st);
+        else snprintf(m, sizeof m, "%s", st == -2 ? "更新信息过大" : "无法获取更新信息（网络）");
+        cb(-1, 0, m, uud); return;
+    }
+    if (!s_km) s_km = (kota_manifest_t *)calloc(1, sizeof *s_km);
+    if (!s_km || !kota_parse(body, s_km)) { cb(-1, 0, "更新信息格式错误", uud); return; }
     const esp_partition_t *nx = esp_ota_get_next_update_partition(NULL);
-    const char *e = ota_meta_check(&s_meta, KOBI_BOARD_ID, KOBI_FW_VERSION, nx ? nx->size : 0);
-    if (e) { cb(strstr(e, "最新") ? 0 : -1, 0, e, uud); return; }   /* stage 0 + pct 0 = 无更新；pct 100 = 发现新版本 */
-    if (!ota_sig_ok(&s_meta)) { cb(-1, 0, "签名校验失败，已拒绝", uud); return; }
-    s_meta_ok = true;
-    char m[64]; snprintf(m, sizeof m, "发现新版本 %s（%.1f MB）", s_meta.version, s_meta.size / 1048576.0);
+    bool none = false;
+    const char *e = kota_check(s_km, KOBI_BOARD_ID, KOBI_FW_VERSION, KOBI_SECURE_VERSION, hal_ptab_id(), nx ? nx->size : 0, false, &none);
+    if (e) { cb(none ? 0 : -1, 0, e, uud); return; }   /* stage 0 + pct 0 = 无更新；pct 100 = 发现新版本 */
+    int k = kota_verify(s_km, ota_rel_pem_start, ota_rel_pem_end - ota_rel_pem_start, ota_pub_pem_start, ota_pub_pem_end - ota_pub_pem_start);
+    if (!k) { cb(-1, 0, "签名校验失败，已拒绝", uud); return; }
+    s_km_ok = true; s_km_key = k;
+    char m[96]; snprintf(m, sizeof m, "发现新版本 %s（%.1f MB）%s", s_km->version, s_km->size / 1048576.0, k == KOTA_KEY_DEV ? " · 开发签名" : "");
     cb(0, 100, m, uud);
 }
 void hal_ota_check_async(const char *url, hal_ota_cb_t cb, void *ud)
 {
     if (!url || !*url) { cb(-1, 0, "未设置更新地址", ud); return; }
-    void **x = (void **)malloc(2 * sizeof(void *)); x[0] = (void *)cb; x[1] = ud;
+    if (strncmp(url, "https://", 8)) { cb(-1, 0, "更新地址必须是 https://", ud); return; }
+    void **x = (void **)malloc(2 * sizeof(void *)); if (!x) { cb(-1, 0, "内存不足", ud); return; }
+    x[0] = (void *)cb; x[1] = ud;
     hal_http_get_async(url, ota_meta_got, x);
 }
+int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key)
+{
+    if (!s_km_ok || !s_km) return 0;
+    if (ver) snprintf(ver, vn, "%s", s_km->version); if (size) *size = s_km->size; if (key) *key = s_km_key;
+    return 1;
+}
 typedef struct { hal_ota_cb_t cb; void *ud; } ota_job_t;
+static volatile bool s_ota_busy;
 static void ota_task(void *p)
 {
     ota_job_t *j = (ota_job_t *)p;
     const char *err = NULL;
     const esp_partition_t *nx = esp_ota_get_next_update_partition(NULL);
-    esp_ota_handle_t oh = 0; bool begun = false;
-    esp_http_client_config_t c = {.url = s_meta.url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096};
+    esp_ota_handle_t oh = 0; bool begun = false; kota_dl_t dl = {0};
+    esp_http_client_config_t c = {.url = s_km->url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .disable_auto_redirect = true};
     esp_http_client_handle_t h = esp_http_client_init(&c);
+    int code = 0;
     if (!nx) err = "没有可用的更新分区";
-    else if (!h || esp_http_client_open(h, 0) != ESP_OK) err = "无法下载固件";
-    else if (esp_http_client_fetch_headers(h) < 0 || esp_http_client_get_status_code(h) != 200) err = "下载地址返回错误";
-    else if (esp_ota_begin(nx, s_meta.size, &oh) != ESP_OK) err = "无法写入更新分区";
-    else {
-        begun = true;
-        mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
-        char *buf = (char *)malloc(4096); uint32_t got = 0; int last = -1, n;
-        while (buf && (n = esp_http_client_read(h, buf, 4096)) > 0) {
-            if (got + n > s_meta.size) { err = "固件大小不符"; break; }
-            if (esp_ota_write(oh, buf, n) != ESP_OK) { err = "写入失败"; break; }
-            mbedtls_sha256_update(&sc, (unsigned char *)buf, n); got += n;
-            int pct = (int)((uint64_t)got * 100 / s_meta.size);
-            if (pct != last && pct % 2 == 0) { last = pct; ota_post(j->cb, j->ud, 1, pct, "下载中"); }
-        }
-        free(buf);
-        uint8_t hash[32]; mbedtls_sha256_finish(&sc, hash); mbedtls_sha256_free(&sc);
-        if (!err && got != s_meta.size) err = "下载中断";
-        if (!err) { uint8_t want[32]; if (hex_decode(s_meta.sha256, want, 32) != 32 || memcmp(want, hash, 32)) err = "固件哈希不符"; }
-        if (!err && esp_ota_end(oh) != ESP_OK) err = "镜像校验失败";
-        else if (err) esp_ota_abort(oh);
-        begun = false;
-        if (!err && esp_ota_set_boot_partition(nx) != ESP_OK) err = "无法切换启动分区";
+    else if (!h) err = "无法下载固件";
+    else for (int hop = 0; hop < 5; hop++) {   /* 手动跟随跳转：每一跳都必须仍是 https:// */
+        if (esp_http_client_open(h, 0) != ESP_OK) { err = "无法下载固件"; break; }
+        if (esp_http_client_fetch_headers(h) < 0) { err = "下载地址无响应"; break; }
+        code = esp_http_client_get_status_code(h);
+        if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) break;
+        if (esp_http_client_set_redirection(h) != ESP_OK) { err = "跳转地址无效"; break; }
+        char u[16] = ""; esp_http_client_get_url(h, u, sizeof u);
+        esp_http_client_close(h);
+        if (strncmp(u, "https://", 8)) { err = "下载被跳转到非 HTTPS 地址，已拒绝"; break; }
+        code = 0;
     }
+    if (!err && code != 200) err = "下载地址返回错误";
+    if (!err && (err = kota_dl_begin(&dl, s_km)) == NULL) {
+        if (esp_ota_begin(nx, OTA_WITH_SEQUENTIAL_WRITES, &oh) != ESP_OK) err = "无法写入更新分区";
+        else {
+            begun = true;
+            char *buf = (char *)malloc(4096); int last = -1, n;
+            if (!buf) err = "内存不足";
+            while (!err && (n = esp_http_client_read(h, buf, 4096)) > 0) {
+                if ((err = kota_dl_feed(&dl, buf, (size_t)n)) != NULL) break;
+                if (esp_ota_write(oh, buf, n) != ESP_OK) { err = "写入失败"; break; }
+                int pct = (int)((uint64_t)dl.got * 100 / dl.want);
+                if (pct != last && pct % 2 == 0) { last = pct; ota_post(j->cb, j->ud, 1, pct, "下载中"); }
+            }
+            free(buf);
+            const char *e2 = kota_dl_end(&dl);   /* 长度 + SHA-256 */
+            if (!err) err = e2;
+            if (!err) { begun = false; if (esp_ota_end(oh) != ESP_OK) err = "镜像校验失败"; }
+            if (!err) {   /* 新镜像的应用描述必须与清单版本一致 */
+                esp_app_desc_t ad;
+                if (esp_ota_get_partition_description(nx, &ad) != ESP_OK || strcmp(ad.version, s_km->version)) err = "镜像版本与清单不符";
+            }
+            if (!err && esp_ota_set_boot_partition(nx) != ESP_OK) err = "无法切换启动分区";
+        }
+    }
+    kota_dl_abort(&dl);
     if (begun) esp_ota_abort(oh);
     if (h) { esp_http_client_close(h); esp_http_client_cleanup(h); }
+    s_ota_busy = false;
     if (err) ota_post(j->cb, j->ud, -1, 0, err);
     else { ota_post(j->cb, j->ud, 2, 100, "安装完成，即将重启；新版本运行正常后才会确认"); vTaskDelay(pdMS_TO_TICKS(2500)); esp_restart(); }
     free(j);
@@ -618,9 +667,11 @@ static void ota_task(void *p)
 }
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud)
 {
-    if (!s_meta_ok) { cb(-1, 0, "请先检查更新", ud); return; }
-    ota_job_t *j = (ota_job_t *)calloc(1, sizeof *j); j->cb = cb; j->ud = ud;
-    xTaskCreate(ota_task, "ota", 8192, j, 5, NULL);
+    if (!s_km_ok || !s_km) { cb(-1, 0, "请先检查更新", ud); return; }
+    if (s_ota_busy) { cb(-1, 0, "正在升级", ud); return; }
+    ota_job_t *j = (ota_job_t *)calloc(1, sizeof *j); if (!j) { cb(-1, 0, "内存不足", ud); return; }
+    j->cb = cb; j->ud = ud; s_ota_busy = true;
+    if (xTaskCreate(ota_task, "ota", 8192, j, 5, NULL) != pdPASS) { s_ota_busy = false; free(j); cb(-1, 0, "无法启动升级任务", ud); }
 }
 void hal_ota_mark_valid(void) { esp_ota_mark_app_valid_cancel_rollback(); }
 bool hal_ota_pending_verify(void)

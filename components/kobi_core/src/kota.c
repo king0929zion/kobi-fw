@@ -1,4 +1,4 @@
-/* r4.2 正式 OTA 清单与验签，见 kota.h / docs/OTA-r4.2.md */
+/* r4.2 正式 OTA 清单与验签，见 kota.h / docs/OTA.md */
 #include "kota.h"
 #include "kobi_r3.h"
 #include "cJSON.h"
@@ -101,4 +101,46 @@ bool kota_key_fp(const char *pem, size_t plen, char out[65])
     }
     mbedtls_pk_free(&pk); free(p);
     return ok;
+}
+
+/* ---- 分区表核对（与 partitions.csv 一致；改分区表必须同时改这里与 KOBI_PTAB_ID） ---- */
+static const struct { const char *label; uint32_t addr, size; } PT_R42[] = {
+    {"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"ota_0", 0x20000, 7u << 20}, {"ota_1", 0x720000, 7u << 20},
+    {"res", 0xE20000, 6u << 20}, {"storage", 0x1420000, 0xBE0000},
+};
+const char *kota_ptab_id(const kota_part_t *p, int n)
+{
+    for (size_t i = 0; i < sizeof PT_R42 / sizeof PT_R42[0]; i++) {
+        bool hit = false;
+        for (int k = 0; k < n && !hit; k++) hit = p[k].label && !strcmp(p[k].label, PT_R42[i].label) && p[k].addr == PT_R42[i].addr && p[k].size == PT_R42[i].size;
+        if (!hit) return "unknown";
+    }
+    return KOBI_PTAB_ID;
+}
+/* ---- 下载流校验 ---- */
+static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+const char *kota_dl_begin(kota_dl_t *d, const kota_manifest_t *m)
+{
+    memset(d, 0, sizeof *d);
+    if (!m->size || strlen(m->sha256) != 64) return "清单缺少大小或哈希";
+    for (int i = 0; i < 32; i++) { int a = hexv(m->sha256[i * 2]), b = hexv(m->sha256[i * 2 + 1]); if (a < 0 || b < 0) return "镜像哈希格式错误"; d->sha[i] = (uint8_t)(a << 4 | b); }
+    mbedtls_sha256_context *c = (mbedtls_sha256_context *)malloc(sizeof *c); if (!c) return "内存不足";
+    mbedtls_sha256_init(c); mbedtls_sha256_starts(c, 0);
+    d->ctx = c; d->want = m->size; return NULL;
+}
+const char *kota_dl_feed(kota_dl_t *d, const void *buf, size_t n)
+{
+    if (!d->ctx) return "没有进行中的下载";
+    if (n > d->want - d->got) return "固件大小不符（比清单长）";
+    mbedtls_sha256_update((mbedtls_sha256_context *)d->ctx, (const unsigned char *)buf, n); d->got += (uint32_t)n;
+    return NULL;
+}
+void kota_dl_abort(kota_dl_t *d) { if (d->ctx) { mbedtls_sha256_free((mbedtls_sha256_context *)d->ctx); free(d->ctx); d->ctx = NULL; } }
+const char *kota_dl_end(kota_dl_t *d)
+{
+    if (!d->ctx) return "没有进行中的下载";
+    uint8_t h[32]; mbedtls_sha256_finish((mbedtls_sha256_context *)d->ctx, h); kota_dl_abort(d);
+    if (d->got != d->want) return "下载中断（大小不足）";
+    if (memcmp(h, d->sha, 32)) return "固件哈希不符";
+    return NULL;
 }
