@@ -543,6 +543,8 @@ static kapi_host_t HOST;
 static lv_timer_t *s_tick;
 static int s_hour_ctr;
 static void tick(lv_timer_t *t) { (void)t; hal_ui_heartbeat(); kapi_tick(); if (++s_hour_ctr >= 3600) { s_hour_ctr = 0; hourly(); } }
+extern int r42_provider_test(int kind, const char *id);   /* r42_provtest.c */
+extern void r42_perf_get(cJSON *o);                     /* r42_diag.c */
 void kapi_dev_init(void)
 {
     (void)sel_start_wrap;
@@ -566,6 +568,7 @@ void kapi_dev_init(void)
 #endif
         .memory_extract = memory_extract, .dream_generate = dream_generate, .changed = changed, .clients_changed = clients_changed,
         .rng_ok = hal_rng_ok, .confirm_request = confirm_request, .pair_window_changed = pair_window_changed, .memory_status = memory_status, .ai_test_fail = ai_test_fail,
+        .provider_test = r42_provider_test, .perf_get = r42_perf_get,   /* r4.2 */
     };
     mx_load();
     (void)rnd;

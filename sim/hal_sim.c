@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <pthread.h>
 
 /* ---------- KV（内存） ---------- */
@@ -166,6 +167,16 @@ uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, 
     return seq;
 }
 void hal_ai_cancel(uint32_t h) { (void)h; }
+/* r4.2：模拟器不联网：通用请求一律返回 200 + 按 URL 给的固定响应（ASR 文本 / TTS 少量 PCM / 火山成功码） */
+int sim_req_count;
+void hal_http_req_async(const kp_req_t *r, size_t cap, const char *want, hal_req_cb_t cb, void *ud)
+{
+    (void)cap; sim_req_count++;
+    if (strstr(r->url, "/audio/transcriptions")) { const char *b = "{\"text\":\"\"}"; cb(200, b, strlen(b), NULL, ud); return; }
+    if (strstr(r->url, "/recognize/flash")) { const char *b = "{\"result\":{\"text\":\"\"}}"; cb(200, b, strlen(b), want ? "20000003" : NULL, ud); return; }
+    if (strstr(r->url, "/api/v1/tts")) { const char *b = "{\"code\":3000,\"data\":\"AAAAAAAA\"}"; cb(200, b, strlen(b), NULL, ud); return; }
+    static const char pcm[64]; cb(200, pcm, sizeof pcm, NULL, ud);
+}
 bool hal_rec_start(void) { return true; }
 void hal_rec_stop(void) {}
 void hal_rec_cancel(void) {}
@@ -188,6 +199,13 @@ void hal_res_map(const uint8_t **base, size_t *len)
     const char *p = getenv("KOBI_RES"); if (!p) p = "build-sim/kobi-res.bin";
     size_t n = 0; char *b = slurp(p, &n);
     if (b) { *base = (const uint8_t *)b; *len = n; }
+}
+uint32_t hal_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000ull + t.tv_nsec / 1000); }
+void hal_part_info(hal_partinfo_t *o)
+{
+    memset(o, 0, sizeof *o);
+    snprintf(o->running, sizeof o->running, "ota_0"); snprintf(o->next, sizeof o->next, "ota_1"); snprintf(o->state, sizeof o->state, "valid");
+    o->run_addr = 0x20000; o->run_size = 7u << 20; o->res_addr = 0xE20000; o->res_size = 6u << 20;
 }
 void hal_storage_info(hal_storage_t *o)
 {

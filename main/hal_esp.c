@@ -597,6 +597,18 @@ void hal_res_map(const uint8_t **base, size_t *len)
     if (r != ESP_OK) { ESP_LOGE(TAG, "res 分区映射失败 %s", esp_err_to_name(r)); return; }
     *base = (const uint8_t *)ptr; *len = p->size;
 }
+uint32_t hal_us(void) { return (uint32_t)esp_timer_get_time(); }
+void hal_part_info(hal_partinfo_t *o)
+{
+    memset(o, 0, sizeof *o);
+    const esp_partition_t *r = esp_ota_get_running_partition(), *n = esp_ota_get_next_update_partition(NULL);
+    if (r) { snprintf(o->running, sizeof o->running, "%s", r->label); o->run_addr = r->address; o->run_size = r->size;
+             esp_ota_img_states_t st; static const char *const SN[] = {"new", "pending_verify", "valid", "invalid", "aborted"};
+             snprintf(o->state, sizeof o->state, "%s", esp_ota_get_state_partition(r, &st) == ESP_OK ? (st <= ESP_OTA_IMG_ABORTED ? SN[st] : "undefined") : "factory"); }
+    if (n) snprintf(o->next, sizeof o->next, "%s", n->label);
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "res");
+    if (p) { o->res_addr = p->address; o->res_size = p->size; }
+}
 void hal_storage_info(hal_storage_t *o)
 {
     memset(o, 0, sizeof *o);

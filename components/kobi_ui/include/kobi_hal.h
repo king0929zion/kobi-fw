@@ -77,8 +77,16 @@ int  hal_ble_bonded(char (*addrs)[18], int max);
 /* status：HTTP 状态；-1 网络失败；-2 响应超出预算（r3） */
 typedef void (*hal_http_cb_t)(int status, const char *body, size_t len, void *ud);
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud);
+/* r4.2：通用 HTTPS 请求（供应商连通性测试 / ASR / TTS）。req 由 kprov 构造（URL、头、体），调用即复制；
+ * 回调在 UI 线程：status（<0 网络失败，-2 超时）、响应体前 cap 字节（文本以 0 结尾）、want_hdr 的值（可空） */
+typedef void (*hal_req_cb_t)(int status, const char *body, size_t len, const char *hdr_val, void *ud);
+void hal_http_req_async(const kp_req_t *req, size_t cap, const char *want_hdr, hal_req_cb_t cb, void *ud);
 /* r4.2 资源分区：把 res 分区映射进地址空间（设备 esp_partition_mmap，只读、不占 RAM；模拟器读文件）。失败 *base=NULL */
 void hal_res_map(const uint8_t **base, size_t *len);
+uint32_t hal_us(void);                     /* 微秒计时（帧统计） */
+/* r4.2：固件分区信息（诊断页 / 诊断包） */
+typedef struct { char running[16], next[16], state[16]; uint32_t run_addr, run_size, res_addr, res_size; } hal_partinfo_t;
+void hal_part_info(hal_partinfo_t *o);
 /* 带 Authorization: Bearer 的 GET（模型列表 / 测试连接） */
 void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud);
 

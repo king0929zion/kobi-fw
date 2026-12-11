@@ -617,9 +617,10 @@ static void dg_draw(void)
     if (b.coredump) kui_btn(br, "save", "导出崩溃转储到 SD", BTN_TONAL, cd_export, NULL);
     if (hal_data_readonly()) kui_btn(br, "del", "格式化数据分区", BTN_DANGER, fmt_cb, NULL);
     hint(s_dgb, "启动阶段与复位原因同时打印到串口；屏幕不可用时用串口日志定位。连续 3 次异常会进入安全模式（跳过可选传感器、不自动联网）。");
+    { extern void r42_diag_draw(lv_obj_t *body, void (*redraw)(void)); r42_diag_draw(s_dgb, dg_draw); }   /* r4.2：内存/帧率/网络/存储/传感器/分区/供应商测试/诊断包 */
 }
 static void dg_create(lv_obj_t *root, void *p) { (void)p; kui_bar(root, "启动与诊断", NULL); s_dgb = kui_scroll_body(root, 40); lv_obj_set_style_pad_row(s_dgb, 8, 0); dg_draw(); }
-static void dg_destroy(void) { s_dgb = NULL; }
+static void dg_destroy(void) { s_dgb = NULL; extern void r42_diag_detach(void); r42_diag_detach(); }
 const kui_page_def_t PAGE_DIAG = {"diag", dg_create, dg_destroy, false};
 
 /* ============================== 高级设置 ============================== */

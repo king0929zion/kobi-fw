@@ -1486,7 +1486,8 @@ static cJSON *caps(void)
     cJSON *ft = cJSON_AddObjectToObject(o, "features");
     cJSON_AddBoolToObject(ft, "wake", true); cJSON_AddBoolToObject(ft, "realtime", true); cJSON_AddBoolToObject(ft, "ota", H->ota_begin != NULL);
     cJSON_AddBoolToObject(ft, "sd", true); cJSON_AddBoolToObject(ft, "bt", true); cJSON_AddBoolToObject(ft, "battery", false); cJSON_AddBoolToObject(ft, "mdns", true);
-    if (s_v12) { cJSON_AddBoolToObject(ft, "tools", true); cJSON_AddBoolToObject(ft, "env", kenv_state() != KENV_MISSING); cJSON_AddBoolToObject(ft, "bubbles", true); cJSON_AddBoolToObject(ft, "providers", true); }
+    if (s_v12) { cJSON_AddBoolToObject(ft, "tools", true); cJSON_AddBoolToObject(ft, "env", kenv_state() != KENV_MISSING); cJSON_AddBoolToObject(ft, "bubbles", true); cJSON_AddBoolToObject(ft, "providers", true);
+                 cJSON_AddBoolToObject(ft, "otaPull", H->ota_pull_check != NULL); cJSON_AddBoolToObject(ft, "diag", true); }
     cJSON *lm = cJSON_AddObjectToObject(o, "limits");
     for (int i = 0; i < NC; i++) cJSON_AddNumberToObject(lm, CD[i].name, CD[i].max);
     cJSON_AddNumberToObject(lm, "bodyMax", KAPI_BODY_MAX); cJSON_AddNumberToObject(lm, "chunkMax", KAPI_CHUNK_MAX);
@@ -2197,6 +2198,7 @@ void kapi_confirm(const char *task_id, bool yes)
     task_t *t = tk_find(task_id);
     if (!H || !t || t->st != TK_AWAIT) return;
     if (!strcmp(t->kind, "tool")) { r42_tool_confirm(t, yes); return; }   /* r4.2：AI / App 的破坏性工具调用 */
+    if (!strcmp(t->kind, "ota_install")) { if (yes) r42_ota_confirmed(t); else tk_set(t, TK_CANCEL, "cancelled", "已在设备上取消"); return; }   /* r4.2 设备拉取升级 */
     if (!yes) {
         tk_set(t, TK_CANCEL, "cancelled", "已在设备上取消");
         if (!strcmp(t->kind, "ota") && s_ota.on && !strcmp(s_ota.tk, t->id)) { if (H->ota_abort) H->ota_abort(); s_ota.on = false; cpy(s_ota_msg, sizeof s_ota_msg, "已在设备上取消"); }

@@ -183,6 +183,7 @@ static void tick(lv_timer_t *t)
 void r42_host_init(void)
 {
     s_boot_ms = kui_ms();
+    { extern void r42_diag_init(void); r42_diag_init(); }   /* 帧率 / 渲染耗时统计 */
     kenv_host_t eh = {.read = hal_env_read, .now = now_s, .uptime = up_s, .brightness = bl, .data_dir = hal_data_dir, .alert = env_alert, .changed = env_changed};
     kenv_init(&eh);
     kb_host_t bh = {.now = now_s, .quiet = quiet, .show = bubble_ui_show, .hide = bubble_ui_hide, .event = bub_event, .rand = brand};

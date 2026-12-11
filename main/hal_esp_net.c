@@ -3,6 +3,7 @@
 #include "hal_priv.h"
 #include "bsp/esp-bsp.h"
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "freertos/task.h"
@@ -372,6 +373,53 @@ uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *msgs, int max_to
     memset(&p, 0, sizeof p); return id;
 }
 void hal_ai_cancel(uint32_t h) { xSemaphoreTake(s_rqmx, portMAX_DELAY); rq_cancel(&s_rq, h); xSemaphoreGive(s_rqmx); }
+
+/* ================= r4.2 通用 HTTPS 请求（kp_req_t） ================= */
+typedef struct { char url[400]; char hdrs[KP_HDR_MAX]; char *body; size_t blen, cap; char want[40]; int timeout; hal_req_cb_t cb; void *ud;
+                 int st; char *resp; size_t rlen; char hv[48]; } req_job_t;
+static void req_ui(void *p) { req_job_t *j = (req_job_t *)p; j->cb(j->st, j->resp, j->rlen, j->hv[0] ? j->hv : NULL, j->ud); free(j->resp); free(j); }
+static esp_err_t req_evt(esp_http_client_event_t *e)   /* 响应头只能在事件里拿（get_header 读的是请求头） */
+{
+    req_job_t *j = (req_job_t *)e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && j && j->want[0] && e->header_key && !strcasecmp(e->header_key, j->want))
+        snprintf(j->hv, sizeof j->hv, "%s", e->header_value ? e->header_value : "");
+    return ESP_OK;
+}
+static void req_task(void *p)
+{
+    req_job_t *j = (req_job_t *)p;
+    esp_http_client_config_t c = {.url = j->url, .method = HTTP_METHOD_POST, .timeout_ms = j->timeout, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .buffer_size_tx = 2048,
+                                  .event_handler = req_evt, .user_data = j};
+    esp_http_client_handle_t h = esp_http_client_init(&c);
+    j->st = -1;
+    if (h) {
+        set_headers(h, j->hdrs);
+        esp_err_t oe = esp_http_client_open(h, (int)j->blen);
+        if (oe != ESP_OK) j->st = (oe == ESP_ERR_HTTP_EAGAIN || oe == ESP_ERR_TIMEOUT) ? -2 : -1;
+        else {
+            if (j->blen) esp_http_client_write(h, j->body, (int)j->blen);
+            int64_t hl = esp_http_client_fetch_headers(h);
+            j->st = esp_http_client_get_status_code(h);
+            if (hl < 0 && j->st <= 0) j->st = -2;
+            j->resp = (char *)malloc(j->cap + 1); int n;
+            while (j->resp && j->rlen < j->cap && (n = esp_http_client_read(h, j->resp + j->rlen, (int)(j->cap - j->rlen))) > 0) j->rlen += (size_t)n;
+            if (j->resp) j->resp[j->rlen] = 0;
+        }
+        esp_http_client_close(h); esp_http_client_cleanup(h);
+    }
+    memset(j->hdrs, 0, sizeof j->hdrs); if (j->body) { memset(j->body, 0, j->blen); free(j->body); j->body = NULL; }
+    hal_ui_post(req_ui, j);
+    vTaskDelete(NULL);
+}
+void hal_http_req_async(const kp_req_t *r, size_t cap, const char *want, hal_req_cb_t cb, void *ud)
+{
+    req_job_t *j = (req_job_t *)calloc(1, sizeof *j);
+    if (!j) { cb(-1, NULL, 0, NULL, ud); return; }
+    snprintf(j->url, sizeof j->url, "%s", r->url); memcpy(j->hdrs, r->headers, sizeof j->hdrs);
+    if (r->body_len) { j->body = (char *)malloc(r->body_len); if (j->body) memcpy(j->body, r->body, r->body_len); j->blen = j->body ? r->body_len : 0; }
+    snprintf(j->want, sizeof j->want, "%s", want ? want : ""); j->cap = cap ? cap : 2048; j->timeout = r->first_ms > 0 ? r->first_ms : 20000; j->cb = cb; j->ud = ud;
+    if (xTaskCreate(req_task, "hreq", 6144, j, 5, NULL) != pdPASS) { free(j->body); free(j); cb(-1, NULL, 0, NULL, ud); }
+}
 
 /* ================= STT：multipart 上传（09：任务持有独立音频块；16：JSON 库解析） ================= */
 typedef struct { hal_ai_cfg_t cfg; hal_text_cb_t cb; void *ud; char *text; char err[64]; char lang[8]; uint8_t *wav; uint32_t wav_len; } stt_job_t;

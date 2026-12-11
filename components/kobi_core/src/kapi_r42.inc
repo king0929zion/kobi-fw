@@ -248,9 +248,71 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
 }
 
+/* ---------- r4.2 正式 OTA：更新源、检查、安装（设备拉取；App 直推仍是 /ota/begin…） ---------- */
+const char *kapi_ota_url(void) { return H && H->set && H->set->ota_url[0] ? H->set->ota_url : KOBI_OTA_DEFAULT_URL; }
+static bool ota_url_ok(const char *u) { size_t n = u ? strlen(u) : 0; return n > 8 && n < sizeof(((kobi_settings_t *)0)->ota_url) && !strncmp(u, "https://", 8) && !strpbrk(u, " \r\n\"<>"); }
+static void ota_src_view(cJSON *o)
+{
+    cJSON_AddStringToObject(o, "url", kapi_ota_url()); cJSON_AddStringToObject(o, "default", KOBI_OTA_DEFAULT_URL);
+    cJSON_AddBoolToObject(o, "isDefault", !(H->set && H->set->ota_url[0]));
+    cJSON_AddNumberToObject(o, "secureVersion", KOBI_SECURE_VERSION); cJSON_AddStringToObject(o, "ptab", KOBI_PTAB_ID); cJSON_AddStringToObject(o, "fw", KOBI_FW_VERSION);
+}
+static bool r42_ota(const kapi_req_t *rq, kapi_resp_t *rs, const char *r)
+{
+    if (!strcmp(r, "source")) {
+        if (!strcmp(rq->method, "GET")) { cJSON *o = cJSON_CreateObject(); ota_src_view(o); rs_json(rs, 200, o); return true; }
+        NEEDB("PUT"); cJSON *b = parse_body(rq, rs, false); if (!b) return true;
+        const cJSON *u = cJSON_GetObjectItem(b, "url");
+        if (cJSON_IsNull(u)) { if (H->set) H->set->ota_url[0] = 0; }
+        else if (!cJSON_IsString(u) || !ota_url_ok(u->valuestring)) { cJSON_Delete(b); err(rs, 400, "bad_value", "更新源必须是 https:// 地址（≤159 字节），或 null 恢复默认", "url"); return true; }
+        else if (H->set) cpy(H->set->ota_url, sizeof H->set->ota_url, u->valuestring);
+        cJSON_Delete(b);
+        if (H->set && H->kv) kobi_settings_save(H->set, H->kv);
+        if (H->apply) H->apply("ota");
+        cJSON *o = cJSON_CreateObject(); ota_src_view(o); kapi_emit("ota.source", cJSON_Duplicate(o, true)); rs_json(rs, 200, o); return true;
+    }
+    if (!strcmp(r, "check")) {
+        NEEDB("POST");
+        if (tk_active("ota_check") || tk_active("ota_install") || s_ota.on) { err(rs, 409, "busy", "正在检查或升级", NULL); return true; }
+        int st = H->ota_pull_check ? H->ota_pull_check(kapi_ota_url()) : 501;
+        if (st == 501) { err(rs, 501, "not_supported", "设备不支持", NULL); return true; }
+        if (st) { err(rs, 409, "busy", "设备忙", NULL); return true; }
+        task_t *t = tk_new("ota_check"); tk_set(t, TK_RUNNING, NULL, NULL);
+        cJSON *o = cJSON_CreateObject(); tk_attach(o, t); rs_json(rs, 202, o); return true;
+    }
+    if (!strcmp(r, "install")) {
+        NEEDB("POST");
+        if (tk_active("ota_check") || tk_active("ota_install") || s_ota.on) { err(rs, 409, "busy", "正在检查或升级", NULL); return true; }
+        if (!H->ota_pull_install) { err(rs, 501, "not_supported", "设备不支持", NULL); return true; }
+        task_t *t = tk_new("ota_install"); t->deadline = NOW() + TK_CONFIRM_SEC; tk_set(t, TK_AWAIT, NULL, NULL);
+        if (H->confirm_request) H->confirm_request(t->id, t->kind, "App 请求从更新源下载并安装新固件");
+        cJSON *o = cJSON_CreateObject(); tk_attach(o, t); rs_json(rs, 202, o); return true;
+    }
+    return false;
+}
+static void r42_ota_confirmed(task_t *t)
+{
+    int st = H->ota_pull_install ? H->ota_pull_install() : 501;
+    if (st) { tk_set(t, TK_FAIL, st == 412 ? "not_checked" : "busy", st == 412 ? "请先检查更新（没有检查通过的新版本）" : "设备忙"); return; }
+    t->prog = 0; tk_set(t, TK_RUNNING, NULL, NULL);
+}
+void kapi_ota_pull_progress(int stage, int pct, const char *msg)
+{
+    task_t *t = tk_active("ota_install");
+    cJSON *e = cJSON_CreateObject(); cJSON_AddStringToObject(e, "source", "pull");
+    cJSON_AddStringToObject(e, "state", stage == 1 ? "downloading" : stage == 2 ? "rebooting" : "failed"); cJSON_AddNumberToObject(e, "pct", pct); cJSON_AddStringToObject(e, "msg", msg ? msg : "");
+    kapi_emit("ota", e);
+    if (!t) return;
+    if (stage == 1) { int pr = pct * 95 / 100; bool step = pr / 25 != t->prog / 25; t->prog = pr; if (step) tk_set(t, TK_RUNNING, NULL, NULL); }
+    else if (stage == 2) { t->prog = 100; cJSON_Delete(t->result); t->result = cJSON_CreateObject(); cJSON_AddTrueToObject(t->result, "rebooting"); tk_set(t, TK_OK, NULL, NULL); }
+    else tk_set(t, TK_FAIL, "install_failed", msg);
+}
+
 static bool route_r42(const kapi_req_t *rq, kapi_resp_t *rs, const char *p, const uint8_t *SK)
 {
     const char *r;
+    if (!strcmp(p, "/api/v1/diag")) { NEEDB("GET"); cJSON *o = cJSON_CreateObject(); if (H->diag_get) H->diag_get(o); else cJSON_AddNumberToObject(o, "v", 1); rs_json(rs, 200, o); return true; }
+    if (!strncmp(p, "/api/v1/ota/", 12) && r42_ota(rq, rs, p + 12)) return true;
     if (strncmp(p, "/api/v1/tools", 13) && strncmp(p, "/api/v1/env", 11) && strncmp(p, "/api/v1/bubbles", 15) && strncmp(p, "/api/v1/providers", 17)) return false;
     /* ---- 工具 ---- */
     if (!strcmp(p, "/api/v1/tools")) { NEEDB("GET"); cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "rev", KTOOLS_REV); cJSON_AddItemToObject(o, "items", ktools_list_json()); rs_json(rs, 200, o); return true; }

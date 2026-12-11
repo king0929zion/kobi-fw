@@ -115,6 +115,9 @@ typedef struct {
     /* ---- r4.2 ---- */
     int  (*provider_test)(int kind, const char *id);       /* POST /providers/test：0 已开始；409 忙。结果用 kapi_task_done("provider_test", …) */
     void (*perf_get)(cJSON *o);                            /* /info.perf（device.perfStats 打开时） */
+    void (*diag_get)(cJSON *o);                            /* GET /api/v1/diag：脱敏诊断包（与设备导出到 SD 的同一份） */
+    int  (*ota_pull_check)(const char *manifest_url);      /* POST /ota/check：0 已开始；409 忙。结果 kapi_task_done("ota_check", …) */
+    int  (*ota_pull_install)(void);                        /* 机身确认后调用：0 已开始；412 没有检查通过的更新。进度 kapi_ota_pull_progress */
 } kapi_host_t;
 
 void kapi_init(const kapi_host_t *h);
@@ -172,6 +175,10 @@ bool kapi_alarm_add(const char *hhmm, const char *label, const char *repeat);
 /* 统一任务回执：机身确认结果（设备确认框按钮回调）；宿主完成异步任务（ai_test / memory_extract / dream_generate / selftest / wifi_connect） */
 void kapi_confirm(const char *task_id, bool yes);
 void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg, cJSON *result);   /* 接管 result */
+/* r4.2 正式 OTA（设备从更新源拉取）：stage 1 下载中 2 安装完成将重启 -1 失败；同时发 "ota" 事件（source:"pull"） */
+void kapi_ota_pull_progress(int stage, int pct, const char *msg);
+#define KOBI_OTA_DEFAULT_URL "https://github.com/king0929zion/kobi-fw/releases/latest/download/kobi-ota.json"   /* 占位：私有仓库匿名读不到，见 docs/OTA-r4.2.md */
+const char *kapi_ota_url(void);                            /* 设置里的更新源，空 = 默认占位地址 */
 /* 配对窗口（机身「配对新手机」）：没有已配对手机时总是开着；有时需在机身打开，限时 */
 void kapi_pair_window_open(int sec);
 void kapi_pair_window_close(void);
