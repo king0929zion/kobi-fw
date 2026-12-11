@@ -254,3 +254,32 @@ components/kobi_core/include/kprov.h  src/kprov.c        预设表、配置、Ke
 - 发布说明（https://github.com/espressif/esp-idf/releases/tag/v5.5.6，2026-10-16）与 C5 相关：Wi-Fi supplicant 上游安全修复（SAE/WPA3、PMKSA、EAP-TLS 证书解析）、ESP32-C5 移除 Key Manager 支持（Kobi 未使用）、ESP32-C5 `MAC_EXT` 字节序修正（只影响 802.15.4 EUI-64，Kobi 不用 Thread/Zigbee）、非 ESP32 芯片读 Flash 时不再关 cache（对 Kobi 是利好：读字库/文件期间中断不再被屏蔽）。中间版本 5.5.5 已含：ECDSA 安全启动在 C5 上默认禁用。
 - 工具链 `esp-14.2.0_20260121` 与 5.5.4 相同，`esp-rom-elfs` 更新为 20260528。SDK 安装在 `/workspace/kobi-sdk-556/`（5.5.4 保留在 `/workspace/kobi-sdk/` 作对照）。
 - 先用 r4.1 源码分别在 5.5.4/5.5.6 下编译，得到纯 SDK 的体积与内存差，再在其上做 r4.2。结果写入 NOTES §r4.2。
+
+## 9. 发布前实测（2026-12-12，目标板干净重编）
+
+构建：`rm -rf /workspace/kobi-build-r42 && RECONF= tools/build556.sh`（IDF v5.5.6，2544 步），收尾改动后增量重编；`tools/check_xip.py` 通过（PSRAM XIP 关闭，启动时拷入 PSRAM 0 B）。
+
+| 项 | r4.1（IDF 5.5.4，发布版） | r4.2 | 变化 |
+|---|---|---|---|
+| app 镜像 | 9,560,480 B / 10 MiB 分区 91.18% | **4,370,864 B（0x42B1B0）/ 7 MiB 分区 59.55%** | −5,189,616 B |
+| 92% 上限 | 9,646,899 B | 6,752,829 B | 余量 **2,381,965 B** |
+| 资源分区 res | — | kobi-res.bin 5,409,557 B / 6 MiB（86.0%，16 个字库，KRES v1） | 新增 |
+| 内部 SRAM 静态占用（check_xip） | 281,776 B | 282,848 B | +1,072 B |
+| 内部 SRAM 静态余量（下限 32 KB） | 39,152 B | **38,080 B** | −1,072 B |
+| IRAM 段 | 137,856 B | 142,592 B | +4,736 B |
+
+map 对比（`esp_idf_size --archives --diff`，r4.1 map = `/workspace/kobi-build-r41`，全文随发布包 `size-r4.2-vs-r4.1.txt`）：
+
+| 归档 | Flash .text | .rodata | DRAM .data/.bss | 原因 |
+|---|---|---|---|---|
+| libkobi_ui.a | +33,554 | **−5,199,740** | −768 / −4,477 | 16 个中文大字库移到 res 分区；24 KB 静音 WAV 与进度环暂存改堆（PSRAM） |
+| libfatfs.a | +480 | **−173,945** | — | FatFs 代码页 CP936 → CP437（§0.2） |
+| libkobi_core.a | +64,882 | +2,496 | +15 / +1,019 | 工具注册表 / 执行器、供应商适配层、气泡、温湿度、kota OTA 校验 |
+| libbt.a | +26,962 | +2,690 | — | IDF 5.5.6 NimBLE 变化 |
+| libesp_app_format.a | — | +18,484 | — | 应用描述 / 镜像格式（IDF 5.5.6） |
+| libkobi_voice.a | +1,870 | −15 | — / +1,008 | OpenAI 兼容 / 火山 ASR·TTS 适配 |
+| libmain.a | +4,096 | +769 | — / −518 | hal：OTA 拉取、资源分区装载 |
+| IRAM .text（全体） | — | — | +4,668 | IDF 5.5.6（同一 r4.1 源码在 5.5.4 / 5.5.6 下 IRAM 差同为 +4,668） |
+| 合计 | +155,302 | −5,348,824 | −1,052 / −2,616 | 镜像 −5,189,606 |
+
+结论：体积与内部 SRAM 都在约束内（app ≤ 92%、静态余量 ≥ 32 KB）。资源分区留有 0.6 MiB 余量；字库再增需另评估。
