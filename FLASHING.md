@@ -1,4 +1,66 @@
-# Kobi OS 固件 r4.3 烧录说明
+# Kobi OS 固件 r4.3.1 烧录说明
+
+> **r4.3.1 热修**（2026-12-12）：修复首次上板的 Wi-Fi 驱动起不来、字库降级、卡顿、冷启动黑屏、版本号不对；配网收尾。详见 NOTES.md「r4.3.1」、`CHANGES-r4.3.1.md`。
+> **r4.3.1 未经真机验证。**
+
+## r4.3.1 必读：只能 USB 全新安装（erase-flash + merged.bin）
+
+**分区表变了**（`kobi-pt-r431`）：r4.2 / r4.3 的资源分区 res 在 0xE20000–0x1420000，跨过了 16 MiB，ESP32-C5 的 Flash cache 只能映射 16 MiB 以内，所以字库永远映射不上。r4.3.1 把 ota_0 / ota_1 / res 都挪到 16 MiB 以下：
+
+| 分区 | 偏移 | 大小 | 与 r4.3 |
+|---|---|---|---|
+| nvs | 0x9000 | 24 KB | 相同 |
+| otadata | 0xF000 | 8 KB | 相同 |
+| phy_init | 0x11000 | 4 KB | 相同 |
+| coredump | 0x12000 | 56 KB | 相同 |
+| ota_0 | 0x20000 | **0x520000（5,373,952 B）** | 原 7 MB |
+| ota_1 | **0x540000** | **0x520000** | 原 0x720000 / 7 MB |
+| res | **0xA60000** | **0x5A0000（5,898,240 B）**，止于 16 MiB | 原 0xE20000 / 6 MB |
+| storage（/data） | 0x1420000 | 11.875 MB | 相同 |
+
+因此：**不能 OTA 到 r4.3.1**（旧固件核对分区表会拒绝），**不能只刷 app**，旧的 `upgrade-to-r4.x` 保数据脚本**不适用**。唯一做法是全擦后从 0x0 写合并镜像——**设置、Wi-Fi、配对、便签、日程、画作、聊天全部清空**。r4.3.1 之后同分区表的版本可以再走 OTA。
+
+### 方法一：Windows 一键脚本（推荐）
+
+1. 装 Python 3.8+（安装时勾选 *Add python.exe to PATH*），再在命令行执行：`python -m pip install -U "esptool>=5" pyserial`（脚本也会检查并提示）。
+2. 解压 `kobi-os-fw-r4.3.1-flash.zip`，在解压目录运行：`flash-and-log.bat COM3`（端口号看 设备管理器 › 端口；不带参数运行会询问）。
+3. 脚本依次：`erase-flash` → `write-flash 0x0 kobi-os-fw-r4.3.1-merged.bin` → 复位 → 抓 60 秒串口启动日志，存为 `boot-log-日期-时间.txt`。
+4. 按提示在设备「设置 › 诊断」打开「**串口性能日志**」，回车后再抓 60 秒（期间桌面静置 10 秒、拖动 Kobi 10 秒、连续进出 3 个应用），存为 `perf-log-日期-时间.txt`。
+5. 可选：拔插 USB 后屏幕不亮时，按提示抓冷启动日志 `coldboot-log-日期-时间.txt`。
+6. 把这几个 txt 发回来。
+
+macOS / Linux 同一个辅助脚本：`python3 flash_and_log.py /dev/cu.usbmodemXXXX`（只抓日志：加 `--log-only --name perf-log`）。
+
+### 方法二：手动 esptool（v5 写法）
+
+```bat
+python -m esptool --chip esp32c5 -p COM3 erase-flash
+python -m esptool --chip esp32c5 -p COM3 -b 460800 write-flash --flash-mode dio --flash-freq 80m --flash-size 32MB 0x0 kobi-os-fw-r4.3.1-merged.bin
+```
+
+esptool v4 把子命令写成 `erase_flash` / `write_flash`、参数写成 `--flash_mode` / `--flash_freq` / `--flash_size`，其余相同。连不上时：按住 BOOT → 按一下 RESET（或按住 BOOT 再插 USB）→ 松开 BOOT。合并镜像从 0x0 写到资源包末尾，中间空隙填 0xFF。
+
+### 刷完开机应看到（串口）
+
+- `res 分区 0xa60000（5898240 B）已映射`，以及「Kobi OS r4.3.1 已启动 · 字库 ok（16 个）」；
+- 启动阶段 Wi-Fi 驱动之后**没有** `esf_buf_setup_static: alloc eb fail`；各阶段一行内部堆（空闲 / 最大块 / DMA / 最低水位）与 PSRAM 空闲；
+- `App version: r4.3.1`。
+
+### r4.3.1 产物
+
+| 文件 | 说明 |
+|---|---|
+| `kobi-os-fw-r4.3.1-merged.bin` | 合并镜像，0x0 全新安装用（本版唯一烧录方式） |
+| `bootloader.bin` @0x2000、`partition-table.bin` @0x8000、`ota_data_initial.bin` @0xF000、`kobi-os-fw-r4.3.1-app.bin` @0x20000、`kobi-res.bin` @0xA60000 | 分开的 bin（与合并镜像逐字节一致，供 Flash Download Tool 等工具；仍须先全擦） |
+| `flash-and-log.bat` + `flash_and_log.py` | 一键全新安装 + 抓日志 |
+| `kobi_os_fw.bin` + `kobi-ota.json` | OTA 包与正式签名清单（ptab `kobi-pt-r431`，仅供 r4.3.1 之后的版本互升；旧版本会拒绝） |
+| `kobi_os_fw.elf` | 与本次 app 同一次构建，解析崩溃转储用 |
+| `SHA256SUMS.txt` | 校验值（`sha256sum -c SHA256SUMS.txt`，Windows：`certutil -hashfile 文件 SHA256`） |
+
+---
+
+以下是 r4.3 及更早的说明（**历史**；其中分区表、升级脚本、OTA、只刷 app 的内容**不适用于 r4.3.1**，进入下载模式、首次开机配置、配对、BOOT 键等仍适用）。
+
 
 > **r4.3**（2026-12-12）：息屏与夜间（可选）、对话记忆与摘要、人设与称呼、对话记录同步到 App、情绪状态机、崩溃转储回传；设备管理协议 v1.3（`protoMinor:3`，App 1.0.2 照常可用）。改动详见 NOTES.md「r4.3」。
 >

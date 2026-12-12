@@ -27,6 +27,9 @@ for a,b in gaps:
     if any(x!=0xFF for x in m[a:b]): print('间隙非 0xFF',hex(a),hex(b)); ok=False
 print('合并镜像',len(m),'B；全部一致' if ok else '存在不一致'); 
 names=[dst for _,_,dst in parts]+[os.path.basename(merged)]
+# r4.3.1：Windows 一键全新安装 + 抓串口日志脚本（flash-and-log.bat + flash_and_log.py，随烧录包）
+FLASH_TOOLS=['flash-and-log.bat','flash_and_log.py']
+for n in FLASH_TOOLS: shutil.copy(os.path.join(ROOT,'tools','flash',n),os.path.join(D,n))
 CV=os.environ.get('KOBI_CMP_V',V)   # r4.0.1：界面与 r4.0 相同，沿用 compare-r4.0 对照图
 for cp in (f'compare-{CV}.png',f'compare-{CV}-dark.png'):   # r4.2：对照图可选（分数见 sim/scores）
     if os.path.exists(os.path.join(ROOT,cp)): shutil.copy(os.path.join(ROOT,cp),os.path.join(D,cp))
@@ -70,6 +73,12 @@ ESP32-C5 的 Flash cache 只能映射 16 MiB 以内，res 永远映射不上（�
 
 刷完开机串口应看到：res 分区 0xa60000（5898240 B）已映射、「Kobi OS {V} 已启动 · 字库 ok（16 个）」、启动阶段 Wi-Fi 驱动之后没有 esf_buf_setup_static 报错。
 
+Windows 一键（推荐）：解压后双击或在命令行运行  flash-and-log.bat COM3
+   全擦 → 烧 merged.bin → 复位 → 抓 60 秒启动日志 boot-log-日期.txt；
+   接着按提示在设备「设置 › 诊断」打开「串口性能日志」再抓一份 perf-log-日期.txt；可选再抓冷启动日志 coldboot-log-日期.txt。
+   依赖：Python 3.8+，python -m pip install -U "esptool>=5" pyserial（脚本会检查并提示）。
+   macOS / Linux：python3 flash_and_log.py /dev/cu.usbmodemXXXX
+
 校验：sha256sum -c SHA256SUMS.txt
 '''
 open(os.path.join(D,'README-flash.txt'),'w').write(readme)
@@ -77,7 +86,7 @@ open(os.path.join(D,'README-flash.txt'),'w').write(readme)
 import zipfile, json, datetime
 fz=os.path.join(D,f'kobi-os-fw-{V}-flash.zip')
 with zipfile.ZipFile(fz,'w',zipfile.ZIP_DEFLATED) as z:
-    for n in names+['SHA256SUMS.txt','README-flash.txt']: z.write(os.path.join(D,n),n)
+    for n in names+FLASH_TOOLS+['SHA256SUMS.txt','README-flash.txt']: z.write(os.path.join(D,n),n)
     z.write(os.path.join(ROOT,'FLASHING.md'),'FLASHING.md')
 sz=os.path.join(D,f'kobi-fw-{V}-src.zip')
 subprocess.run(['git','-C',ROOT,'archive','--format=zip','-o',sz,'HEAD'],check=True)
@@ -96,8 +105,8 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'app_partition':APP_PART,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/APP_PART,2),'app_limit_92pct':int(APP_PART*.92),
      'res_size':os.path.getsize(os.path.join(D,'kobi-res.bin')),'res_partition':RES_PART,'res_offset':hex(RES_OFF),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','（旧默认）r4.3：息屏与夜间模式（可选，默认关）、对话记忆与上下文摘要、人设与称呼、对话记录同步到 App、情绪状态机（可调可关）、崩溃转储回传（App 下载，脱敏并重算 CRC32）；协议 v1.3；分区表与 r4.2 相同，r4.2→r4.3 可 OTA 或 USB 只刷 app，r4.1 及更早须 USB 刷一次（保数据，勿 erase_flash）'),
-     'protocol':os.environ.get('KOBI_PROTO','API.md §18 + CHANGES-r4.3.md（设备管理协议 v1.3 D3，proto=1 protoMinor=3；App 1.0.2 兼容：0 不兼容 / 3 小差异，与 r4.2 相同）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["未真机验证（暗屏与夜间极暗、触摸唤醒、情绪与气泡手感、对话摘要在真实模型上的效果、真实崩溃写入与 esp-coredump 解析、OTA 拉取与回滚）", "默认 OTA 更新源为私有仓库发布页，设备匿名不可读（docs/OTA.md §1 方案待定）", "拉取通道仍双认（正式 RSA-3072 + 开发 ECDSA），CONFIG_KOBI_OTA_PULL_RELEASE_ONLY 默认关（docs/OTA.md §5）；App 直推仍为开发 ECDSA", "Flash/NVS 加密与 Secure Boot v2 只出路线图", "火山引擎流式 ASR/TTS 未做（整句 HTTP）"]')),
+     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.3.1 热修：res 分区移到 16 MiB 以下（ptab kobi-pt-r431，ota 0x520000×2、res 0xA60000/0x5A0000，必须 USB 全新安装）；Wi-Fi 驱动初始化失败（内部 SRAM：组件与 Wi-Fi .bss 进 PSRAM、静态缓冲减半、IRAM_OPT 关、Wi-Fi 提前初始化）；卡顿（Kobi 光栅化定点化、亮屏 CPU 满频锁、绘制缓冲 40 行）；串口性能日志；冷启动 CH32V003 重试；配网收尾（回执带 ssid/ip、POST /api/v1/wifi/prov/done 与内置网页 /api/prov/ack 关热点、密码长度明确错误）；版本号 r4.3.1'),
+     'protocol':os.environ.get('KOBI_PROTO','API.md + CHANGES-r4.3.1.md（协议仍 v1.3，protoMinor=3；新增 POST /api/v1/wifi/prov/done，纯增量；App 1.0.2 兼容：0 不兼容 / 3 小差异）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["未真机验证（r4.3.1 全部修复：Wi-Fi 驱动初始化、res 映射与字库、卡顿与帧率、冷启动亮屏、配网收尾；以及 r4.3 的息屏/情绪/对话摘要/崩溃转储/OTA 拉取与回滚）", "冷启动黑屏的根因是推测（CH32V003 上电时序），只做了重试加固，待冷启动日志确认", "默认 OTA 更新源为私有仓库发布页，设备匿名不可读（docs/OTA.md §1 方案待定）", "拉取通道仍双认（正式 RSA-3072 + 开发 ECDSA），CONFIG_KOBI_OTA_PULL_RELEASE_ONLY 默认关（docs/OTA.md §5）；App 直推仍为开发 ECDSA", "Flash/NVS 加密与 Secure Boot v2 只出路线图", "火山引擎流式 ASR/TTS 未做（整句 HTTP）"]')),
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
      'upgrade_usb_required':True,'ota_from_previous':False,'ptab':PTAB,'upgrade':f'任何旧版本 → {V}：USB 全新安装（erase-flash 后 0x0 写 kobi-os-fw-{V}-merged.bin）；分区表变化，不能 OTA、不能只刷 app。{V} 之后同分区表的版本可 OTA',
      'ota_manifest':'kobi-ota.json' if os.environ.get('KOBI_OTA_MANIFEST') else None,
