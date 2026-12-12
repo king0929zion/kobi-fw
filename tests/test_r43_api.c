@@ -349,15 +349,32 @@ static void t_app_connected(void)
     g_auth[0] = 0; J("GET", "/api/v1/status", NULL, NULL); CHECK(g_appc == 3, "无令牌 401 不算");
 }
 
+/* r4.3.1 配网收尾：POST /api/v1/wifi/prov/done → 宿主关热点；返回调用时热点是否开着；须鉴权、只认 POST；宿主没实现时 apOpen=false */
+static int g_pd_calls; static bool g_pd_open;
+static bool f_prov_done(void) { g_pd_calls++; bool o = g_pd_open; g_pd_open = false; return o; }
+static void t_prov_done(void)
+{
+    CASE("r4.3.1 配网收尾 /wifi/prov/done");
+    fresh("provdone"); g_now = T0 + 7200; g_pd_calls = 0; g_pd_open = true; cJSON *o = NULL;
+    g_auth[0] = 0; CHECK(J("POST", "/api/v1/wifi/prov/done", NULL, &o) == 401 && g_pd_calls == 0, "未鉴权 401 且不关热点"); cJSON_Delete(o); o = NULL;
+    CHECK(pair("r431-prov-01"), "配对");
+    CHECK(J("GET", "/api/v1/wifi/prov/done", NULL, &o) == 405 && seq(ecode(o), "method_not_allowed") && g_pd_calls == 0, "GET → 405"); cJSON_Delete(o); o = NULL;
+    CHECK(J("POST", "/api/v1/wifi/prov/done", "{}", &o) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(o, "ok")) && cJSON_IsTrue(cJSON_GetObjectItem(o, "apOpen")) && g_pd_calls == 1, "热点开着 → 200 apOpen:true，宿主被调用一次"); cJSON_Delete(o); o = NULL;
+    CHECK(J("POST", "/api/v1/wifi/prov/done", NULL, &o) == 200 && cJSON_IsFalse(cJSON_GetObjectItem(o, "apOpen")) && g_pd_calls == 2, "再调（已关）→ apOpen:false，幂等"); cJSON_Delete(o); o = NULL;
+    HOST.wifi_prov_done = NULL; kapi_init(&HOST);
+    CHECK(J("POST", "/api/v1/wifi/prov/done", NULL, &o) == 200 && cJSON_IsFalse(cJSON_GetObjectItem(o, "apOpen")), "宿主未实现 → 200 apOpen:false"); cJSON_Delete(o);
+    HOST.wifi_prov_done = f_prov_done; kapi_init(&HOST);
+}
+
 int main(void)
 {
     tz("CST-8"); srand(43);
     if (system("mkdir -p build-host/r43")) {}
     cl_init(&g_cl);
     HOST.chatlog = f_chatlog; HOST.chat_open_id = f_open; HOST.coredump = f_coredump; HOST.coredump_raw = f_cdraw; HOST.coredump_erase = f_cderase;
-    HOST.secrets = f_secrets; HOST.power_get = f_power; HOST.mood_get = f_mood; HOST.changed = f_changed; HOST.app_connected = f_appc;
+    HOST.secrets = f_secrets; HOST.power_get = f_power; HOST.mood_get = f_mood; HOST.changed = f_changed; HOST.app_connected = f_appc; HOST.wifi_prov_done = f_prov_done;
     g_now = utc(2026, 12, 9, 4, 0);
-    t_version_settings(); t_chats(); t_coredump(); t_app_connected();
+    t_version_settings(); t_chats(); t_coredump(); t_app_connected(); t_prov_done();
     printf("r4.3 协议验收：通过 %d 项，失败 %d 项\n", passes, fails);
     return fails ? 1 : 0;
 }

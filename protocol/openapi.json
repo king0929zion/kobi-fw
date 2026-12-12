@@ -2474,6 +2474,51 @@
     ]
    }
   },
+  "/api/v1/wifi/prov/done": {
+   "post": {
+    "description": "r4.3.1 配网收尾：App 读到 wifi_connect 回执后调用，设备 3 秒后关配网热点",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          },
+          "apOpen": {
+           "type": "boolean",
+           "description": "调用时热点是否开着"
+          }
+         },
+         "required": [
+          "ok",
+          "apOpen"
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "错误",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/KobiProto"
+     }
+    ]
+   }
+  },
   "/api/v1/wifi/saved/{ssid}": {
    "delete": {
     "parameters": [

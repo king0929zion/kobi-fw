@@ -10,6 +10,7 @@
 | POST | `/api/v1/wifi/scan` | `202 {"scanning":true}`；完成后推 `wifi.scan` 事件 |
 | GET | `/api/v1/wifi/scan` | `{"scanning":bool,"ts","items":[{"ssid","rssi","secure":bool}]}`（仅 2.4/5 GHz，按信号排序，≤ 20） |
 | POST | `/api/v1/wifi/connect` | `{"ssid":"1..32 字节","pass":sealed 或 null(开放网络)}` → `202`；结果推 `wifi.changed` |
+| POST | `/api/v1/wifi/prov/done` | r4.3.1 配网收尾：设备 3 秒后关热点 → `{"ok":true,"apOpen":bool}`（见 §2.1） |
 | DELETE | `/api/v1/wifi/saved/{ssid}` | 忘记已存网络（URL 编码） |
 | GET | `/api/v1/bt` | `{"on":bool,"bonded":[{"name","addr"}]}`（开关本身在 `device.bt`） |
 | DELETE | `/api/v1/bt/bonded/{addr}` | 解除某个蓝牙绑定 |

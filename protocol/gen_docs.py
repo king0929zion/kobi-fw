@@ -57,6 +57,7 @@ def openapi():
         "/api/v1/wifi": {"get": {"responses": ok(A())}, "patch": {"requestBody": J({"type": "object", "properties": {"on": {"type": "boolean"}}}), "responses": ok(A())}},
         "/api/v1/wifi/scan": {"get": {"responses": ok(A())}, "post": {"responses": ok(A(), "202")}},
         "/api/v1/wifi/connect": {"post": {"requestBody": J({"type": "object", "properties": {"ssid": {"type": "string", "minLength": 1, "maxLength": 32}, "pass": {"oneOf": [R("Sealed"), {"type": "null"}]}}, "required": ["ssid"]}), "responses": ok(A(), "202")}},
+        "/api/v1/wifi/prov/done": {"post": {"description": "r4.3.1 配网收尾：App 读到 wifi_connect 回执后调用，设备 3 秒后关配网热点", "responses": ok({"type": "object", "properties": {"ok": {"type": "boolean"}, "apOpen": {"type": "boolean", "description": "调用时热点是否开着"}}, "required": ["ok", "apOpen"]})}},
         "/api/v1/wifi/saved/{ssid}": {"delete": {"parameters": [{"in": "path", "name": "ssid", "required": True, "schema": {"type": "string"}}], "responses": ok()}},
         "/api/v1/bt": {"get": {"responses": ok(A())}},
         "/api/v1/bt/bonded/{addr}": {"delete": {"parameters": [{"in": "path", "name": "addr", "required": True, "schema": {"type": "string"}}], "responses": ok()}},

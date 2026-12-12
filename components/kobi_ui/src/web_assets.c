@@ -18,7 +18,8 @@ const char WEB_PROV_HTML[] =
 "function send(){var b=['ssid','pass','base','model','key','stt'].map(function(k){return k+'='+encodeURIComponent(k=='pass'?document.getElementById(k).value:q(k))}).join('&');"
 "fetch('/api/prov',{method:'POST',headers:{'X-Kobi-Code':q('code'),'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.json()}).then(show).catch(function(){alert('无法连接设备')});poll()}"
 "function show(j){var s=document.getElementById('st');s.style.display='block';if(j.err){s.innerHTML='<b class=bad>'+j.err+'</b>';return}"
-"var h='<b>'+(j.msg||'')+'</b>';(j.steps||[]).forEach(function(t){h+='<div class=r><span>'+t.n+'</span><span class='+(t.s=='通过'?'ok':t.s=='失败'?'bad':'')+'>'+t.s+(t.d?'（'+t.d+'）':'')+'</span></div>'});s.innerHTML=h}"
+"var h='<b>'+(j.msg||'')+'</b>';(j.steps||[]).forEach(function(t){h+='<div class=r><span>'+t.n+'</span><span class='+(t.s=='通过'?'ok':t.s=='失败'?'bad':'')+'>'+t.s+(t.d?'（'+t.d+'）':'')+'</span></div>'});if(j.done&&j.wifiOk)h+='<p>已连上「'+j.ssid+'」，新地址 <b>http://'+j.ip+'</b>（手机回到家里 Wi-Fi 后用这个地址）</p><button onclick=ack()>完成，关闭热点</button>';s.innerHTML=h}"
+"function ack(){fetch('/api/prov/ack',{method:'POST',headers:{'X-Kobi-Code':q('code')}}).then(function(){document.getElementById('st').innerHTML='<b class=ok>热点将在 3 秒后关闭</b>'}).catch(function(){})}"
 "function poll(){setTimeout(function(){fetch('/api/status',{headers:{'X-Kobi-Code':q('code')}}).then(function(r){return r.json()}).then(function(j){show(j);if(!j.done)poll()}).catch(poll)},2000)}"
 "</script></html>";
 

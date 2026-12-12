@@ -427,6 +427,9 @@ def main():
     st, j = req("GET", "/api/v1/wifi"); step("wifi", st, j, 200, lambda j: {"on", "current", "saved"} <= set(j))
     st, j = req("POST", "/api/v1/wifi/connect", {"ssid": "", "pass": None}); step("wifi 空 ssid", st, j, 400)
     st, j = req("POST", "/api/v1/wifi/connect", {"ssid": "X", "pass": {"alg": "ks1", "n": "AAAAAAAAAAAAAAAA", "c": "", "t": "AAAAAAAAAAAAAAAAAAAAAA=="}}); step("wifi 密码解密失败", st, j, 400, lambda j: j["error"]["field"] == "pass")
+    st, j = req("GET", "/api/v1/wifi/prov/done"); step("配网收尾 GET", st, j, 405)
+    st, j = req("POST", "/api/v1/wifi/prov/done", {}); step("配网收尾（无热点）", st, j, 200, lambda j: j["ok"] is True and j["apOpen"] is False)
+    st, j = req("POST", "/api/v1/wifi/prov/done", token=False); step("配网收尾 未鉴权", st, j, 401)
     # 备份 / 恢复
     st, mf = req("GET", "/api/v1/backup"); step("备份清单", st, mf, 200, lambda j: any(f["name"] == "notes.json" for f in j["files"]) and not any("ai.json" == f["name"] for f in j["files"]))
     st, raw, hd = req("GET", "/api/v1/backup/files/notes.json?offset=0&len=65536", raw=True); step("下载 notes.json", st, None, 200)
