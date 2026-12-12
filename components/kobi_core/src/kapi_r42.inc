@@ -95,7 +95,7 @@ static void sp_mirror_active(void);   /* r4.3.2，kapi_r432.inc */
 /* ---------- 语音供应商配置（/data/speech.json） ---------- */
 static void sp_load(kp_speech_t *s) { char p[256]; char *j = kfs_read(dpath(p, sizeof p, "speech.json"), 16 * 1024, NULL, NULL); kp_speech_from_json(s, j); free(j); }
 static bool sp_store(const kp_speech_t *s) { char p[256]; char *j = kp_speech_to_json(s); bool ok = j && kfs_write_str(dpath(p, sizeof p, "speech.json"), j) == KFS_OK; free(j); return ok; }
-static const char *const ASR_ID[] = {"dashscope", "openai", "volc"};
+static const char *const ASR_ID[] = {"dashscope", "openai", "volc", "deepseek"};
 static cJSON *prov_llm_view(ai_cfg_t *c)
 {
     cJSON *o = cJSON_CreateObject(), *it = cJSON_CreateArray();
@@ -121,7 +121,7 @@ static cJSON *prov_speech_view(int kind, const kp_speech_t *s, const ai_cfg_t *a
     cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items");
     cJSON_AddStringToObject(o, "active", ASR_ID[kind == KP_ASR ? H->ext->asr_prov : H->ext->tts_prov]);
     const kp_speech_preset_t *P = kind == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < KP_SPEECH_COUNT; i++) {
         if (!(kind == KP_ASR ? s->a_saved[i] : s->t_saved[i])) continue;
         const kp_speech_cfg_t *c = kind == KP_ASR ? &s->a[i] : &s->t[i];
         cJSON *x = cJSON_CreateObject(); char key[200], kf[16], m[24];
@@ -152,8 +152,8 @@ static cJSON *prov_view(void)
         cJSON_AddStringToObject(x, "kind", kp_api_name(kp_llm_api(AI_PRESETS[i].id, AI_PRESETS[i].base))); cJSON_AddStringToObject(x, "baseUrl", AI_PRESETS[i].base); cJSON_AddStringToObject(x, "model", AI_PRESETS[i].model); cJSON_AddItemToArray(l, x); }
     for (int k = 1; k <= 2; k++) {
         cJSON *a = cJSON_AddArrayToObject(pr, k == KP_ASR ? "asr" : "tts"); const kp_speech_preset_t *P = k == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
-        for (int i = 0; i < 3; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
-            cJSON *f = cJSON_AddArrayToObject(x, "fields"); if (i == 1) cJSON_AddItemToArray(f, cJSON_CreateString("baseUrl")); if (i != 0) cJSON_AddItemToArray(f, cJSON_CreateString("model"));   /* r4.3.2：dashscope 模型走 voice.sttModel / ttsModel */
+        for (int i = 0; i < KP_SPEECH_COUNT; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
+            cJSON *f = cJSON_AddArrayToObject(x, "fields"); if (i == 1) cJSON_AddItemToArray(f, cJSON_CreateString("baseUrl")); if (i != 0 && i != KP_DEEPSEEK) cJSON_AddItemToArray(f, cJSON_CreateString("model"));   /* r4.3.2：dashscope 模型走 voice.sttModel / ttsModel */
             if (k == KP_TTS) cJSON_AddItemToArray(f, cJSON_CreateString("voice")); if (i == 2) cJSON_AddItemToArray(f, cJSON_CreateString("appId")); cJSON_AddItemToArray(f, cJSON_CreateString("key"));
             cJSON_AddStringToObject(x, "model", P[i].model); cJSON_AddStringToObject(x, "voice", P[i].voice); cJSON_AddBoolToObject(x, "streaming", P[i].streaming); cJSON_AddItemToArray(a, x); }
     }
@@ -220,19 +220,21 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     bool *saved = kind == KP_ASR ? &s->a_saved[i] : &s->t_saved[i]; kp_speech_cfg_t *c = kind == KP_ASR ? &s->a[i] : &s->t[i];
     int *act = kind == KP_ASR ? &H->ext->asr_prov : &H->ext->tts_prov;
     if (M(rq, "DELETE")) {
-        if (i == 0) { kp_key_set(kind, id, NULL); }   /* dashscope 只删自己的 Key（之后沿用通义千问的 Key） */
+        if (i == 0 || i == KP_DEEPSEEK) { kp_key_set(kind, id, NULL); }   /* dashscope 只删自己的 Key（之后沿用通义千问的 Key） */
         else if (!*saved) { free(s); err(rs, 404, "not_found", "没有保存这个语音服务商", NULL); return true; }
         else { *saved = false; kp_key_set(kind, id, NULL); const kp_speech_preset_t *P = kind == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
             cpy(c->base, sizeof c->base, P[i].base); cpy(c->model, sizeof c->model, P[i].model); cpy(c->voice, sizeof c->voice, P[i].voice); c->app_id[0] = 0; }
         bool ok = sp_store(s); free(s);
         if (!ok) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
-        if (*act == i && i != 0) { *act = 0; if (H->kv) kapi_ext_save(H->ext, H->kv); sp_mirror_active(); diff_emit("app"); if (H->apply) H->apply("voice"); }
+        if (*act == i && i != 0 && i != KP_DEEPSEEK) { *act = KP_DEEPSEEK; if (H->kv) kapi_ext_save(H->ext, H->kv); sp_mirror_active(); diff_emit("app"); if (H->apply) H->apply("voice"); }
         prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
     }
     if (!M(rq, "PUT")) { free(s); err(rs, 405, "method_not_allowed", "方法不对", NULL); return true; }
     cJSON *b = parse_body(rq, rs, true); if (!b) { free(s); return true; }
     const cJSON *bu = cJSON_GetObjectItem(b, "baseUrl"), *mo = cJSON_GetObjectItem(b, "model"), *vo = cJSON_GetObjectItem(b, "voice"), *ap = cJSON_GetObjectItem(b, "appId"), *ky = cJSON_GetObjectItem(b, "key");
     kerr_t e; bool ok = true; char *k2 = NULL; bool kdel = false;
+    /* Android 1.1.2 sends back the displayed model even on key-only edits. */
+    if (i == KP_DEEPSEEK && mo && (!cJSON_IsString(mo) || strcmp(mo->valuestring,kind==KP_ASR ? "asr":"tts"))) { ok = false; ferr(&e,400,"bad_value","model","DeepSeek 固定接口"); }
     if (bu) { ok = i == 1 && url_ok(bu); if (!ok) ferr(&e, 400, "bad_value", "baseUrl", i == 1 ? "http(s):// 开头，≤ 159" : "这个服务商不能改地址"); else { cpy(c->base, sizeof c->base, bu->valuestring); size_t n = strlen(c->base); while (n && c->base[n - 1] == '/') c->base[--n] = 0; } }
     char o_stt[sizeof H->ext->v_stt], o_tts[sizeof H->ext->v_tts], o_vo[sizeof H->ext->v_voice];
     memcpy(o_stt, H->ext->v_stt, sizeof o_stt); memcpy(o_tts, H->ext->v_tts, sizeof o_tts); memcpy(o_vo, H->ext->v_voice, sizeof o_vo);
@@ -248,7 +250,7 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
         if (kind != KP_TTS) { ok = false; ferr(&e, 400, "bad_value", "voice", "只有 TTS"); }
         else if (i == 0) { ok = false; for (int j = 0; j < 6; j++) if (cJSON_IsString(vo) && !strcmp(vo->valuestring, TTS_V[j])) ok = true;
             if (!ok) ferr(&e, 400, "bad_value", "voice", "dashscope 音色见 capabilities.enums voice.ttsVoice"); else { cpy(H->ext->v_voice, sizeof H->ext->v_voice, vo->valuestring); ds_ext = true; } }
-        else { ok = str_len(vo, 1, 63); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63"); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
+        else { ok = str_len(vo, 1, 63) && (i != KP_DEEPSEEK || !strcmp(vo->valuestring,"stella") || !strcmp(vo->valuestring,"tide")); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63"); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
     }
     if (ok && ap) { ok = i == 2 && str_len(ap, 1, 32); if (!ok) ferr(&e, 400, "bad_value", "appId", "1..32（只有火山引擎）"); else cpy(c->app_id, sizeof c->app_id, ap->valuestring); }
     if (ok && ky) {

@@ -57,7 +57,7 @@ static void sp_cb(int st, const char *body, size_t len, const char *hv, void *ud
     if (st < 0) { finish(false, st == -2 ? "timeout" : "network", st == -2 ? "超时" : "无法连接"); return; }
     kp_speech_t sp; kvui_speech_load(&sp);
     int idx = kp_speech_index(kind, P.id);
-    int api = idx == 2 ? KPA_VOLC : KPA_OPENAI;
+    int api = idx == KP_DEEPSEEK ? KPA_DEEPSEEK : idx == 2 ? KPA_VOLC : KPA_OPENAI;
     ai_err_t e = AE_NONE;
     if (kind == KP_ASR) { char *t = kp_asr_parse(api, st, hv, body ? body : "", &e); free(t); }
     else if (st != 200) e = kp_classify(st, body ? body : "", NULL, 0);
@@ -99,7 +99,7 @@ int r42_provider_test_ex(int kind, const char *id, bool api, ptest_ui_cb_t ui)
         if (!kvui_test_start2(ds_done, &se)) { P.busy = false; rc = se == KV_E_NOCFG ? 412 : 409; }
     } else {
         kp_req_t r; bool ok; char uuid[37]; snprintf(uuid, sizeof uuid, "%08x-0000-4000-8000-%012x", (unsigned)hal_rand(), (unsigned)(hal_rand() & 0xFFFFFF));
-        int api_ = idx == 2 ? KPA_VOLC : KPA_OPENAI;
+        int api_ = idx == KP_DEEPSEEK ? KPA_DEEPSEEK : idx == 2 ? KPA_VOLC : KPA_OPENAI;
         if (kind == KP_ASR) {
             /* 0.5 秒 24 kHz 静音：堆上（PSRAM），不占内部 SRAM 静态区（r4.2 B：曾是 24 KB 静态数组，内部余量掉到 7.6 KB） */
             enum { WAVN = 44 + 24000 };

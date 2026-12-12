@@ -72,7 +72,7 @@ typedef struct {
     char asr_base[160], asr_model[64], asr_app[36], asr_key[200];
     char tts_base[160], tts_model[64], tts_voice[64], tts_app[36], tts_key[200];
 } kv_config_t;
-enum { KV_SP_DASHSCOPE = 0, KV_SP_OPENAI = 1, KV_SP_VOLC = 2 };
+enum { KV_SP_DASHSCOPE = 0, KV_SP_OPENAI = 1, KV_SP_VOLC = 2, KV_SP_DEEPSEEK = 3 };
 
 /* 配置检查：返回 KV_OK 或 KV_E_NOCFG（*what 指出缺什么，便于 UI 显示「未配置」） */
 kv_err_t kv_config_check(const kv_config_t *c, const char **what);
@@ -89,6 +89,7 @@ typedef enum {
     KV_EV_ERROR,          /* err + text：简短原因（不含 Key） */
     KV_EV_WAKE,           /* 唤醒词命中 */
     KV_EV_LEVEL,          /* level：麦克风电平 0..1（约 10 Hz，用于波形） */
+    KV_EV_READ_DONE,
     KV_EV_TEST,           /* 测试按钮结果：err + text */
 } kv_ev_type_t;
 
@@ -128,6 +129,7 @@ void kv_interrupt(void);       /* 点屏/按键打断：停止播放与生成，
 void kv_stop(void);            /* 结束会话（离开页面等） */
 kv_state_t kv_state(void);
 bool kv_busy(void);
+kv_err_t kv_say(const kv_config_t *cfg, const char *text);
 /* 测试按钮：三段式 = 合成一句短语音并播放；实时 = 建会话并等 session.updated。结果走 KV_EV_TEST */
 kv_err_t kv_test(const kv_config_t *cfg);
 

@@ -920,8 +920,14 @@ static bool kva_acq(int t)
 }
 static void kva_rel(void) { xSemaphoreGive(g_audio_mx); }
 static int kva_read(int16_t *b, int n, int t) { (void)t; return esp_codec_dev_read(s_codec, b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
-static int kva_write(const int16_t *b, int n) { return esp_codec_dev_write(s_codec, (void *)b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
-static void kva_pow(bool on) { bsp_board_pa_set(on); }
+static bool amp_ok;
+static int kva_write(const int16_t *b, int n) { return amp_ok && esp_codec_dev_write(s_codec, (void *)b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
+static void kva_pow(bool on)
+{
+    amp_ok = bsp_board_pa_set(on) == ESP_OK;
+    if (!amp_ok) ESP_LOGE(TAG,"PA switch failed");
+    if (on && amp_ok) vTaskDelay(pdMS_TO_TICKS(12));
+}
 void hal_voice_init(void)
 {
     static const kv_audio_ops_t ops = {.acquire = kva_acq, .release = kva_rel, .mic_read = kva_read, .spk_write = kva_write, .spk_power = kva_pow};

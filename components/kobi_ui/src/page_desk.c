@@ -210,7 +210,12 @@ void desk_apply(const char *t, float p)
 {
     if (!KOBI) return;
     if (!strcmp(t, "ai")) {
-        if (s_deco) lv_obj_set_style_opa(s_deco, (lv_opa_t)(LV_CLAMP(0.f, 1 - p * 1.4f, 1.f) * 255), 0);
+        lv_opa_t o = (lv_opa_t)(LV_CLAMP(0.f,1-p*2.f,1.f)*255);
+        /* Only the four corners change. The parent spans the whole display. */
+        if (s_deco) for (uint32_t i=0;i<lv_obj_get_child_count(s_deco);i++) {
+            lv_obj_t *child = lv_obj_get_child(s_deco,i);
+            if (lv_obj_get_style_opa(child,0)!=o) lv_obj_set_style_opa(child,o,0);
+        }
         kobi_set_pos(KOBI, DESK_X + (AI_X - DESK_X) * p, DESK_Y + (AI_Y - DESK_Y) * p, 1 + (AI_S - 1) * p);
         (void)ai_right_obj;
         extern void ai_apply_progress(float p);

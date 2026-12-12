@@ -241,7 +241,9 @@ void kui_start(void)
     /* r4.2 交互还原（docs/INTERACTION-PARITY-r4.2.md §3）：列表惯性按原型 enableDragScroll 每帧 ×0.93 衰减（LVGL 默认每 16 ms 减 10%）；
      * 长按时间按原型 onDrag 默认 480 ms（LVGL 默认 400 ms） */
     for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in))
-        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) { lv_indev_set_scroll_throw(in, 7); lv_indev_set_long_press_time(in, 480); }
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) { lv_indev_set_scroll_throw(in, 7);
+            lv_timer_t *reader = lv_indev_get_read_timer(in);
+            if (reader) lv_timer_set_period(reader,8); lv_indev_set_long_press_time(in, 480); }
     kui_theme_apply(g_set.theme == 1);
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_text_font(scr, F_BODY_M, 0);

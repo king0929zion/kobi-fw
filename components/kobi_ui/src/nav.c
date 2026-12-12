@@ -3,10 +3,14 @@
 #include <string.h>
 #include <math.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #define MAXSTACK 12
 typedef struct {
     const kui_page_def_t *def;
     void *param;
+    lv_obj_t *still;
     lv_obj_t *root;      /* 页面根对象 */
     lv_obj_t *clip;      /* 容器变换时的裁剪容器 */
     nav_via_t via;
@@ -49,7 +53,7 @@ static kanim_t *kanim_start(float from, float to, float vel, float k, float z, v
     kanim_t *a = (kanim_t *)lv_malloc(sizeof(kanim_t));
     a->sp = spring_mk(from, k, z); a->sp.t = to; a->sp.v = vel;
     a->apply = apply; a->done = done; a->ud = ud; a->last = lv_tick_get();
-    apply(from, ud);
+    apply(from, ud); a->last = lv_tick_get();
     a->t = lv_timer_create(kanim_tick, 15, a);
     return a;
 }
@@ -92,14 +96,42 @@ static void sync_system(void)
     bool desk = !strcmp(id, "desktop"), ai = !strcmp(id, "ai");
     lv_obj_set_style_bg_color(s_scr, (desk || ai) ? T.desk_bg : T.bg, 0);
     if (KOBI) {
-        if (desk) { kobi_set_visible(KOBI, true); kobi_set_pos(KOBI, 160, 118, 1); aik_leave(); desk_kobi_set_enabled(!boot_running()); }
-        else if (ai) { kobi_set_visible(KOBI, true); kobi_set_pos(KOBI, 58, 112, .62f * 150 / 136); desk_kobi_set_enabled(false); aik_enter(); }
+        if (desk) { kobi_set_pos(KOBI, 160, 118, 1); kobi_set_visible(KOBI, true); aik_leave(); desk_kobi_set_enabled(!boot_running()); }
+        else if (ai) { kobi_set_pos(KOBI, 58, 112, .62f * 150 / 136); kobi_set_visible(KOBI, true); desk_kobi_set_enabled(false); aik_enter(); }
         else { kobi_set_visible(KOBI, false); desk_kobi_set_enabled(false); aik_leave(); }
     }
 }
 
+/* Keep the original tree and pointer capture alive. Snapshot ownership follows
+ * the overlay through stack entry copies, including gesture cancellation. */
+static void free_still(lv_event_t *ev)
+{
+    lv_draw_buf_t *b = lv_event_get_user_data(ev);
+    lv_image_cache_drop(b);
+    lv_draw_buf_destroy(b);
+}
+static void freeze(entry_t *e)
+{
+    if (!e || !e->root || e->still || e->def->clear) return;
+#ifdef ESP_PLATFORM
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 384*1024) return;
+#endif
+    lv_obj_update_layout(e->root);
+    lv_draw_buf_t *b = lv_snapshot_take(e->root,LV_COLOR_FORMAT_RGB565);
+    if (!b) return;
+    e->still = lv_image_create(e->root);
+    lv_obj_add_flag(e->still,LV_OBJ_FLAG_FLOATING|LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(e->still,LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(e->still,b);
+    lv_obj_add_event_cb(e->still,free_still,LV_EVENT_DELETE,b);
+}
+static void thaw(entry_t *e)
+{
+    if (e->still) { lv_obj_delete(e->still); e->still = NULL; }
+}
 static void mount(entry_t *e)
 {
+    e->still = NULL;
     e->root = lv_obj_create(s_pages);
     lv_obj_remove_style_all(e->root);
     lv_obj_set_size(e->root, KUI_W, KUI_H);
@@ -115,6 +147,7 @@ static void mount(entry_t *e)
 static void unmount(entry_t *e)
 {
     if (!e->root) return;
+    thaw(e);
     if (e->def->destroy) e->def->destroy();
     lv_obj_t *o = e->clip ? e->clip : e->root;
     lv_obj_delete(o);
@@ -131,13 +164,15 @@ static void veil_set(entry_t *e, float a, lv_color_t c)
         lv_obj_set_size(e->veil, KUI_W, KUI_H); lv_obj_set_pos(e->veil, 0, 0);
         lv_obj_add_flag(e->veil, LV_OBJ_FLAG_CLICKABLE);   /* 转场中吃掉点击 */
     }
+    if (lv_obj_get_style_bg_opa(e->veil,0)==o && lv_color_eq(lv_obj_get_style_bg_color(e->veil,0),c)) return;
     lv_obj_set_style_bg_color(e->veil, c, 0);
     lv_obj_set_style_bg_opa(e->veil, o, 0);
-    lv_obj_move_foreground(e->veil);
+    if (lv_obj_get_child(e->root,-1)!=e->veil) lv_obj_move_foreground(e->veil);
 }
 static void clean(entry_t *e)
 {
     if (!e || !e->root) return;
+    thaw(e);
     lv_obj_set_style_translate_x(e->root, 0, 0);
     lv_obj_set_style_translate_y(e->root, 0, 0);
     lv_obj_set_style_opa(e->root, LV_OPA_COVER, 0);
@@ -212,6 +247,7 @@ static void cont_done(void *ud)
             lv_obj_set_pos(c->app->root, 0, 0);
             lv_obj_delete(c->app->clip); c->app->clip = NULL;
         }
+        thaw(c->app);
         unmount(c->base);
     } else {
         unmount(c->app);
@@ -247,6 +283,7 @@ static void go(const kui_page_def_t *def, void *param, nav_via_t via, const lv_a
     mount(e);
     sync_system();
     if (!prev) return;
+    freeze(e);
     if (via == VIA_APP && from) {
         s_cont = (cont_t){e, prev, true, *from, NULL};
         wrap_clip(e, tint, &s_cont.tint);
@@ -278,6 +315,7 @@ void nav_back(void)
     s_dead = cur;
     mount(prev);
     sync_system();
+    freeze(prev);
     if (cur.via == VIA_APP) {
         lv_obj_move_background(prev->root);
         lv_area_t r; lv_color_t tint = cur.tint; bool have = false;
@@ -330,17 +368,16 @@ static void desk_apply_p(float p, void *ud)
 {
     (void)ud;
     D.p = p;
-    /* AI changes scale and needs live rasterization. Other pages translate only. */
-    kobi_cached(KOBI, strcmp(D.tgt->id, "ai") != 0);
+    kobi_cached(KOBI,true);
     desk_apply(D.tgt->id, p);
     lv_obj_t *d = D.desk_e && D.desk_e->root ? D.desk_e->root : NULL;
     lv_obj_t *g = D.tgt_e && D.tgt_e->root ? D.tgt_e->root : NULL;
     if (!strcmp(D.tgt->id, "apps")) {
-        if (d) lv_obj_set_style_translate_x(d, (int32_t)(p * 320), 0);
-        if (g) lv_obj_set_style_translate_x(g, (int32_t)((p - 1) * 320), 0);
+        if (d) lv_obj_set_style_translate_x(d, lroundf(p * 320), 0);
+        if (g) lv_obj_set_style_translate_x(g, lroundf(p * 320) - 320, 0);
     } else if (!strcmp(D.tgt->id, "control")) {
-        if (d) lv_obj_set_style_translate_y(d, (int32_t)(-p * 240), 0);
-        if (g) lv_obj_set_style_translate_y(g, (int32_t)((1 - p) * 240), 0);
+        if (d) lv_obj_set_style_translate_y(d, -lroundf(p * 240), 0);
+        if (g) lv_obj_set_style_translate_y(g, 240 - lroundf(p * 240), 0);
     }
 }
 void nav_desk_begin(const char *target)
@@ -355,7 +392,7 @@ void nav_desk_begin(const char *target)
     tgt.def = def; tgt.via = VIA_DESK;
     mount(&tgt);
     D.tgt_e = &tgt;
-    kobi_set_visible(KOBI, true);
+    freeze(&tgt);
     desk_kobi_set_enabled(false);
     lv_obj_set_style_bg_color(s_scr, T.desk_bg, 0);
     desk_apply_p(0, NULL);
@@ -420,7 +457,8 @@ void nav_desk_back_drag(int phase, float dy, float vy)
         D.tgt = cur->def; D.tgt_e = cur; D.desk_e = prev; D.back_mode = true;
         mount(prev);
         lv_obj_move_background(prev->root);
-        kobi_set_visible(KOBI, true);
+        freeze(cur);
+        if (strcmp(cur->def->id,"ai")) kobi_set_visible(KOBI,true);
         lv_obj_set_style_bg_color(s_scr, T.desk_bg, 0);
         desk_apply_p(1, NULL);
         pb = 1;

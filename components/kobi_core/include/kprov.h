@@ -16,13 +16,14 @@ extern "C" {
 #endif
 
 typedef enum { KP_LLM = 0, KP_ASR = 1, KP_TTS = 2 } kp_kind_t;
-typedef enum { KPA_OPENAI = 0, KPA_ANTHROPIC = 1, KPA_GEMINI = 2, KPA_DASHSCOPE = 3, KPA_VOLC = 4 } kp_api_t;
+typedef enum { KPA_OPENAI = 0, KPA_ANTHROPIC = 1, KPA_GEMINI = 2, KPA_DASHSCOPE = 3, KPA_VOLC = 4, KPA_DEEPSEEK = 5 } kp_api_t;
 
 /* ---------- 预设 ---------- */
 int  kp_llm_api(const char *preset, const char *base);    /* 预设 → KPA_*（custom 按 baseUrl 猜：anthropic.com → A，googleapis → G，其余 O） */
 const char *kp_api_name(int api);                         /* openai / anthropic / gemini / dashscope / volc */
 /* 语音预设 */
 typedef struct { const char *id, *name; uint8_t api; const char *base, *model, *voice; bool need_app_id, streaming; } kp_speech_preset_t;
+enum { KP_DEEPSEEK = 3, KP_SPEECH_COUNT = 4 };
 extern const kp_speech_preset_t KP_ASR_PRESETS[], KP_TTS_PRESETS[];
 extern const int KP_ASR_N, KP_TTS_N;
 const kp_speech_preset_t *kp_speech_preset(int kind, const char *id);
@@ -38,9 +39,9 @@ void kp_mask(const char *key, char *out, size_t cap);         /* sk-…abcd；�
 /* ---------- 语音供应商配置（/data/speech.json，不含 Key） ---------- */
 typedef struct { char base[160]; char model[64]; char voice[64]; char app_id[36]; } kp_speech_cfg_t;
 typedef struct {
-    char asr[12], tts[12];                       /* 当前：dashscope / openai / volc */
-    kp_speech_cfg_t a[3], t[3];                  /* 下标同 KP_ASR_PRESETS / KP_TTS_PRESETS */
-    bool a_saved[3], t_saved[3];
+    char asr[12], tts[12];                       /* 当前：dashscope / openai / volc / deepseek */
+    kp_speech_cfg_t a[KP_SPEECH_COUNT], t[KP_SPEECH_COUNT];                  /* 下标同 KP_ASR_PRESETS / KP_TTS_PRESETS */
+    bool a_saved[KP_SPEECH_COUNT], t_saved[KP_SPEECH_COUNT];
 } kp_speech_t;
 void  kp_speech_defaults(kp_speech_t *s);
 char *kp_speech_to_json(const kp_speech_t *s);
@@ -56,7 +57,7 @@ typedef struct { int mode; const char *stt_model, *tts_model, *tts_voice, *rt_mo
 const char *kp_voice_missing(const kp_voice_sel_t *v, const kp_speech_t *s, const ai_cfg_t *ai);
 bool kp_ds_key(const ai_cfg_t *ai, char *out, size_t cap);   /* 百炼 Key：dashscope 自己的（ASR → TTS）优先，否则沿用 LLM 通义的 */
 const char *kp_voice_missing_text(const char *missing);       /* 给人看的中文：百炼 Key / 对话模型 / 识别服务 / 合成服务 / 实时模型 */
-const char *kp_speech_id(int kind, int idx);                  /* 0..2 → dashscope / openai / volc；越界 dashscope */
+const char *kp_speech_id(int kind, int idx);                  /* 0..3 → dashscope / openai / volc / deepseek；越界 dashscope */
 
 /* ---------- 迁移（r4.1 → r4.2）：ai.json 里的明文 Key 搬进 NVS，并返回需要重写 ai.json ---------- */
 /* ai_cfg_from_json 读到 key 时会留在内存里；本函数把每个非空 key 写进 NVS，返回搬了几个（调用方随后用不含 Key 的格式重写 ai.json） */

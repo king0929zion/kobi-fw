@@ -47,7 +47,7 @@ static void fld_done(const char *t, void *ud)
     switch (s_fld) {
     case SF_BASE: snprintf(c->base, sizeof c->base, "%s", a); break;
     case SF_MODEL: snprintf(c->model, sizeof c->model, "%s", a); break;
-    case SF_VOICE: snprintf(c->voice, sizeof c->voice, "%s", a); break;
+    case SF_VOICE: if (S->sel == KP_DEEPSEEK && strcmp(a,"tide") && strcmp(a,"stella")) { kui_toast("请填 stella 或 tide"); return; } snprintf(c->voice, sizeof c->voice, "%s", a); break;
     case SF_APP: snprintf(c->app_id, sizeof c->app_id, "%s", a); break;
     default: if (*a) { snprintf(S->key, sizeof S->key, "%s", a); S->key_clear = false; } break;
     }
@@ -98,19 +98,19 @@ static void sp_draw(void)
     lv_obj_add_flag(hs, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(hs, LV_DIR_HOR); lv_obj_set_scrollbar_mode(hs, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_flex_flow(hs, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(hs, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(hs, 6, 0);
-    for (int i = 0; i < 3; i++) kui_chip(hs, pre(S->kind, i)->name, i == S->sel, chip_cb, (void *)(intptr_t)i);
+    for (int i = 0; i < KP_SPEECH_COUNT; i++) kui_chip(hs, pre(S->kind, i)->name, i == S->sel, chip_cb, (void *)(intptr_t)i);
     const kp_speech_preset_t *p = pre(S->kind, S->sel);
     kp_speech_cfg_t *c = cur();
     if (S->sel == 1) field("接口地址", c->base, "https://…/v1", SF_BASE);
-    if (S->sel != 0) field(S->sel == 2 && S->kind == KP_TTS ? "集群" : S->sel == 2 ? "资源 ID" : "模型", c->model, NULL, SF_MODEL);
-    if (S->kind == KP_TTS && S->sel != 0) field("音色", c->voice, S->sel == 1 ? "alloy" : "zh_female_…", SF_VOICE);
+    if (S->sel != 0 && S->sel != KP_DEEPSEEK) field(S->sel == 2 && S->kind == KP_TTS ? "集群" : S->sel == 2 ? "资源 ID" : "模型", c->model, NULL, SF_MODEL);
+    if (S->kind == KP_TTS && S->sel != 0) field("音色", c->voice, S->sel == KP_DEEPSEEK ? "stella / tide" : S->sel == 1 ? "alloy" : "zh_female_…", SF_VOICE);
     if (p->need_app_id) field("App ID", c->app_id, NULL, SF_APP);
     char shown[64] = "";
     if (S->key[0]) kp_mask(S->key, shown, sizeof shown);
     else { char k[200]; if (kp_key_get(S->kind, p->id, k, sizeof k) && k[0]) kp_mask(k, shown, sizeof shown); memset(k, 0, sizeof k); }
     const char *ph = S->sel == 0 ? "未填写（沿用通义千问的 Key）" : "未填写";
     kui_field(S->body, S->sel == 2 ? "Access Token" : "API Key", shown[0] ? shown : ph, !shown[0], shown[0] ? "清除" : NULL, fld_cb, (void *)(intptr_t)SF_KEY, shown[0] ? clear_key : NULL);
-    const char *hint = S->sel == 0 ? "通义（百炼）WebSocket 流式：边说边识别、边生成边合成，延迟最低。"
+    const char *hint = S->sel == KP_DEEPSEEK ? "默认沿用官方 DeepSeek 对话 Key。音色 stella 女声、tide 男声。" : S->sel == 0 ? "通义（百炼）WebSocket 流式：边说边识别、边生成边合成，延迟最低。"
                      : S->sel == 1 ? (S->kind == KP_ASR ? "整句上传（说完再识别），适用于 OpenAI、硅基流动等兼容接口。" : "按句合成，24 kHz PCM 边收边播。")
                      : (S->kind == KP_ASR ? "火山引擎大模型录音文件极速版，整句识别，比流式慢 0.5–1.5 秒。" : "火山引擎语音合成 HTTP 接口，按句合成。");
     lv_obj_t *hl = kui_label(S->body, hint, F_BODY_S, T.on_surface_var);

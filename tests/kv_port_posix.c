@@ -19,6 +19,8 @@ struct kv_conn { int fd; };
 static kv_conn_t *p_open(const char *host, int port, bool tls, int timeout_ms)
 {
     (void)timeout_ms;
+    extern int mock_port;
+    if (tls && !strcmp(host,"api.deepseek.com")) { host="127.0.0.1"; port=mock_port; tls=false; }
     if (tls) return NULL;        /* 主机测试只连本地 mock */
     struct addrinfo hints = {0}, *res; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
     char ps[8]; snprintf(ps, sizeof ps, "%d", port);
@@ -70,7 +72,8 @@ static int p_mic(int16_t *b, int n, int t)
     usleep((useconds_t)(n * 1000000LL / 24000 / g_mic_speed));
     return n;
 }
-static int p_spk(const int16_t *b, int n) { (void)b; g_spk_samples += n; g_spk_writes++; usleep((useconds_t)(n * 1000000LL / 24000 / g_speed)); return n; }
+volatile int fail_spk;
+static int p_spk(const int16_t *b, int n) { (void)b; if (fail_spk) return -1; g_spk_samples += n; g_spk_writes++; usleep((useconds_t)(n * 1000000LL / 24000 / g_speed)); return n; }
 static void p_pow(bool on) { if (on && !g_spk_power_on) g_spk_power_cycles++; g_spk_power_on = on; }
 static uint32_t p_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000); }
 static void p_sleep(int ms) { usleep((useconds_t)ms * 1000); }

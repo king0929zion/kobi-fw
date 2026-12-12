@@ -46,8 +46,8 @@ AUDIT light-44-update: 对象 15 个，阴影/描边违规 0 处
 AUDIT light-45-keyboard: 对象 98 个，阴影/描边违规 0 处
 AUDIT light-46-kbpw: 对象 98 个，阴影/描边违规 0 处
 AUDIT light-47-city: 对象 56 个，阴影/描边违规 0 处
-AUDIT light-voicechat-nocfg: 对象 67 个，阴影/描边违规 0 处
-AUDIT light-voicechat: 对象 67 个，阴影/描边违规 0 处
+AUDIT light-voicechat-nocfg: 对象 48 个，阴影/描边违规 0 处
+AUDIT light-voicechat: 对象 48 个，阴影/描边违规 0 处
 AUDIT light-voicechat-rt: 对象 62 个，阴影/描边违规 0 处
 AUDIT light-ai-voice-listen: 对象 38 个，阴影/描边违规 0 处
 AUDIT light-ai-voice-think: 对象 35 个，阴影/描边违规 0 处
@@ -122,8 +122,8 @@ AUDIT dark-44-update: 对象 15 个，阴影/描边违规 0 处
 AUDIT dark-45-keyboard: 对象 98 个，阴影/描边违规 0 处
 AUDIT dark-46-kbpw: 对象 98 个，阴影/描边违规 0 处
 AUDIT dark-47-city: 对象 56 个，阴影/描边违规 0 处
-AUDIT dark-voicechat-nocfg: 对象 67 个，阴影/描边违规 0 处
-AUDIT dark-voicechat: 对象 67 个，阴影/描边违规 0 处
+AUDIT dark-voicechat-nocfg: 对象 48 个，阴影/描边违规 0 处
+AUDIT dark-voicechat: 对象 48 个，阴影/描边违规 0 处
 AUDIT dark-voicechat-rt: 对象 62 个，阴影/描边违规 0 处
 AUDIT dark-ai-voice-listen: 对象 40 个，阴影/描边违规 0 处
 AUDIT dark-ai-voice-think: 对象 37 个，阴影/描边违规 0 处
@@ -151,12 +151,12 @@ AUDIT dark-overlay-banner: 对象 35 个，阴影/描边违规 0 处
 AUDIT dark-keyboard-open: 对象 102 个，阴影/描边违规 0 处
 AUDIT dark-keyboard-pinyin: 对象 152 个，阴影/描边违规 0 处
 AUDIT dark-after-home: 对象 17 个，阴影/描边违规 0 处
-FPS desktop-idle: 1000 ms 内刷新 38 帧（LVGL 定时 38.0 fps），送屏 10465 像素/帧，主机渲染 0.25 ms/帧
-FPS desk-to-apps: 600 ms 内刷新 16 帧（LVGL 定时 26.7 fps），送屏 75600 像素/帧，主机渲染 0.56 ms/帧
-FPS sub-transition-in: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 76800 像素/帧，主机渲染 1.07 ms/帧
-FPS sub-transition-back: 600 ms 内刷新 27 帧（LVGL 定时 45.0 fps），送屏 53736 像素/帧，主机渲染 0.53 ms/帧
-FPS keyboard-slide-in: 500 ms 内刷新 27 帧（LVGL 定时 54.0 fps），送屏 47833 像素/帧，主机渲染 0.66 ms/帧
-FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 1.71 ms/帧
-FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.86 ms/帧
-FPS timer-running: 1000 ms 内刷新 32 帧（LVGL 定时 32.0 fps），送屏 24336 像素/帧，主机渲染 0.76 ms/帧
-FPS desk-to-ai: 600 ms 内刷新 26 帧（LVGL 定时 43.3 fps），送屏 51462 像素/帧，主机渲染 0.80 ms/帧
+FPS desktop-idle: 1000 ms 内刷新 38 帧（LVGL 定时 38.0 fps），送屏 10600 像素/帧，主机渲染 0.49 ms/帧
+FPS desk-to-apps: 600 ms 内刷新 16 帧（LVGL 定时 26.7 fps），送屏 75555 像素/帧，主机渲染 0.85 ms/帧
+FPS sub-transition-in: 600 ms 内刷新 17 帧（LVGL 定时 28.3 fps），送屏 76800 像素/帧，主机渲染 1.17 ms/帧
+FPS sub-transition-back: 600 ms 内刷新 27 帧（LVGL 定时 45.0 fps），送屏 53665 像素/帧，主机渲染 0.78 ms/帧
+FPS keyboard-slide-in: 500 ms 内刷新 27 帧（LVGL 定时 54.0 fps），送屏 47762 像素/帧，主机渲染 0.84 ms/帧
+FPS dialog-pop: 500 ms 内刷新 24 帧（LVGL 定时 48.0 fps），送屏 76800 像素/帧，主机渲染 1.19 ms/帧
+FPS menu-pop: 500 ms 内刷新 13 帧（LVGL 定时 26.0 fps），送屏 16182 像素/帧，主机渲染 0.33 ms/帧
+FPS timer-running: 1000 ms 内刷新 32 帧（LVGL 定时 32.0 fps），送屏 24336 像素/帧，主机渲染 0.46 ms/帧
+FPS desk-to-ai: 600 ms 内刷新 26 帧（LVGL 定时 43.3 fps），送屏 38122 像素/帧，主机渲染 0.41 ms/帧

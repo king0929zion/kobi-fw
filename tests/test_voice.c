@@ -17,6 +17,7 @@ extern char g_log[];
 static int g_pass, g_fail;
 #define CHECK(c, ...) do { if (c) g_pass++; else { g_fail++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static const char *MOCKLOG = "/tmp/kvmock.log";
+int mock_port;
 static int PORT = 18765;
 
 /* ---------------- 事件记录 ---------------- */
@@ -49,6 +50,7 @@ static void on_event(const kv_event_t *e, void *ud)
     case KV_EV_ERROR: last_err = e->err; n_err++; snprintf(err_text, sizeof err_text, "%s", kv_err_text(e->err)); break;
     case KV_EV_WAKE: n_wake++; break;
     case KV_EV_LEVEL: n_level++; break;
+    case KV_EV_READ_DONE:
     case KV_EV_TEST: test_err = e->err; n_test++; snprintf(test_text, sizeof test_text, "%s", e->err ? kv_err_text(e->err) : "OK"); break;
     }
     pthread_mutex_unlock(&emx);
@@ -277,6 +279,7 @@ static void e2e(void)
     /* r4.2：识别 / 合成走 HTTP 供应商（OpenAI 兼容、火山），对话仍走 mock chat；三种 ASR × 三种 TTS 的关键组合 */
     {
         static const struct { int asr, tts; const char *name; } COMBO[] = {
+            {KV_SP_DEEPSEEK,KV_SP_DEEPSEEK,"DeepSeek ASR and TTS"},
             {KV_SP_OPENAI, KV_SP_OPENAI, "asr openai + tts openai"}, {KV_SP_VOLC, KV_SP_VOLC, "asr volc + tts volc"},
             {KV_SP_OPENAI, KV_SP_DASHSCOPE, "asr openai + tts dashscope"}, {KV_SP_DASHSCOPE, KV_SP_OPENAI, "asr dashscope + tts openai"},
             {KV_SP_VOLC, KV_SP_OPENAI, "asr volc + tts openai"}, {KV_SP_DASHSCOPE, KV_SP_VOLC, "asr dashscope + tts volc"},
@@ -290,7 +293,7 @@ static void e2e(void)
             snprintf(c.asr_app, sizeof c.asr_app, "app123"); snprintf(c.asr_key, sizeof c.asr_key, "%s", c.asr_api == KV_SP_VOLC ? "vk-ok" : "sk-ok");
             snprintf(c.tts_base, sizeof c.tts_base, "http://127.0.0.1:%d%s", PORT, c.tts_api == KV_SP_OPENAI ? "/v1" : "");
             snprintf(c.tts_model, sizeof c.tts_model, "%s", c.tts_api == KV_SP_OPENAI ? "tts-1" : "volcano_tts");
-            snprintf(c.tts_voice, sizeof c.tts_voice, "%s", c.tts_api == KV_SP_OPENAI ? "alloy" : "zh_female_cancan_mars_bigtts");
+            snprintf(c.tts_voice, sizeof c.tts_voice, "%s", c.tts_api == KV_SP_DEEPSEEK ? "stella" : c.tts_api == KV_SP_OPENAI ? "alloy" : "zh_female_cancan_mars_bigtts");
             snprintf(c.tts_app, sizeof c.tts_app, "app123"); snprintf(c.tts_key, sizeof c.tts_key, "%s", c.tts_api == KV_SP_VOLC ? "vk-ok" : "sk-ok");
             if (c.asr_api != KV_SP_DASHSCOPE && c.tts_api != KV_SP_DASHSCOPE) c.ds_key[0] = 0;   /* 都不用百炼：不需要它的 Key */
             CHECK(kv_config_check(&c, NULL) == KV_OK, "配置齐全");
@@ -299,8 +302,8 @@ static void e2e(void)
             CHECK(!strcmp(user_final, "你好，我知道了"), "识别 '%s'", user_final);
             CHECK(!strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？") && ai_done_err == KV_OK, "回答 '%s' err=%d", ai_done, ai_done_err);
             CHECK(g_spk_samples >= 24000 * 3 / 10, "播放了 %ld 样本", g_spk_samples);
-            const char *an = c.asr_api == KV_SP_OPENAI ? "oa-asr model=whisper-1" : c.asr_api == KV_SP_VOLC ? "volc-asr app=app123" : "asr audio bytes=";
-            const char *tn = c.tts_api == KV_SP_OPENAI ? "oa-tts text=" : c.tts_api == KV_SP_VOLC ? "volc-tts text=" : "tts text=";
+            const char *an = c.asr_api == KV_SP_DEEPSEEK ? "deepseek-asr" : c.asr_api == KV_SP_OPENAI ? "oa-asr model=whisper-1" : c.asr_api == KV_SP_VOLC ? "volc-asr app=app123" : "asr audio bytes=";
+            const char *tn = c.tts_api == KV_SP_DEEPSEEK ? "deepseek-tts" : c.tts_api == KV_SP_OPENAI ? "oa-tts text=" : c.tts_api == KV_SP_VOLC ? "volc-tts text=" : "tts text=";
             CHECK(mock_count(an, NULL) >= 1, "识别请求到了正确的供应商（%s：%d）", an, mock_count(an, NULL));
             CHECK(mock_count(tn, NULL) >= 2, "合成按句请求到正确的供应商（%s：%d）", tn, mock_count(tn, NULL));
             CHECK(n_err == 0, "errs %d", n_err);
@@ -441,6 +444,13 @@ static void e2e(void)
     CHECK(wait_idle(3000), "stopped");
     g_speed = 20;
 
+    scen("reply audio");
+    c = cfg("sk-ok", "", KV_MODE_PIPE);
+    CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_idle(10000) && n_test==1 && test_err==KV_OK && g_spk_samples>0,"text reply played");
+    scen("speaker error");
+    extern volatile int fail_spk; fail_spk=1;
+    CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_idle(10000) && n_test==1 && test_err==KV_E_AUDIO && !g_spk_samples,"write failure surfaced");
+    fail_spk=0;
     scen("test button");
     c = cfg("sk-ok", "", KV_MODE_PIPE);
     kv_test(&c); CHECK(wait_idle(10000), "done");
@@ -468,7 +478,7 @@ static void e2e(void)
 int main(int argc, char **argv)
 {
     if (argc > 1) PORT = atoi(argv[1]);
-    srand(1);
+    mock_port=PORT; srand(1);
     kv_set_os(&KV_POSIX);
     kv_host_t h = {.on_event = on_event, .tool_exec = tool_exec, .build_msgs = build_msgs};
     if (!kv_init(&h)) { printf("init failed\n"); return 1; }

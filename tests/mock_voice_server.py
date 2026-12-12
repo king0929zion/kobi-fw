@@ -239,6 +239,15 @@ def http_json(c, code, obj, extra=b''):
     b = json.dumps(obj, ensure_ascii=False).encode()
     c.sendall(b'HTTP/1.1 %d X\r\nContent-Type: application/json\r\n' % code + extra + b'Content-Length: %d\r\n\r\n' % len(b) + b)
 def handle_http_speech(c, path, hdr, body, key):
+    if path == '/v1/tools/asr':
+        if b'name="file"' not in body or b'RIFF' not in body or b'name="model"' in body: violation('deepseek asr fields')
+        log('deepseek-asr'); http_json(c,200,{'text':'你好，我知道了','duration_ms':1000}); return
+    if path == '/v1/tools/tts':
+        j = json.loads(body)
+        if j.get('voice_id')!='stella' or j.get('format')!='pcm' or not j.get('text'): violation('deepseek tts body')
+        log('deepseek-tts')
+        body=json.dumps({'input':j['text'],'model':'test','response_format':'pcm'}).encode()
+        path='/audio/speech'
     if path.endswith('/audio/transcriptions'):
         ct = hdr.get('content-type', '')
         if not ct.startswith('multipart/form-data; boundary='): violation('asr multipart content-type ' + ct)
@@ -306,7 +315,7 @@ def client(c):
                 if not model: violation('realtime model query missing')
                 handle_realtime(c, buf, key, model)
             else: violation('unknown ws path ' + path)
-        elif method == 'POST' and (path.endswith('/audio/transcriptions') or path.endswith('/audio/speech') or volc):
+        elif method == 'POST' and (path.endswith('/audio/transcriptions') or path.endswith('/audio/speech') or path.startswith('/v1/tools/') or volc):
             n = int(hdr.get('content-length', '0'))
             while len(buf[0]) < n:
                 d = c.recv(65536)

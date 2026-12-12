@@ -45,7 +45,7 @@ t = sign(base, ['rel']); t['channel'] = 'beta'; put('m_tamper_chan.json', t)
 t = sign(base, ['rel']); s = t['sigs'][0]['sig']; t['sigs'][0]['sig'] = s[:10] + ('A' if s[10] != 'A' else 'B') + s[11:]; put('m_badsig.json', t)
 t = sign(base, ['rel']); t['sigs'][0]['alg'] = 'ecdsa-p256'; put('m_algswap.json', t)    # 正式签名冒充开发签名
 put('m_old.json', sign(dict(base, version='r4.3'), ['rel']))   # r4.3.1 固件：更旧
-put('m_same.json', sign(dict(base, version='r4.3.2'), ['rel']))   # 同版本（KOBI_FW_VERSION）
+put('m_same.json', sign(dict(base, version='r4.3.3'), ['rel']))   # 同版本（KOBI_FW_VERSION）
 put('m_secure0.json', sign(dict(base, secureVersion=0), ['rel']))
 put('m_ptab.json', sign(dict(base, ptab='kobi-pt-r41'), ['rel']))
 put('m_board.json', sign(dict(base, board='esp32s3-box'), ['rel']))

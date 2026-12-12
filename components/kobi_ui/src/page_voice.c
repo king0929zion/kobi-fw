@@ -111,8 +111,8 @@ bool kvui_build_cfg(kv_config_t *c)
     if (sp) {
         kvui_speech_load(sp);
         int ai = kp_speech_index(KP_ASR, sp->asr), ti = kp_speech_index(KP_TTS, sp->tts);
-        c->asr_api = ai == 1 ? KV_SP_OPENAI : ai == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
-        c->tts_api = ti == 1 ? KV_SP_OPENAI : ti == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
+        c->asr_api = ai == KP_DEEPSEEK ? KV_SP_DEEPSEEK : ai == 1 ? KV_SP_OPENAI : ai == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
+        c->tts_api = ti == KP_DEEPSEEK ? KV_SP_DEEPSEEK : ti == 1 ? KV_SP_OPENAI : ti == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
         char kf[16];
         if (ai > 0) { const kp_speech_cfg_t *x = &sp->a[ai]; kp_speech_ready(sp, &g_ai, KP_ASR, sp->asr, c->asr_key, sizeof c->asr_key, kf, sizeof kf);
             snprintf(c->asr_base, sizeof c->asr_base, "%s", x->base); snprintf(c->asr_model, sizeof c->asr_model, "%s", x->model); snprintf(c->asr_app, sizeof c->asr_app, "%s", x->app_id); }
@@ -133,6 +133,17 @@ bool kvui_build_cfg(kv_config_t *c)
     return kv_config_check(c, NULL) == KV_OK;
 }
 static void cfg_wipe(kv_config_t *c) { volatile char *p = (volatile char *)c; for (size_t i = 0; i < sizeof *c; i++) p[i] = 0; }
+kv_err_t kvui_say(const char *text)
+{
+    if (!s_kv_ok) return KV_E_AUDIO;
+    kv_config_t *cfg = malloc(sizeof *cfg);
+    if (!cfg) return KV_E_MEM;
+    kvui_build_cfg(cfg);
+    cfg->set.mode = KV_MODE_PIPE;
+    kv_err_t err = kv_say(cfg, text);
+    cfg_wipe(cfg); free(cfg);
+    return err;
+}
 kv_err_t kvui_start(bool ptt)
 {
     if (!s_kv_ok) return KV_E_AUDIO;

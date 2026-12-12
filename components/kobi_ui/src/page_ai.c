@@ -24,10 +24,11 @@ static int s_gen_idx = -1;           /* 正在生成的消息 */
 static char *s_raw;                  /* 原始流（含情绪标记） */
 static size_t s_raw_len;
 static bool s_gen_voice;
-static int s_said;                   /* 已送去播报的位置 */
+                   /* 已送去播报的位置 */
 static char s_listen[160];
 /* 12：TTS 队列（按成功入队位置续读；停止时代次 +1 使旧回调失效） */
-static tq_t s_tq; static bool s_speaking;
+static bool s_speaking;
+static lv_obj_t *s_partial, *s_interrupt;
 static lv_obj_t *s_live;             /* 06：正在生成的那条回复的文字标签，增量只更新它 */
 static lv_timer_t *s_flush;
 
@@ -110,8 +111,9 @@ static msg_t *push(bool ai, const char *text)
 static void render(void)
 {
     if (!s_right) return;
-    s_live = NULL;
-    bool stick = lv_obj_get_scroll_bottom(s_right) < 24;
+    s_partial = s_live = NULL;
+    bool stick = !lv_obj_is_scrolling(s_right) && lv_obj_get_scroll_bottom(s_right) < 24;
+    int old_y = lv_obj_get_scroll_y(s_right);
     lv_obj_clean(s_right);
     for (int i = 0; i < NM; i++) {
         msg_t *m = &M[i];
@@ -185,10 +187,10 @@ static void render(void)
         lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 0);
         lv_obj_set_style_bg_color(b, T.sc_high, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(b, 14, 0); lv_obj_set_style_pad_hor(b, 10, 0); lv_obj_set_style_pad_ver(b, 6, 0);
-        kui_label(b, s_listen[0] ? s_listen : "正在听…", &kobi_font_r12, T.on_surface_var);
+        s_partial = kui_label(b, s_listen[0] ? s_listen : "正在听…", &kobi_font_r12, T.on_surface_var);
     }
     lv_obj_update_layout(s_right);
-    if (stick) lv_obj_scroll_to_y(s_right, LV_COORD_MAX, LV_ANIM_OFF);
+    lv_obj_scroll_to_y(s_right, stick ? LV_COORD_MAX : old_y, LV_ANIM_OFF);
     if (s_play_ic) kui_icon_set(s_play_ic, s_speaking ? "pause" : "play", 20);
     if (s_tag) {
         extern const char *ai_voice_hint(void);
@@ -202,7 +204,7 @@ static void flush_cb(lv_timer_t *t)
     (void)t; s_flush = NULL;
     if (s_gen_idx < 0 || s_gen_idx >= NM) return;
     if (!s_live) { render(); return; }
-    bool stick = lv_obj_get_scroll_bottom(s_right) < 24;
+    bool stick = !lv_obj_is_scrolling(s_right) && lv_obj_get_scroll_bottom(s_right) < 24;
     msg_t *m = &M[s_gen_idx];
     kui_label_safe_text(s_live, m->text[0] ? m->text : (m->thinking ? "思考中…" : ""));
     if (stick) { lv_obj_update_layout(s_right); lv_obj_scroll_to_y(s_right, LV_COORD_MAX, LV_ANIM_OFF); }
@@ -219,51 +221,22 @@ static bool voice_cfg(bool tts, hal_ai_cfg_t *c)
     kui_ai_load();
     return ai_voice_resolve(&g_ai, tts ? &g_ai.tts : &g_ai.stt, c->base, sizeof c->base, c->key, sizeof c->key, c->model, sizeof c->model);
 }
-static void next_speak(void);
-static void tts_stop_all(void);
-static void tts_done(bool ok, const char *msg, void *ud)
-{
-    (void)ok; (void)msg;
-    if (!tq_done_valid(&s_tq, (uint32_t)(uintptr_t)ud)) return;   /* 打断后的旧回调不推动新队列 */
-    s_speaking = false; next_speak();
-}
-static void on_visible_text(void);
-static void next_speak(void)
-{
-    if (s_gen_idx >= 0 && s_gen_idx < NM) on_visible_text();   /* 队列腾出位置后，继续把未入队的句子补进去 */
-    char *t = tq_pop(&s_tq);
-    if (!t) {
-        s_speaking = false;
-        if (ST == S_SPEAK) ST = s_req >= 0 ? S_REPLY : S_IDLE;
-        render();
-        return;
-    }
-    s_speaking = true; ST = S_SPEAK;
-    render();
-    hal_ai_cfg_t c;
-    if (!voice_cfg(true, &c)) { free(t); s_speaking = false; tts_stop_all(); kui_toast("TTS 未配置"); render(); return; }
-    hal_tts_async(&c, g_set.tts_voice, t, kv_tts_rate(g_ext.tts_speed), tts_done, (void *)(uintptr_t)s_tq.gen);
-    free(t);
-}
+extern kv_err_t kvui_say(const char *text);
 static void tts_stop_all(void)
 {
-    bool was = s_speaking;
-    tq_stop(&s_tq);
+    if (s_speaking) kv_interrupt();
     s_speaking = false;
-    if (was) hal_tts_stop();
     if (ST == S_SPEAK) ST = S_IDLE;
 }
-
-/* ================= Chat ================= */
-static bool s_final_speak;
-static void on_visible_text(void)
+static void read_reply(const char *text)
 {
-    msg_t *m = &M[s_gen_idx];
-    if (!s_gen_voice || !s_visible) return;
-    if (!g_ai.tts.stream && !s_final_speak) return;   /* 流式合成关闭：整段生成完再读 */
-    int before = s_tq.n;
-    s_said = tq_feed(&s_tq, m->text, s_said, s_final_speak);
-    if (s_tq.n > before && !s_speaking) next_speak();
+    if (!text || !*text) return;
+    if (!g_set.volume) { kui_toast("设备已静音"); return; }
+    if (kv_busy()) { kui_toast("语音通道忙"); return; }
+    kv_err_t err = kvui_say(text);
+    if (err) { kui_toast(err == KV_E_NOCFG ? "请配置语音合成 Key" : kv_err_reason(err)); return; }
+    s_speaking = true; ST = S_SPEAK;
+    if (s_play_ic) kui_icon_set(s_play_ic,"pause",20);
 }
 /* ================= r4.2 文字聊天的工具循环 =================
  * 每轮：hal_llm_async（kprov：OpenAI 兼容 / Anthropic / Gemini，带 ktools 工具表）→ 流式正文照常显示；
@@ -367,7 +340,7 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         free(m->text); m->text = strdup(pend ? "" : vis);
         if (s_tfb && m->text) { char *c = strstr(m->text, "<<"); if (c) *c = 0; }   /* 降级协议的工具行不显示、不朗读 */
         if (ST == S_THINK) ST = S_REPLY;
-        on_visible_text();
+
         live_update();
     }
     if (done) {
@@ -387,7 +360,7 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         if (err == AE_CUT && m->text[0]) { m->cut = true; log_msg(true, m->text, true); }      /* 中断：保留文字并标「中断」，不当成功 */
         else if (err) m->err = err;
         else { log_msg(true, m->text, false); extern void r43_after_reply(void); r43_after_reply(); }   /* r4.3：回复完成后按需后台摘要 */
-        if (!err && s_gen_voice && s_visible) { s_final_speak = true; on_visible_text(); }
+        if (!err && s_gen_voice && s_visible) { read_reply(m->text); }
         if (ST != S_SPEAK) ST = S_IDLE;
         s_gen_idx = -1;
         if (s_flush) { lv_timer_delete(s_flush); s_flush = NULL; }
@@ -463,7 +436,7 @@ static void ask2(const char *q, bool voice, bool retry)
     if (!retry) { log_msg(false, q, false); ltm_extract(q); }
     msg_t *m = push(true, "");
     m->streaming = true;
-    s_gen_idx = NM - 1; s_gen_voice = voice; s_said = 0; s_final_speak = false;
+    s_gen_idx = NM - 1; s_gen_voice = voice;
     free(s_raw); s_raw = NULL; s_raw_len = 0;
     if (!kobi_settings_ai_ready(&g_set)) {
         m->streaming = false;
@@ -565,6 +538,14 @@ static void v_open_pending(void *p)
 void ai_voice_event(const kv_event_t *e)
 {
     switch (e->type) {
+    case KV_EV_READ_DONE:
+        if (s_speaking) {
+            s_speaking = false;
+            if (ST == S_SPEAK) ST = S_IDLE;
+            if (s_play_ic) kui_icon_set(s_play_ic,"play",20);
+            if (s_visible && e->err) kui_toast(kv_err_reason(e->err));
+        }
+        return;
     case KV_EV_STATE:
         s_vst = e->state;
         if (e->state == KV_ST_LISTENING || e->state == KV_ST_CONNECTING) { ST = S_LISTEN; if (e->state == KV_ST_LISTENING) s_listen[0] = 0; }
@@ -583,7 +564,14 @@ void ai_voice_event(const kv_event_t *e)
         render();
         break;
     case KV_EV_LEVEL: s_vlevel = e->level; break;
-    case KV_EV_USER_PARTIAL: snprintf(s_listen, sizeof s_listen, "%s", e->text ? e->text : ""); render(); break;
+    case KV_EV_USER_PARTIAL:
+        snprintf(s_listen, sizeof s_listen, "%s", e->text ? e->text : "");
+        if (s_partial) {
+            bool follow = !lv_obj_is_scrolling(s_right) && lv_obj_get_scroll_bottom(s_right)<24;
+            kui_label_safe_text(s_partial,s_listen);
+            if (follow) { lv_obj_update_layout(s_right); lv_obj_scroll_to_y(s_right,LV_COORD_MAX,LV_ANIM_OFF); }
+        } else render();
+        break;
     case KV_EV_USER_FINAL:
         if (e->detail && !strcmp(e->detail, "placeholder")) {          /* 实时模式：转录稍后才到，先占位保证顺序 */
             push(false, "…"); s_vuser = NM - 1; v_ai_msg();
@@ -660,17 +648,14 @@ bool ai_voice_key(void)
 }
 
 /* ================= 输入 ================= */
-static void kb_done(const char *text, void *ud) { (void)ud; if (text && *text) ask(text, false); }
+static void kb_done(const char *text, void *ud) { (void)ud; if (text && *text) ask(text, true); }
 static void kb_cb(lv_event_t *e) { (void)e; kui_keyboard_open("输入问题", "", false, kb_done, NULL); }
 static void play_cb(lv_event_t *e)
 {
     (void)e;
     if (s_speaking) { tts_stop_all(); render(); return; }
     for (int i = NM - 1; i >= 0; i--) if (M[i].ai && M[i].text[0] && !M[i].err) {
-        tq_stop(&s_tq);
-        int pos = tq_feed(&s_tq, M[i].text, 0, true);
-        (void)pos;
-        next_speak();
+        read_reply(M[i].text);
         break;
     }
 }
@@ -815,8 +800,12 @@ void ai_apply_progress(float p)
     if (!s_root) return;
     /* 原型整页 opacity → 固件只给三块内容各自设 opa（LVGL 9 的 opa 不生成离屏图层），背景透明处不参与混合 */
     lv_opa_t o = (lv_opa_t)(LV_CLAMP(0.f, p * 1.3f, 1.f) * 255);
-    for (uint32_t i = 0; i < lv_obj_get_child_count(s_root); i++) lv_obj_set_style_opa(lv_obj_get_child(s_root, (int32_t)i), o, 0);
-    if (s_right) lv_obj_set_style_translate_x(s_right, (int32_t)((1 - p) * 48), 0);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s_root); i++) {
+        lv_obj_t *obj = lv_obj_get_child(s_root,(int32_t)i);
+        if (obj==s_interrupt || (obj==s_right && !lv_obj_get_child_count(obj))) continue;
+        if (lv_obj_get_style_opa(obj,0)!=o) lv_obj_set_style_opa(obj,o,0);
+    }
+    if (s_right && lv_obj_get_child_count(s_right)) lv_obj_set_style_translate_x(s_right, (int32_t)((1 - p) * 48), 0);
     if (s_bot) lv_obj_set_style_translate_y(s_bot, (int32_t)((1 - p) * 30), 0);
 }
 
@@ -833,7 +822,7 @@ static void create(lv_obj_t *root, void *param)
     lv_label_set_long_mode(s_tag, LV_LABEL_LONG_WRAP);
     lv_obj_align(s_tag, LV_ALIGN_BOTTOM_LEFT, 12, -52);
     /* r4：点屏打断区（只在语音会话进行中起作用；不开始对话，Kobi 不响应触摸） */
-    lv_obj_t *kt = kui_obj(root);
+    lv_obj_t *kt = s_interrupt = kui_obj(root);
     lv_obj_set_pos(kt, 0, 40); lv_obj_set_size(kt, 112, 136);
     lv_obj_add_flag(kt, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(kt, vtap_cb, LV_EVENT_CLICKED, NULL);
@@ -896,10 +885,10 @@ static void destroy(void)
     if (!s_vrebuild && kv_busy()) { if (s_vptt) { s_vptt = false; REC.on = false; } kv_stop(); }   /* 离开 AI 页结束语音会话；工具切换主题的重建除外 */
     if (REC.on) { hal_rec_cancel(); REC.on = false; vp_release(&s_vp, true, lv_tick_get()); }
     if (s_flush) { lv_timer_delete(s_flush); s_flush = NULL; }
-    s_live = NULL;
+    s_partial = s_live = NULL;
     kui_anim_visibility(false);
     if (ST == S_LISTEN) ST = S_IDLE;
     tts_stop_all();
-    s_root = s_right = s_bot = s_tag = s_mic = s_mic_l = s_mic_ic = s_play_ic = s_wave = NULL;
+    s_interrupt = s_root = s_right = s_bot = s_tag = s_mic = s_mic_l = s_mic_ic = s_play_ic = s_wave = NULL;
 }
 const kui_page_def_t PAGE_AI = {"ai", create, destroy, true};

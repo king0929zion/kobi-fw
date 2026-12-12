@@ -124,8 +124,8 @@ AI_PRESETS12 = ["zhipu", "doubao", "siliconflow", "openrouter", "anthropic", "ge
 S12 = {
  "device": [("perfStats", "bool", None, False, "性能统计调试开关（GET /info 的 perf）")],
  "ai": [("tools", "bool", None, True, "AI 工具总开关")],
- "voice": [("asrProvider", "enum", ["dashscope", "openai", "volc"], "dashscope", "语音识别供应商"),
-           ("ttsProvider", "enum", ["dashscope", "openai", "volc"], "dashscope", "语音合成供应商")],
+ "voice": [("asrProvider", "enum", ["dashscope", "openai", "volc", "deepseek"], "deepseek", "语音识别供应商"),
+           ("ttsProvider", "enum", ["dashscope", "openai", "volc", "deepseek"], "deepseek", "语音合成供应商")],
  "bubble": [("enabled", "bool", None, True, "桌面气泡总开关"),
             ("freq", "enum", ["low", "normal", "high"], "normal", "频率档（每小时 1/3/6，日上限 12/30/60）"),
             ("quietNight", "bool", None, True, "夜间时段不冒气泡"),

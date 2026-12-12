@@ -25,17 +25,19 @@ const kp_speech_preset_t KP_ASR_PRESETS[] = {
     {"dashscope", "通义 Paraformer", KPA_DASHSCOPE, "", "paraformer-realtime-v2", "", false, true},
     {"openai", "OpenAI 兼容 Whisper", KPA_OPENAI, "https://api.openai.com/v1", "whisper-1", "", false, false},
     {"volc", "火山引擎 · 豆包语音识别", KPA_VOLC, "https://openspeech.bytedance.com", "volc.bigasr.auc_turbo", "", true, false},
+    {"deepseek", "DeepSeek", KPA_DEEPSEEK, "https://api.deepseek.com/v1", "asr", "", false, false},
 };
 const kp_speech_preset_t KP_TTS_PRESETS[] = {
     {"dashscope", "通义 CosyVoice", KPA_DASHSCOPE, "", "cosyvoice-v3-flash", "longxiaochun_v3", false, true},
     {"openai", "OpenAI 兼容 TTS", KPA_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini-tts", "alloy", false, false},
     {"volc", "火山引擎 · 豆包语音合成", KPA_VOLC, "https://openspeech.bytedance.com", "volcano_tts", "zh_female_wanwanxiaohe_moon_bigtts", true, false},
+    {"deepseek", "DeepSeek", KPA_DEEPSEEK, "https://api.deepseek.com/v1", "tts", "stella", false, true},
 };
 const int KP_ASR_N = 3, KP_TTS_N = 3;
 int kp_speech_index(int kind, const char *id)
 {
     const kp_speech_preset_t *P = kind == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
-    if (id) for (int i = 0; i < 3; i++) if (!strcmp(P[i].id, id)) return i;
+    if (id) for (int i = 0; i < KP_SPEECH_COUNT; i++) if (!strcmp(P[i].id, id)) return i;
     return -1;
 }
 const kp_speech_preset_t *kp_speech_preset(int kind, const char *id) { int i = kp_speech_index(kind, id); return i < 0 ? NULL : (kind == KP_ASR ? &KP_ASR_PRESETS[i] : &KP_TTS_PRESETS[i]); }
@@ -74,12 +76,13 @@ void kp_mask(const char *key, char *out, size_t cap)
 void kp_speech_defaults(kp_speech_t *s)
 {
     memset(s, 0, sizeof *s);
-    cpy(s->asr, sizeof s->asr, "dashscope"); cpy(s->tts, sizeof s->tts, "dashscope");
-    for (int i = 0; i < 3; i++) {
+    cpy(s->asr, sizeof s->asr, "deepseek"); cpy(s->tts, sizeof s->tts, "deepseek");
+    for (int i = 0; i < KP_SPEECH_COUNT; i++) {
         cpy(s->a[i].base, sizeof s->a[i].base, KP_ASR_PRESETS[i].base); cpy(s->a[i].model, sizeof s->a[i].model, KP_ASR_PRESETS[i].model);
         cpy(s->t[i].base, sizeof s->t[i].base, KP_TTS_PRESETS[i].base); cpy(s->t[i].model, sizeof s->t[i].model, KP_TTS_PRESETS[i].model);
         cpy(s->t[i].voice, sizeof s->t[i].voice, KP_TTS_PRESETS[i].voice);
     }
+    s->a_saved[KP_DEEPSEEK] = s->t_saved[KP_DEEPSEEK] = true;
     s->a_saved[0] = s->t_saved[0] = true;   /* dashscope 默认存在（Key 可沿用通义） */
 }
 static cJSON *sc_json(const kp_speech_cfg_t *c)
@@ -102,7 +105,7 @@ char *kp_speech_to_json(const kp_speech_t *s)
     cJSON *o = cJSON_CreateObject(); cJSON_AddNumberToObject(o, "v", 1);
     cJSON_AddStringToObject(o, "asr", s->asr); cJSON_AddStringToObject(o, "tts", s->tts);
     cJSON *a = cJSON_AddObjectToObject(o, "a"), *t = cJSON_AddObjectToObject(o, "t");
-    for (int i = 0; i < 3; i++) { if (s->a_saved[i]) cJSON_AddItemToObject(a, KP_ASR_PRESETS[i].id, sc_json(&s->a[i])); if (s->t_saved[i]) cJSON_AddItemToObject(t, KP_TTS_PRESETS[i].id, sc_json(&s->t[i])); }
+    for (int i = 0; i < KP_SPEECH_COUNT; i++) { if (s->a_saved[i]) cJSON_AddItemToObject(a, KP_ASR_PRESETS[i].id, sc_json(&s->a[i])); if (s->t_saved[i]) cJSON_AddItemToObject(t, KP_TTS_PRESETS[i].id, sc_json(&s->t[i])); }
     char *r = cJSON_PrintUnformatted(o); cJSON_Delete(o); return r;
 }
 bool kp_speech_from_json(kp_speech_t *s, const char *json)
@@ -113,7 +116,7 @@ bool kp_speech_from_json(kp_speech_t *s, const char *json)
     const char *v;
     if ((v = gs(o, "asr")) && kp_speech_index(KP_ASR, v) >= 0) cpy(s->asr, sizeof s->asr, v);
     if ((v = gs(o, "tts")) && kp_speech_index(KP_TTS, v) >= 0) cpy(s->tts, sizeof s->tts, v);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < KP_SPEECH_COUNT; i++) {
         const cJSON *x = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(o, "a"), KP_ASR_PRESETS[i].id); if (cJSON_IsObject(x)) { sc_parse(x, &s->a[i]); s->a_saved[i] = true; }
         x = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(o, "t"), KP_TTS_PRESETS[i].id); if (cJSON_IsObject(x)) { sc_parse(x, &s->t[i]); s->t_saved[i] = true; }
     }
@@ -134,7 +137,17 @@ bool kp_speech_ready(const kp_speech_t *s, const ai_cfg_t *ai, int kind, const c
     if (!saved) return false;
     char k[200] = ""; kp_key_get(kind, id, k, sizeof k);
     if (!k[0] && i == 0) { const ai_prov_t *q = qwen_prov(ai); if (q) { cpy(k, sizeof k, q->key); cpy(kf, kfc, "llm:qwen"); } }
+    if (!k[0] && i == KP_DEEPSEEK && ai) {
+        for (int j = 0; j < ai->n; j++) {
+            const ai_prov_t *p = &ai->p[j];
+            if (!strcmp(p->preset, "deepseek") && p->key[0] &&
+                (!strcmp(p->base,"https://api.deepseek.com/v1") || !strcmp(p->base,"https://api.deepseek.com"))) {
+                cpy(k, sizeof k, p->key); cpy(kf, kfc, "llm:deepseek"); break;
+            }
+        }
+    }
     bool ok = k[0] && c->model[0];
+    if (i == KP_DEEPSEEK && kind == KP_TTS) ok = ok && (!strcmp(c->voice,"stella") || !strcmp(c->voice,"tide"));
     if (i == 1) ok = ok && (!strncmp(c->base, "http://", 7) || !strncmp(c->base, "https://", 8));
     if (i == 2) ok = ok && c->app_id[0];
     if (kind == KP_TTS && i != 0) ok = ok && c->voice[0];
@@ -146,7 +159,7 @@ bool kp_speech_ready(const kp_speech_t *s, const ai_cfg_t *ai, int kind, const c
 const char *kp_speech_id(int kind, int idx)
 {
     (void)kind;
-    return idx >= 0 && idx < 3 ? KP_ASR_PRESETS[idx].id : KP_ASR_PRESETS[0].id;   /* ASR / TTS 预设 id 顺序相同 */
+    return idx >= 0 && idx < KP_SPEECH_COUNT ? KP_ASR_PRESETS[idx].id : KP_ASR_PRESETS[0].id;   /* ASR / TTS 预设 id 顺序相同 */
 }
 bool kp_ds_key(const ai_cfg_t *ai, char *out, size_t cap)
 {
@@ -159,7 +172,7 @@ bool kp_ds_key(const ai_cfg_t *ai, char *out, size_t cap)
 }
 const char *kp_voice_missing(const kp_voice_sel_t *v, const kp_speech_t *s, const ai_cfg_t *ai)
 {
-    int asr = v->asr >= 0 && v->asr < 3 ? v->asr : 0, tts = v->tts >= 0 && v->tts < 3 ? v->tts : 0;
+    int asr = v->asr >= 0 && v->asr < KP_SPEECH_COUNT ? v->asr : 0, tts = v->tts >= 0 && v->tts < KP_SPEECH_COUNT ? v->tts : 0;
     bool need_ds = v->mode != 0 || asr == 0 || tts == 0;
     char k[200];
     bool ds = kp_ds_key(ai, k, sizeof k); memset(k, 0, sizeof k);
@@ -529,13 +542,15 @@ bool kp_asr_request(int api, const kp_speech_cfg_t *c, const char *key, const ui
     memset(r, 0, sizeof *r); r->api = api;
     if (!key || !*key || !wav || !wl) return false;
     r->connect_ms = 10000; r->first_ms = 30000; r->idle_ms = 30000; r->total_ms = 60000;
-    if (api == KPA_OPENAI) {
-        join(r->url, sizeof r->url, c->base, "/audio/transcriptions");
+    if (api == KPA_OPENAI || api == KPA_DEEPSEEK) {
+        if (api == KPA_DEEPSEEK) cpy(r->url, sizeof r->url, "https://api.deepseek.com/v1/tools/asr");
+        else join(r->url, sizeof r->url, c->base, "/audio/transcriptions");
         char auth[230]; snprintf(auth, sizeof auth, "Bearer %s", key); hdr(r, "Authorization", auth); memset(auth, 0, sizeof auth);
         const char *B = "----kobiboundary7d1f";
         char ct[80]; snprintf(ct, sizeof ct, "multipart/form-data; boundary=%s", B); hdr(r, "Content-Type", ct);
         char pre[700]; int pl = snprintf(pre, sizeof pre, "--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n", B, c->model);
-        if (lang && *lang) pl += snprintf(pre + pl, sizeof pre - pl, "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n%s\r\n", B, lang);
+        if (api == KPA_DEEPSEEK) pl = 0;
+        else if (lang && *lang) pl += snprintf(pre + pl, sizeof pre - pl, "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n%s\r\n", B, lang);
         pl += snprintf(pre + pl, sizeof pre - pl, "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"rec.wav\"\r\nContent-Type: audio/wav\r\n\r\n", B);
         char post[64]; int ql = snprintf(post, sizeof post, "\r\n--%s--\r\n", B);
         r->body_len = pl + wl + ql; r->body = malloc(r->body_len + 1); if (!r->body) return false;
@@ -578,7 +593,14 @@ bool kp_tts_request(int api, const kp_speech_cfg_t *c, const char *key, const ch
     if (!key || !*key || !text || !*text) return false;
     r->connect_ms = 10000; r->first_ms = 20000; r->idle_ms = 20000; r->total_ms = 60000;
     cJSON *o = cJSON_CreateObject();
-    if (api == KPA_OPENAI) {
+    if (api == KPA_DEEPSEEK) {
+        cpy(r->url, sizeof r->url, "https://api.deepseek.com/v1/tools/tts");
+        char auth[230]; snprintf(auth, sizeof auth, "Bearer %s", key); hdr(r,"Authorization",auth); memset(auth,0,sizeof auth);
+        hdr(r,"Content-Type","application/json");
+        cJSON_AddStringToObject(o,"text",text);
+        cJSON_AddStringToObject(o,"voice_id",c->voice[0] ? c->voice : "stella");
+        cJSON_AddStringToObject(o,"format","pcm");
+    } else if (api == KPA_OPENAI) {
         join(r->url, sizeof r->url, c->base, "/audio/speech");
         char auth[230]; snprintf(auth, sizeof auth, "Bearer %s", key); hdr(r, "Authorization", auth); memset(auth, 0, sizeof auth);
         hdr(r, "Content-Type", "application/json");

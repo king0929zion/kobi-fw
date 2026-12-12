@@ -1,5 +1,6 @@
 /* Kobi 设备管理协议 v1 —— 设备端实现（见 kapi.h 与 /workspace/kobi-protocol/API.md）。 */
 #include "kapi.h"
+#include "kprov.h"
 #include "kr43.h"
 #include "kenv.h"
 #include "kobi_r3.h"
@@ -46,7 +47,7 @@ void kapi_ext_defaults(kapi_ext_t *x)
     x->dnd_sched = false; cpy(x->dnd_from, 6, "22:30"); cpy(x->dnd_to, 6, "07:30");
     x->remind_lead = 10; x->remind_way = 0; x->phone_cal = false; x->wx_src = 0; x->unit = 0;
     x->bub_on = true; x->bub_quiet = true; for (int i = 0; i < 5; i++) x->bub_src[i] = true; x->bub_freq = 1;
-    x->env_off10 = -15; x->env_alerts = true; x->ai_tools = true; x->perf = false; x->asr_prov = 0; x->tts_prov = 0;
+    x->env_off10 = -15; x->env_alerts = true; x->ai_tools = true; x->perf = false; x->asr_prov = KP_DEEPSEEK; x->tts_prov = KP_DEEPSEEK;
     x->dim_after_min = 0; x->night_mode = false; x->night_level = 3; x->night_wake_s = 30;
     x->call_user[0] = 0; x->speech_style = 0; x->emoji = false; x->mood = true; x->mood_level = 1; x->bub_src_mood = true;
     x->auto_sum = true; x->mem_topk = 6; x->save_chats = true;
@@ -101,8 +102,8 @@ void kapi_ext_load(kapi_ext_t *x, const kv_backend_t *kv)
     x->wx_src = 0; x->wake_word = 0;
     if (x->bub_freq < 0 || x->bub_freq > 2) x->bub_freq = 1;
     if (x->env_off10 < -50 || x->env_off10 > 20) x->env_off10 = -15;
-    if (x->asr_prov < 0 || x->asr_prov > 2) x->asr_prov = 0;
-    if (x->tts_prov < 0 || x->tts_prov > 2) x->tts_prov = 0;
+    if (x->asr_prov < 0 || x->asr_prov >= KP_SPEECH_COUNT) x->asr_prov = KP_DEEPSEEK;
+    if (x->tts_prov < 0 || x->tts_prov >= KP_SPEECH_COUNT) x->tts_prov = KP_DEEPSEEK;
     if (x->dim_after_min != 0 && x->dim_after_min != 1 && x->dim_after_min != 2 && x->dim_after_min != 5 && x->dim_after_min != 10) x->dim_after_min = 0;
     if (x->night_level < 1 || x->night_level > 10) x->night_level = 3;
     if (x->night_wake_s != 15 && x->night_wake_s != 30 && x->night_wake_s != 60) x->night_wake_s = 30;
@@ -293,8 +294,8 @@ static const kf_t F[] = {
     {"weather", "unit", FT_ENUM, OX(unit), 0, 0, NULL, 0, EV("c", "f")},
     /* ---- r4.2（协议 1.2；旧客户端不可见） ---- */
     {"ai", "tools", FT_BOOL, OX(ai_tools), 0, 0, NULL, 0, NULL, 0, NULL, true},
-    {"voice", "asrProvider", FT_ENUM, OX(asr_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc"), NULL, true},
-    {"voice", "ttsProvider", FT_ENUM, OX(tts_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc"), NULL, true},
+    {"voice", "asrProvider", FT_ENUM, OX(asr_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc", "deepseek"), NULL, true},
+    {"voice", "ttsProvider", FT_ENUM, OX(tts_prov), 0, 0, NULL, 0, EV("dashscope", "openai", "volc", "deepseek"), NULL, true},
     {"device", "perfStats", FT_BOOL, OX(perf), 0, 0, NULL, 0, NULL, 0, NULL, true},
     {"bubble", "enabled", FT_BOOL, OX(bub_on), 0, 0, NULL, 0, NULL, 0, NULL, true},
     {"bubble", "freq", FT_ENUM, OX(bub_freq), 0, 0, NULL, 0, EV("low", "normal", "high"), NULL, true},

@@ -20,7 +20,7 @@
 static uint32_t vt;                   /* 虚拟毫秒 */
 static uint32_t tick_cb(void) { return vt; }
 static uint16_t FB[240][320];
-static uint8_t BUF[320 * 240 * 2];
+static uint8_t BUF[240 * 52 * 2];
 static uint64_t flushed_px;          /* 统计：送屏像素数 */
 static int flush_calls;
 static uint32_t sim_frames;
@@ -344,6 +344,22 @@ int main(int argc, char **argv)
             printf("FPS %s: %d ms 内刷新 %d 帧（LVGL 定时 %.1f fps），送屏 %.0f 像素/帧，主机渲染 %.2f ms/帧\n", a, x, fr, fr * 1000.0 / x, fr ? flushed_px / (double)fr : 0, fr ? cpu_ms / fr : 0);
         }
         else if (!strcmp(cmd, "shot")) { sscanf(line, "%*s %127s", a); shot(argv[2], a); }
+        else if (!strcmp(cmd, "checkfb")) {
+            static uint16_t partial[240][320];
+            lv_refr_now(disp);
+            memcpy(partial, FB, sizeof FB);
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(disp);
+            int bad = 0;
+            for(int j=0; j<240; j++) for(int i=0; i<320; i++) bad += partial[j][i] != FB[j][i];
+            printf("FB mismatch=%d\n",bad);
+        }
+        else if (!strcmp(cmd, "motion")) {
+            static uint32_t f;
+            sscanf(line,"%*s %127s",a);
+            printf("MOTION %s frames=%u px=%llu calls=%d ms=%.3f\n",a,(unsigned)(sim_frames-f),(unsigned long long)flushed_px,flush_calls,cpu_ms);
+            f=sim_frames; flushed_px=0; flush_calls=0; cpu_ms=0;
+        }
         else if (!strcmp(cmd, "dragbench")) {
             extern uint32_t g_kobi_rend_n;
             uint32_t n0 = g_kobi_rend_n, f0 = sim_frames;

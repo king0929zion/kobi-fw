@@ -14,7 +14,7 @@
 /* r4.3.1：LVGL 绘制缓冲高度（按竖屏 240 宽计）。20 → 40：每块 240×40×2 = 19,200 B，两块内部 DMA 共 38,400 B；
  * 横屏 320 宽时每块 30 行，整屏 8 块（原来 16 块），每块都要把叠在该区域的对象重绘一遍，块越少重复越少。
  * 腾出的内部 RAM 来自 kobi_ui/kobi_core/Wi-Fi .bss 搬到 PSRAM，见 sdkconfig.defaults r4.3.1 段。 */
-#define BSP_LCD_DRAW_BUF_HEIGHT 40
+#define BSP_LCD_DRAW_BUF_HEIGHT 52
 #ifdef __cplusplus
 extern "C" {
 #endif

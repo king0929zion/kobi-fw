@@ -24,6 +24,8 @@ typedef struct {
     kv_config_t cfg;
     bool ptt;
     bool test_only;
+    char *say;
+    volatile bool write_failed;
     /* 播放 */
     kv_ring_t ring; int16_t *ring_mem;
     volatile bool player_on, first_audio;
@@ -36,6 +38,11 @@ static kv_ctx_t K;
 static void emit(kv_ev_type_t t, kv_err_t err, const char *text, const char *detail, float level)
 {
     if (!K.host.on_event) return;
+    if (K.say) {
+        if (t != KV_EV_TEST) return;
+        if (K.cancel) err = KV_OK;
+        t = KV_EV_READ_DONE;
+    }
     kv_event_t e = {.type = t, .state = K.state, .err = err, .text = text, .detail = detail, .level = level, .turn = K.turn};
     K.host.on_event(&e, K.host.ud);
 }
@@ -73,8 +80,10 @@ static void player_task(void *arg)
         OS->unlock(K.mx);
         if (n > 0) {
             if (!powered) { OS->spk_power(true); powered = true; }
+            if (K.write_failed) continue;
+            if (OS->spk_write(buf,n) != n) { K.write_failed = true; continue; }
             if (!K.first_audio) { K.first_audio = true; set_state(KV_ST_SPEAKING); }
-            OS->spk_write(buf, n);
+
         } else if (drained) break;
         else OS->sleep_ms(10);
     }
@@ -86,14 +95,14 @@ static void player_begin(void)
     OS->lock(K.mx);
     kv_ring_init(&K.ring, K.ring_mem, RING_SAMPLES, PREBUF);
     OS->unlock(K.mx);
-    K.first_audio = false;
+    K.write_failed = K.first_audio = false;
     K.player_on = true;
-    if (!OS->thread(player_task, NULL, 4096, 6, "kv_play")) K.player_on = false;
+    if (!OS->thread(player_task, NULL, 4096, 6, "kv_play")) { K.player_on = false; K.write_failed = true; }
 }
 /* 写入环形缓冲；满了等待（TCP 背压），取消时放弃 */
 static void ring_push(const int16_t *pcm, int n)
 {
-    while (n > 0 && !K.cancel) {
+    while (n > 0 && !K.cancel && K.player_on && !K.write_failed) {
         OS->lock(K.mx); int k = kv_ring_write(&K.ring, pcm, n); OS->unlock(K.mx);
         pcm += k; n -= k;
         if (n > 0) OS->sleep_ms(20);
@@ -221,7 +230,7 @@ static kv_err_t err_from_ai(int e)
     default: return KV_E_SERVER;
     }
 }
-static int sp_api(int v) { return v == KV_SP_VOLC ? KPA_VOLC : KPA_OPENAI; }
+static int sp_api(int v) { return v == KV_SP_DEEPSEEK ? KPA_DEEPSEEK : v == KV_SP_VOLC ? KPA_VOLC : KPA_OPENAI; }
 typedef struct { char *b; size_t n, cap; bool over; } acc_t;
 static void acc_data(const char *d, size_t n, void *ud)
 {
@@ -404,7 +413,7 @@ static kv_err_t tts_http_one(const char *text)
     kp_req_t r; int api = sp_api(K.cfg.tts_api);
     if (!kp_tts_request(api, &c, K.cfg.tts_key, text, kv_tts_rate(K.cfg.set.tts_speed), uuid, &r)) return KV_E_NOCFG;
     kv_err_t err = KV_OK;
-    if (api == KPA_OPENAI) {
+    if (api == KPA_OPENAI || api == KPA_DEEPSEEK) {
         /* 边收边播：状态码在第一次回调前写进 sc；200 才当 PCM 写环形缓冲，否则把错误体收下来分类 */
         tts_oa_t *o = (tts_oa_t *)calloc(1, sizeof *o); if (!o) { kp_req_free(&r); return KV_E_MEM; }
         int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, tts_oa_data, o, &K.cancel, ":status", o->sc, sizeof o->sc);
@@ -547,6 +556,8 @@ static kv_err_t think_and_speak(const char *user_text)
     T.input_done = true;
     tts_wait();
     if (!err && !K.cancel && T.err) err = T.err;
+    if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
+    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
     emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", K.cancel ? "cut" : NULL, 0);
     gen_reset();
     return err;
@@ -701,6 +712,8 @@ done:
     for (int i = 0; i < ntool; i++) free(outs[i]);
     ring_end();
     player_wait(K.cancel ? 1000 : 120000);
+    if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
+    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
     emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", K.cancel ? "cut" : NULL, 0);
     gen_reset();
     return err;
@@ -735,10 +748,19 @@ static void test_run(void)
         kv_ws_t ws; e = rt_connect(&ws); kv_ws_close(&ws);
     } else {
         tts_begin();
-        vq_push("你好，我是 Kobi。", (int)strlen("你好，我是 Kobi。"));
+        const char *p = K.say ? K.say : "你好，我是 Kobi。";
+        while (*p && !K.cancel && !T.done) {
+            int n = (int)strlen(p);
+            if (n > 360) {
+                n = 360;
+                while (n && ((unsigned char)p[n] & 192) == 128) n--;
+                if (!n) break;
+            }
+            vq_push(p,n); p += n;
+        }
         T.input_done = true;
         tts_wait();
-        e = T.err;
+        e = K.write_failed ? KV_E_AUDIO : T.err;
         if (!e && !K.first_audio) e = KV_E_SERVER;     /* 没收到任何音频 */
     }
     emit(KV_EV_TEST, e, e ? kv_err_reason(e) : "OK", NULL, 0);
@@ -759,24 +781,31 @@ static void main_task(void *arg)
     while (K.player_on) OS->sleep_ms(20);
     if (K.state != KV_ST_ERROR) set_state(KV_ST_IDLE);
     else { K.state = KV_ST_IDLE; }
+    free(K.say); K.say = NULL;
     K.running = false;
 }
-static kv_err_t launch(const kv_config_t *cfg, bool ptt, bool test)
+static kv_err_t launch(const kv_config_t *cfg, bool ptt, bool test, const char *say)
 {
     if (!OS || !K.mx || !K.ring_mem) return KV_E_MEM;
     const char *what;
     if (test) { if (cfg->set.mode == KV_MODE_PIPE && cfg->tts_api != KV_SP_DASHSCOPE ? !cfg->tts_key[0] : !cfg->ds_key[0]) return KV_E_NOCFG; }     /* 测试：合成一句（当前 TTS 供应商的 Key）/ 建实时会话（百炼 Key） */
     else if (kv_config_check(cfg, &what) != KV_OK) return KV_E_NOCFG;
     if (K.running) return KV_E_SERVER;
+    if (say && !(K.say = strdup(say))) return KV_E_MEM;
     K.cfg = *cfg; kv_settings_sanitize(&K.cfg.set);
     K.ptt = ptt; K.test_only = test;
     K.cancel = false; K.ptt_end = false; K.running = true; K.turn++;
     K.state = KV_ST_IDLE; set_state(KV_ST_CONNECTING);
-    if (!OS->thread(main_task, NULL, 10240, 5, "kv_main")) { K.running = false; set_state(KV_ST_IDLE); return KV_E_MEM; }
+    if (!OS->thread(main_task, NULL, 10240, 5, "kv_main")) { set_state(KV_ST_IDLE); free(K.say); K.say = NULL; wipe((char *)&K.cfg,sizeof K.cfg); K.running = false; return KV_E_MEM; }
     return KV_OK;
 }
-kv_err_t kv_start(const kv_config_t *cfg, bool push_to_talk) { return launch(cfg, push_to_talk, false); }
-kv_err_t kv_test(const kv_config_t *cfg) { return launch(cfg, false, true); }
+kv_err_t kv_start(const kv_config_t *cfg, bool push_to_talk) { return launch(cfg, push_to_talk, false, NULL); }
+kv_err_t kv_test(const kv_config_t *cfg) { return launch(cfg, false, true, NULL); }
+kv_err_t kv_say(const kv_config_t *cfg,const char *text)
+{
+    if (!text || !*text || cfg->set.mode != KV_MODE_PIPE) return KV_E_NOCFG;
+    return launch(cfg,false,true,text);
+}
 void kv_ptt_release(void) { K.ptt_end = true; }
 void kv_interrupt(void) { if (K.running) { K.cancel = true; } }
 void kv_stop(void) { kv_interrupt(); }

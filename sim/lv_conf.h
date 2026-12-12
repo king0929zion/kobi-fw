@@ -26,4 +26,5 @@
 #define LV_USE_THEME_SIMPLE 0
 #define LV_BUILD_EXAMPLES 0
 #define LV_USE_DEMO_WIDGETS 0
+#define LV_USE_SNAPSHOT 1
 #endif

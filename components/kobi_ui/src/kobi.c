@@ -29,6 +29,8 @@ struct kobi_s {
     lv_timer_t *expr_timer, *look_timer, *tick;
     int bbox_prev[4];
     bool cached;
+    float raster_scale;
+    int last_scale;
     uint32_t last_ms;
 };
 
@@ -162,7 +164,32 @@ static void place(kobi_t *k)
     if (b[0] > b[2]) return;
     int x = (int)floorf(k->x + k->ox.x - k->cs / 2.f);
     int y = (int)floorf(k->y + k->oy.x - k->cs / 2.f);
-    lv_obj_set_pos(k->clip, x + b[0], y + b[1]);
+    int scale = k->raster_scale > 0 ? (int)lroundf(256.f*k->s/k->raster_scale) : 256;
+    int c = k->cs / 2;
+    int l = b[0], t = b[1], r = b[2], bot = b[3];
+    if (scale != 256) {
+        l = c + (int)floorf((l-c)*scale/256.f)-2;
+        t = c + (int)floorf((t-c)*scale/256.f)-2;
+        r = c + (int)ceilf((r+1-c)*scale/256.f)+1;
+        bot = c + (int)ceilf((bot+1-c)*scale/256.f)+1;
+    }
+    if (lv_image_get_scale(k->img) != scale) lv_image_set_scale(k->img,scale);
+    if (!k->cached || scale!=256 || k->last_scale!=scale) {
+        lv_obj_set_size(k->clip,r-l+1,bot-t+1);
+        lv_obj_set_pos(k->img,-l,-t);
+        k->last_scale=scale;
+    }
+    if (k->cached) {
+        /* Invalidate old and new footprints together when one DMA strip can hold both. */
+        lv_area_t old, parent;
+        lv_obj_get_coords(k->clip,&old);
+        lv_obj_get_coords(lv_obj_get_parent(k->clip),&parent);
+        lv_area_t dirty = {LV_MIN(old.x1,parent.x1+x+l), LV_MIN(old.y1,parent.y1+y+t),
+                           LV_MAX(old.x2,parent.x1+x+r), LV_MAX(old.y2,parent.y1+y+bot)};
+        if ((old.x1 != parent.x1+x+l || old.y1 != parent.y1+y+t) &&
+            lv_area_get_size(&dirty) <= 240*52) lv_obj_invalidate_area(lv_obj_get_parent(k->clip),&dirty);
+    }
+    lv_obj_set_pos(k->clip, x+l, y+t);
 }
 void kobi_cached(kobi_t *k, bool on)
 {
@@ -465,8 +492,7 @@ static void render_body(kobi_t *k)
         lv_obj_set_size(k->clip, 0, 0);
         return;
     }
-    lv_obj_set_size(k->clip, bb[2] - bb[0] + 1, bb[3] - bb[1] + 1);
-    lv_obj_set_pos(k->img, -bb[0], -bb[1]);
+    k->raster_scale = k->s;
     place(k);
     lv_obj_invalidate(k->clip);
 }

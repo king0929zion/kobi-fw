@@ -122,15 +122,15 @@ def v12():
     # §1 能力（旧客户端看不到新能力与新预设）
     st, j = r("GET", "/api/v1/capabilities")
     step("1.2 capabilities features", st, j, 200, lambda j: all(j["features"].get(k) is True for k in ("tools", "bubbles", "providers", "diag")) and isinstance(j["features"].get("env"), bool) and isinstance(j["features"].get("otaPull"), bool))
-    step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == ["dashscope", "openai", "volc"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
+    step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == ["dashscope", "openai", "volc", "deepseek"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
     st, j = req("GET", "/api/v1/capabilities")
     step("旧客户端 capabilities 不含 1.2", st, j, 200, lambda j: "tools" not in j["features"] and "bubble.freq" not in j["enums"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""])
-    st, j = r("GET", "/api/v1/info"); step("info fw r4.3.2", st, j, 200, lambda j: j["fw"] == "r4.3.2")
+    st, j = r("GET", "/api/v1/info"); step("info fw r4.3.3", st, j, 200, lambda j: j["fw"] == "r4.3.3")
     # §6.1 设置
     d12 = spec.default_settings(True)
     st, j = r("GET", "/api/v1/settings")
     step("1.2 settings 新组 / 新字段默认值", st, j, 200, lambda j: set(j["settings"]) == set(spec.groups(True)) and j["settings"]["bubble"] == d12["bubble"] and j["settings"]["env"] == d12["env"]
-         and j["settings"]["ai"]["tools"] is True and j["settings"]["voice"]["asrProvider"] == "dashscope" and j["settings"]["device"]["perfStats"] is False)
+         and j["settings"]["ai"]["tools"] is True and j["settings"]["voice"]["asrProvider"] == "deepseek" and j["settings"]["voice"]["ttsProvider"] == "deepseek" and j["settings"]["device"]["perfStats"] is False)
     st, j = req("GET", "/api/v1/settings"); step("旧客户端 settings 不含 1.2", st, j, 200, lambda j: "bubble" not in j["settings"] and "env" not in j["settings"] and "tools" not in j["settings"]["ai"] and "perfStats" not in j["settings"]["device"])
     st, j = req("PATCH", "/api/v1/settings", {"bubble": {"freq": "low"}}); step("旧客户端 PATCH bubble → unknown_field", st, j, 400, E("unknown_field"))
     st, j = req("PATCH", "/api/v1/settings/ai", {"tools": False}); step("旧客户端 PATCH ai.tools → unknown_field", st, j, 400, E("unknown_field"))
@@ -191,7 +191,7 @@ def v12():
     # §4 供应商（Key 只回掩码）
     KEY = "sk-test-conformance-zhipu-7f3a"
     st, j = r("GET", "/api/v1/providers"); step("providers 预设", st, j, 200, lambda j: {p["id"] for p in j["presets"]["llm"]} == set(spec.AI_PRESETS + spec.AI_PRESETS12) and len(j["presets"]["llm"]) == 11
-         and [p["id"] for p in j["presets"]["asr"]] == ["dashscope", "openai", "volc"] and j["llm"]["active"] == "")
+         and [p["id"] for p in j["presets"]["asr"]] == ["dashscope", "openai", "volc", "deepseek"] and j["llm"]["active"] == "")
     st, j = r("PUT", "/api/v1/providers/llm/nope", {"model": "m"}); step("LLM 未知预设 404", st, j, 404, E("not_found"))
     st, j = r("PUT", "/api/v1/providers/xyz/abc", {"model": "m"}); step("未知类别 404", st, j, 404, E("not_found"))
     st, j = r("PUT", "/api/v1/providers/llm/custom", {"model": "m"}); step("custom 缺 baseUrl（1.2）", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
@@ -271,7 +271,7 @@ def v13():
     st, j = r("GET", "/api/v1/chats/search?q=%E4%BD%A0%E5%A5%BD"); step("搜索（无结果）", st, j, 200, lambda j: j["items"] == [] and j["truncated"] is False)
     st, j = r("GET", "/api/v1/chats/search?q=a&limit=51"); step("搜索 limit 51", st, j, 400, lambda j: j["error"]["field"] == "limit")
     st, b, hd = req("GET", "/api/v1/chats/export", headers=V13H, raw=True); jj = json.loads(b) if st == 200 else None
-    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3.2" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
+    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3.3" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
     st, j = r("POST", "/api/v1/chats"); step("POST /chats 405", st, j, 405, E("method_not_allowed"))
     st, j = r("DELETE", "/api/v1/chats"); step("清空缺确认头", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "X-Kobi-Confirm")
     st, j = r("DELETE", "/api/v1/chats", headers={"X-Kobi-Confirm": "clear-all"}); step("清空", st, j, 204)
@@ -289,7 +289,7 @@ def main():
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
     BOOT = j.get("boot")
     # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
-    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3.2" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3.3" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
          and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))

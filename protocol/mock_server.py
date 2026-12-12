@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.3.2"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.3.3"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -1092,9 +1092,9 @@ LLM_PRESETS = [("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1",
                ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "claude-3-5-haiku-latest"), ("gemini", "Google Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash"),
                ("custom", "自定义（OpenAI 兼容）", "openai", "", "")]
 LLM = {p[0]: p for p in LLM_PRESETS}
-SPEECH = ["dashscope", "openai", "volc"]
-SP_NAME = {"asr": {"dashscope": "通义 Paraformer", "openai": "OpenAI 兼容 Whisper", "volc": "火山引擎 · 豆包语音"},
-           "tts": {"dashscope": "通义 CosyVoice", "openai": "OpenAI 兼容 TTS", "volc": "火山引擎 · 豆包语音合成"}}
+SPEECH = ["dashscope", "openai", "volc", "deepseek"]
+SP_NAME = {"asr": {"deepseek": "DeepSeek", "dashscope": "通义 Paraformer", "openai": "OpenAI 兼容 Whisper", "volc": "火山引擎 · 豆包语音"},
+           "tts": {"deepseek": "DeepSeek", "dashscope": "通义 CosyVoice", "openai": "OpenAI 兼容 TTS", "volc": "火山引擎 · 豆包语音合成"}}
 D_SP = {"asr": {}, "tts": {}}      # 已保存的语音供应商（dashscope 视为总是可用的默认，不在这里）
 D_BUB = {"current": None, "queue": [], "recent": []}
 OTA_SRC = {"url": None}
@@ -1290,7 +1290,7 @@ def prov_item(method, rest, b, ctx):
             if pid not in D_SP[kind]: raise ApiError(404, "not_found", "没有保存这个语音服务商")
             del D_SP[kind][pid]
             fk = "asrProvider" if kind == "asr" else "ttsProvider"
-            if D.settings["voice"][fk] == pid: apply_settings({"voice": {fk: "dashscope"}})
+            if D.settings["voice"][fk] == pid: apply_settings({"voice": {fk: "deepseek"}})
         else: D_SP[kind].pop("dashscope", None)
         prov_changed(kind); return 200, prov_view()
     o = body_json(b); cur = dict(D_SP[kind].get(pid) or {"model": "", "key": ""})

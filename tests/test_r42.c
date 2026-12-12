@@ -386,6 +386,8 @@ static void t_prov(void)
     CASE("语音 HTTP 适配器：Whisper multipart / 火山 ASR(base64) / OpenAI TTS(pcm) / 火山 TTS(Bearer; + base64)");
     kp_speech_cfg_t c; memset(&c, 0, sizeof c); strcpy(c.base, "https://api.siliconflow.cn/v1"); strcpy(c.model, "FunAudioLLM/SenseVoiceSmall");
     uint8_t wav[64]; memset(wav, 7, sizeof wav);
+    CHECK(kp_asr_request(KPA_DEEPSEEK,&c,"test",wav,sizeof wav,"zh","u",&r) && !strcmp(r.url,"https://api.deepseek.com/v1/tools/asr") && strstr(r.body,"name=\"file\"") && !strstr(r.body,"name=\"model\"") && !strstr(r.body,"language") && memmem(r.body,r.body_len,wav,sizeof wav),"DeepSeek ASR"); kp_req_free(&r);
+    CHECK(kp_tts_request(KPA_DEEPSEEK,&c,"test","你好",1,"u",&r) && !strcmp(r.url,"https://api.deepseek.com/v1/tools/tts") && strstr(r.body,"\"format\":\"pcm\"") && strstr(r.body,"\"voice_id\":\"stella\"") && strstr(r.body,"\"text\":\"你好\""),"DeepSeek TTS"); kp_req_free(&r);
     CHECK(kp_asr_request(KPA_OPENAI, &c, "sk-x", wav, sizeof wav, "zh", "u", &r) && !strcmp(r.url, "https://api.siliconflow.cn/v1/audio/transcriptions") && strstr(r.headers, "multipart/form-data; boundary=") && memmem(r.body, r.body_len, wav, sizeof wav) && strstr(r.body, "name=\"language\""), "Whisper"); kp_req_free(&r);
     memset(&c, 0, sizeof c); strcpy(c.app_id, "123456"); strcpy(c.model, "volc.bigasr.auc_turbo");
     CHECK(kp_asr_request(KPA_VOLC, &c, "tok", wav, sizeof wav, NULL, "uuid-1", &r) && !strcmp(r.url, "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash") && strstr(r.headers, "X-Api-App-Key: 123456") && strstr(r.headers, "X-Api-Access-Key: tok") && strstr(r.headers, "X-Api-Resource-Id: volc.bigasr.auc_turbo") && strstr(r.headers, "X-Api-Sequence: -1"), "火山 ASR 头");
@@ -406,6 +408,8 @@ static void t_keys(void)
 {
     CASE("Key 只存 NVS：r4.1 明文 ai.json 自动迁移、ai.json 不再含 Key、协议只给掩码、二次加载无操作");
     fresh("keys"); g_now = T0;
+    CHECK(g_ext.asr_prov==KP_DEEPSEEK && g_ext.tts_prov==KP_DEEPSEEK,"DeepSeek defaults");
+    g_ext.asr_prov = g_ext.tts_prov = 0; /* existing configured DashScope install */
     wr("ai.json", "{\"default\":\"pq\",\"providers\":[{\"id\":\"pq\",\"preset\":\"qwen\",\"name\":\"通义千问\",\"base\":\"https://dashscope.aliyuncs.com/compatible-mode/v1\",\"key\":\"sk-legacy-qwen-12345678\",\"model\":\"qwen-plus\",\"tested\":true}],"
                   "\"stt\":{\"preset\":\"same\",\"base\":\"\",\"key\":\"\",\"model\":\"whisper-1\",\"stream\":true},\"tts\":{\"preset\":\"same\",\"base\":\"\",\"key\":\"\",\"model\":\"tts-1\",\"stream\":true}}");
     CHECK(pair("r42-key-01"), "配对");
@@ -420,6 +424,17 @@ static void t_keys(void)
     char nv[64]; CHECK(g_str("pk_l_pq", nv, sizeof nv) && !strcmp(nv, "sk-legacy-qwen-12345678"), "NVS pk_l_pq");
     aj = rd("ai.json", NULL); J("GET", "/api/v1/ai", NULL, NULL); char *aj2 = rd("ai.json", NULL); CHECK(aj && aj2 && !strcmp(aj, aj2), "二次加载不再改写"); free(aj); free(aj2);
 
+    CASE("DeepSeek Android 1.1.2 form round trip");
+    CHECK(J("PUT","/api/v1/providers/asr/deepseek","{\"model\":\"asr\"}",&o)==200,"ASR fixed id"); cJSON_Delete(o);
+    CHECK(J("PUT","/api/v1/providers/tts/deepseek","{\"model\":\"tts\",\"voice\":\"tide\"}",&o)==200,"TTS fixed id"); cJSON_Delete(o);
+    CHECK(J("PUT","/api/v1/providers/tts/deepseek","{\"voice\":\"unknown\"}",&o)==400,"unknown voice"); cJSON_Delete(o);
+    CHECK(J("PUT","/api/v1/providers/tts/deepseek","{\"model\":\"wrong\"}",&o)==400,"fixed endpoint"); cJSON_Delete(o);
+    { kp_speech_t sp; kp_speech_defaults(&sp); ai_cfg_t ai={0}; ai.n=1;
+      strcpy(ai.p[0].preset,"deepseek"); strcpy(ai.p[0].base,"https://api.deepseek.com/v1"); strcpy(ai.p[0].key,"fake");
+      char key[200],kf[16];
+      CHECK(kp_speech_ready(&sp,&ai,KP_TTS,"deepseek",key,sizeof key,kf,sizeof kf) && !strcmp(kf,"llm:deepseek"),"reuse official key");
+      strcpy(ai.p[0].base,"https://api.deepseek.com.invalid");
+      CHECK(!kp_speech_ready(&sp,&ai,KP_ASR,"deepseek",key,sizeof key,kf,sizeof kf),"isolate custom provider"); }
     CASE("PUT /providers/llm/zhipu（ks1 密封 Key）→ NVS；PATCH 切换；未配好的拒绝 409；DELETE 清 NVS");
     /* 用配对得到的会话密钥封 Key：test 里复算不到，直接改用内部请求路径验证存储，协议层的 ks1 由 test_api / 一致性覆盖 */
     CHECK(kapi_internal("PUT", "/api/v1/providers/llm/zhipu", NULL, "{\"model\":\"glm-4-flash\",\"tools\":\"auto\"}", &o) == 200, "PUT（无 Key）"); cJSON_Delete(o);

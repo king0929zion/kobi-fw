@@ -69,6 +69,19 @@ void kapi_voice_migrate(void)
     sp_load(s); bool ch = false;
     if (H->kv->get_i32("x_asr", -1) < 0) { int i = kp_speech_index(KP_ASR, s->asr); if (i > 0) { H->ext->asr_prov = i; ch = true; } }
     if (H->kv->get_i32("x_tts", -1) < 0) { int i = kp_speech_index(KP_TTS, s->tts); if (i > 0) { H->ext->tts_prov = i; ch = true; } }
+    /* Old firmware persisted default zero even on unrelated settings saves. Keep usable DashScope installations. */
+    if (!H->kv->get_i32("x_sp433", 0)) {
+        ai_cfg_t *a = calloc(1,sizeof *a);
+        if (a) {
+            ai_load(a); char key[200];
+            if (!kp_ds_key(a,key,sizeof key)) {
+                if (!H->ext->asr_prov) { H->ext->asr_prov = KP_DEEPSEEK; ch = true; }
+                if (!H->ext->tts_prov) { H->ext->tts_prov = KP_DEEPSEEK; ch = true; }
+            }
+            memset(key,0,sizeof key); memset(a,0,sizeof *a); free(a);
+            H->kv->set_i32("x_sp433",1); H->kv->commit();
+        }
+    }
     free(s);
     if (ch) kapi_ext_save(H->ext, H->kv);
     s_vready = -1; kapi_voice_recheck();
