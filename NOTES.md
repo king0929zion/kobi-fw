@@ -1,4 +1,61 @@
-# Kobi OS 固件 r4.3 · 状态说明
+# Kobi OS 固件 r4.3.1 · 状态说明
+
+## r4.3.1 热修（2026-12-12）：首次上板问题——Wi-Fi 驱动起不来、字库降级、卡顿、冷启动黑屏、版本号
+
+> 依据：皇上真机报告与启动日志（esptool v5.7.0，erase-flash + merged.bin @0x0，3/3 复现）。**分区表变了，r4.3.1 只支持 USB 全新安装**（FLASHING 第一节）。**仍未真机验证**。
+
+### 根因（确定 = 读日志 + IDF 源码 / 链接产物核实；推测 = 需要回传日志确认）
+
+| # | 现象 | 根因 | 依据 |
+|---|---|---|---|
+| P0 | `wifi:esf_buf_setup_static: alloc eb fail(1)`，`esp_wifi_init` 失败 | **确定**：内部 SRAM 不够。开机内部堆只有 92 + 11 KiB；静态 .bss 113 KB 里应用自己的 `kobi_ui` 占 65.7 KB、`kobi_core` 7.8 KB；Wi-Fi 初始化排在显示（2 块 DMA 绘制缓冲、LVGL 10 KB 栈）、音频（I2S DMA）之后；Wi-Fi 还要 16 个静态 RX + 16 个静态 TX 缓冲（每个约 1.6 KB）。具体是哪一笔分配失败（eb 类型 1）没有内部日志，但内部堆不足是唯一能让这一步失败的原因 | 启动日志 heap_init、`idf.py size`、map 文件逐符号 |
+| P1 | `flash_mmap: Address 0x00e20000 is out of range for 24bit flash mapping` | **确定**：res 分区 0xE20000–0x1420000 跨 16 MiB；IDF `spi_flash_mmap()` 在没开 `CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH` 时拒绝任何超过 24 位地址的映射。该选项在 IDF 5.5.6 Kconfig 里 `depends on ... && IDF_EXPERIMENTAL_FEATURES`，说明写着「不能保证所有 Flash 芯片稳定」→ 不用。资源包本身没问题：merged.bin 0xE20000 起 5,409,557 B 与 kobi-res.bin 逐字节相同，KRES 头（魔数 / fmt 1 / 16 字库 / SHA-256）全部校验通过 | `components/spi_flash/flash_mmap.c:268`、`bootloader/Kconfig.projbuild:111` |
+| 卡顿 ① | 动画、手势、转场「卡成 PPT」 | **确定（代码层面）**：ESP32-C5 是 rv32imac，**没有 FPU**（工具链 `rv32imac_zicsr_zifencei/ilp32`，链接了 `__addsf3/__mulsf3/__divsf3`）。Kobi 光栅化每帧对整块画布（桌面 Kobi 约 200×200）逐像素做浮点累积、取绝对值、比较、乘不透明度，身体 + 两只眼睛共 3 遍 ≈ 12 万像素次 × 4–5 次软件浮点运算；装饰贴纸还有逐像素双线性浮点。估算每帧 2,000–3,000 万周期 ≈ **80 MHz 下 300 ms+、240 MHz 下 100 ms+** | 反汇编符号、raster.c / kobi.c 循环结构；估算按软件浮点每次 40–80 周期 |
+| 卡顿 ② | 同上 | **确定**：r3 起开着动态调频（240/80 MHz），但**全工程没有任何地方持有 `ESP_PM_CPU_FREQ_MAX` 锁**，LVGL 绘制与光栅化大部分时间跑在 80 MHz（SPI 驱动只持 APB 锁） | `grep esp_pm_lock` 为空；启动日志 `pm: CPU_MAX 240 … APB_MIN 80` |
+| 卡顿 ③ | 同上 | **确定**：绘制缓冲只有 240×20 像素（横屏 320 宽时 15 行），整屏重绘要分 16 块，每块都要把覆盖它的对象再走一遍 | 日志「2 x 9600-byte internal DMA buffers」 |
+| 卡顿 ④ | 日志 `rotation=90 … adapter will not apply rotation` | **不是根因**：适配器按 90° 建 320×240 的 LVGL 显示，像素不做软件旋转；方向由面板 MADCTL 完成（main.c `esp_lcd_panel_swap_xy/mirror`），这条警告只是提示 | `display_manager.c:592–612` |
+| 卡顿 ⑤ | — | 不是主因：SPI 80 MHz（整屏 320×240×2 B = 153,600 B，传输 15.4 ms，理论上限 65 fps）；转场已经是位移 + 同色遮罩（r4.0 起就不做整页 opacity、不生成离屏图层）；编译 -O2 | 计算 |
+| P2 | 拔插 USB 冷启动屏幕全无反应，但日志说背光 100% | **推测**（没有冷启动日志）：最可能是冷启动时 CH32V003（背光 PWM + LCD 复位都经它）与 C5 同时上电，扩展器第一次 I²C 初始化失败后 BSP 不重试，LCD 复位与背光都失效；热复位时 CH32 一直在电，所以正常 | BSP 代码；与微雪官方 factory BSP 对照，背光极性（PWM 0–255，255 最亮）与复位时序（200 ms / 200 ms）一致 |
+| P3 | `App version: r4.2` | **确定**：CMakeLists `PROJECT_VER` 没跟着改 | — |
+
+### 改了什么
+
+- **分区表（kobi-pt-r431）**：ota_0 0x20000、ota_1 0x540000 各 **0x520000（5,373,952 B）**；res **0xA60000，0x5A0000（5,898,240 B）**，结束于正好 16 MiB；nvs / otadata / phy_init / coredump / storage(0x1420000, 0xBE0000) 不变；0x1000000–0x1420000 留空。app 上限按 92% 计 **4,943,035 B**（本版 app 见下）；res 余量约 480 KB。`kota.c` 分区核对表、`KOBI_PTAB_ID`、模拟器、`make_ota_release.py` 默认 ptab、`make_dist.py`、测试同步改。r4.2/r4.3 → r4.3.1 不能 OTA（清单 ptab 对不上，旧机自动拒绝）。
+- **res 映射**：`hal_res_map` 先查「分区末尾 ≤ 16 MiB」，不满足时打印明确原因（旧分区表 → 重新全新安装）；成功时打印映射地址。kres 校验逻辑不变（本来就是对的）。
+- **内部 RAM（P0）**：`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` + `components/kobi_ui/linker.lf`、`components/kobi_core/linker.lf`（IDF 官方 `extram_bss` 机制）：两个组件的 .bss 进 PSRAM（只在任务里访问，无中断 / IRAM 代码）；同一开关让 IDF 把 Wi-Fi / LWIP 的 .bss 也放 PSRAM。Wi-Fi 静态 RX 16→8、静态 TX 16→8、RX BA 窗口 16→8（Kobi 流量是 HTTPS 文本与 24 kHz 语音）；`ESP_WIFI_IRAM_OPT / RX_IRAM_OPT / SLP_IRAM_OPT` 关（C5 上 IRAM/DRAM 共用，省下的就是堆）。Wi-Fi 驱动初始化提前到显示 / 音频之前。每个启动阶段打印内部堆（空闲 / 最大块 / DMA / 最低水位）与 PSRAM 空闲，启动完成再打一行总账。
+- **卡顿**：① Kobi 光栅化改 Q16 定点（几何仍用浮点，每条边每行几次），填充只扫本轮写到的行列；装饰贴纸双线性改定点步进。与旧浮点版对照（300 个随机多边形、200×200 画布）：每通道最大差 2、清零正确。② 屏幕亮着（背光 > 0）持有 CPU 满频锁，熄屏释放，省电逻辑不变。③ 绘制缓冲 240×20 → **240×40**（横屏每块 30 行，整屏 8 块；两块内部 DMA 共 38,400 B），SPI 总线最大传输同步改。转场方式不变（已是位移 + 同色遮罩，无离屏图层、无阴影）。
+- **性能日志（默认关）**：诊断页「串口性能日志」开关（存 NVS `perflog`，掉电保持），或编译开关 `CONFIG_KOBI_PERF_LOG`。开后每 2 秒串口一行 `I (…) perf: fps=… refr=平均/最长ms spiwait=…ms flush=块数 px=像素(折合几屏) touch=平均/最长ms(n=次数) kobi=平均/最长ms(n=帧数) cpu=…MHz int=内部空闲K(min 最低K) ps=PSRAM空闲K`。帧率统计只算真正重绘的刷新（以前空刷新也算进去，平均耗时被稀释）。
+- **冷启动黑屏（P2，推测性加固）**：CH32V003 扩展器初始化失败重试 6 次、间隔 50 ms，每次失败打日志；背光 PWM 写失败 100 ms 后重试；亮屏时再发一次 DISPON；背光仍失败打 ERROR。
+- **配网**：Wi-Fi 驱动不可用时开配网热点直接报失败（以前会继续往下走）；配网热点开着时暂停「已存网络」自动重连轮换（STA 换信道会把连在热点上的手机踢掉），关热点恢复。
+- **配网收尾**：设备连上路由器后热点不再自动关（单射频换信道，手机可能短暂掉线），保持到 App 调新接口 `POST /api/v1/wifi/prov/done`（设备 3 秒后关热点，返回 `apOpen`）或内置网页调 `/api/prov/ack`，或 10 分钟到期；`wifi_connect` 回执与 `/api/status` 带新网络 `ssid` / `ip`；内置配网网页结果出来后显示新地址与「完成，关闭热点」按钮；Wi-Fi 密码 8–64 字节的明确错误。协议仍 v1.3（纯增量，见 `protocol/CHANGES-r4.3.1.md`）。
+- **烧录**：只能 USB 全新安装（erase-flash + merged.bin @0x0）。新增 Windows 一键脚本 `flash-and-log.bat COM3`（+ `flash_and_log.py`，macOS/Linux 也能用）：全擦 → 烧 → 复位 → 抓 60 秒启动日志，再引导打开「串口性能日志」抓 perf 日志，可选冷启动日志。
+- **版本**：`PROJECT_VER` 与 `KOBI_FW_VERSION` 都是 r4.3.1。
+
+### 验证结果（2026-12-12，HEAD 见 `tests/last_run.txt`）
+
+- 体积（目标板 IDF v5.5.6 干净重编）：app **4,409,936 B**（0x434A50），0x520000 分区 **82.06%**（92% 上限 4,944,035 B，余量 534,099 B）；res 5,409,557 B / 0x5A0000（91.7%，与 r4.3 字节相同）；内部 SRAM 静态余量 **151,552 B**（r4.3 37,712 B：应用与 Wi-Fi .bss 进 PSRAM）；IRAM 段 120,960 B；PSRAM XIP 关，check_xip 通过。
+- 测试（`tests/last_run.txt`）：test_core 171/0、r3 453/0、r41 176/0、r42 878/0、r43 152/0、r43 协议 95/0（+6 配网收尾）、voice 212/0、api unit 78/0、日程格式 19/0、三方一致性 395×3/0（+3 步）、App 1.0.2 兼容 0 不兼容、e2e 77/0、sim_r41 65/0、sim_r42 32/0、sim_r43 29/0、ota 53/0、kres 21/0、raster 定点对照 0 失败、交互轨迹 10 场景 0 超阈值、无阴影审计 144 状态 6473 对象 0 违规、44 页浅 9.08 / 深 10.07（仅「关于」页因版本号字样 +0.5）。
+- **全部未真机验证。**
+
+### 每帧预算（理论估算，未实测）
+
+| 项 | r4.3（80 MHz 实际运行） | r4.3.1（240 MHz） |
+|---|---|---|
+| Kobi 光栅化（桌面 Kobi，身体 + 两眼） | 约 300 ms+ | 约 2–4 ms（边界几何浮点约 1 万次 + 定点填充约 3 万像素） |
+| 整屏 SPI 传输（153,600 B @80 MHz） | 15.4 ms（DMA，和下一块绘制并行） | 同左 |
+| 整屏软件绘制（LVGL，取决于页面） | 约 3× r4.3.1 | 待 `perf` 日志 |
+| 目标 | — | Kobi 动画 30 fps（33 ms 预算）、转场 ≥ 30 fps |
+
+### 仍需真机确认 / 回传
+
+1. 冷启动（拔插 USB、不开串口）是否亮屏；不亮时请接串口再拔插一次，回传前 3 秒日志（看 `CH32V003 初始化失败` / `背光` 行）。
+2. 启动日志里各阶段「内部 … B（最大块 …）」——特别是「Wi-Fi 驱动」阶段之后与「运行中」之后的数值，以及 Wi-Fi 是否成功（没有 `esf_buf_setup_static`）。
+3. 诊断页打开「串口性能日志」，在桌面静置 10 秒、拖动 Kobi 10 秒、连续进出 3 个应用，回传 `perf:` 行。
+4. 字库：开机应看到 `res 分区 0xa60000（5898240 B）已映射` 与 `字库 ok（16 个）`。
+
+---
+
+# Kobi OS 固件 r4.3 · 状态说明（历史）
 
 ## r4.3（2026-12-12）：息屏与夜间、对话记忆、人设与称呼、对话记录同步、情绪状态机、崩溃转储回传 + 协议 v1.3
 
