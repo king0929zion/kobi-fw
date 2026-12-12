@@ -153,7 +153,9 @@ static void render(void)
                 lv_obj_set_style_bg_color(dot, T.primary, 0); lv_obj_set_style_bg_opa(dot, 153, 0);
             }
             if (m->verr) {   /* r4：语音对话错误只显示「未配置」或「错误」+ 一句原因，不伪造回复 */
-                char t[128]; snprintf(t, sizeof t, "%s · %s", kv_str(m->verr == KV_E_NOCFG ? KS_NOCFG : KS_ERROR, g_set.ui_lang), kv_err_reason((kv_err_t)m->verr));
+                char t[160];
+                extern void ai_voice_err_text(int err, char *out, size_t cap);
+                ai_voice_err_text(m->verr, t, sizeof t);
                 lv_obj_t *el = kui_label(box, t, F_BODY_S, T.error);
                 lv_obj_set_width(el, lv_pct(100)); lv_label_set_long_mode(el, LV_LABEL_LONG_WRAP);
             } else if (m->err || (m->cut && i == NM - 1)) {
@@ -731,11 +733,37 @@ static void wave_tick(lv_timer_t *t)
     }
     lv_obj_set_style_opa(s_wave, REC.cancel ? 0 : 255, 0);
 }
+/* r4.3.2：「未配置」与「麦克风硬件不可用」分开提示（以前统一成「麦克风不可用」） */
+extern const char *kvui_missing(void);
+static const char *mic_fail_text(void)
+{
+    switch (hal_mic_state()) {
+    case HAL_MIC_BUSY: return "麦克风正被占用（语音对话 / 播放中），稍后再试";
+    case HAL_MIC_CODEC: return "麦克风不可用：音频芯片初始化失败，请回传串口日志";
+    case HAL_MIC_NOMEM: return "麦克风不可用：内存不足，请回传串口日志";
+    default: return "麦克风不可用，请回传串口日志";
+    }
+}
+static void voice_nocfg_toast(void)
+{
+    static char t[128];
+    if (!kvui_available()) { kui_toast("语音模块没有启动（内存不足），请回传串口日志"); return; }
+    const char *m = kvui_missing();
+    snprintf(t, sizeof t, "语音未配置：缺%s · 在手机 App 或 设置 › AI 服务 › 语音服务 填写", m ? kp_voice_missing_text(m) : "语音服务");
+    kui_toast(t);
+}
+void ai_voice_err_text(int err, char *out, size_t cap)
+{
+    int l = g_set.ui_lang;
+    if (err == KV_E_NOCFG) { const char *m = kvui_missing(); snprintf(out, cap, "%s · 缺%s", kv_str(KS_NOCFG, l), m ? kp_voice_missing_text(m) : "语音服务"); }
+    else if (err == KV_E_AUDIO) snprintf(out, cap, "%s · %s", kv_str(KS_ERROR, l), mic_fail_text());
+    else snprintf(out, cap, "%s · %s", kv_str(KS_ERROR, l), kv_err_reason((kv_err_t)err));
+}
 static void mic_ev(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
     lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
-    if (c == LV_EVENT_PRESSED && kvui_available() && kvui_ready()) {   /* r4：百炼已配置 → 流式识别的按住说话 */
+    if (c == LV_EVENT_PRESSED && kvui_available() && kvui_ready()) {   /* r4：语音已配置 → 流式识别的按住说话 */
         if (kv_busy()) { kv_interrupt(); return; }
         cut_gen(); tts_stop_all();
         kv_err_t r = kvui_start(true);
@@ -748,10 +776,14 @@ static void mic_ev(lv_event_t *e)
         return;
     }
     if (c == LV_EVENT_PRESSED) {
+        /* 旧的「整段录音 → STT」路径只在旧 STT 已配置时使用；都没配 → 明确说缺什么，不去开麦克风 */
+        hal_ai_cfg_t lc;
+        if (!voice_cfg(false, &lc)) { memset(&lc, 0, sizeof lc); REC.on = false; voice_nocfg_toast(); return; }
+        memset(&lc, 0, sizeof lc);
         tts_stop_all();
         bool ok = hal_rec_start();
         vp_press(&s_vp, ok, lv_tick_get());
-        if (!ok) { kui_toast("麦克风不可用"); REC.on = false; return; }   /* 启动失败：本次按压直接结束 */
+        if (!ok) { kui_toast(mic_fail_text()); REC.on = false; return; }   /* 启动失败：本次按压直接结束 */
         REC.on = true; REC.cancel = false; REC.t0 = lv_tick_get(); REC.start = p;
         ST = S_LISTEN; s_listen[0] = 0;
         lv_obj_set_style_radius(s_mic, 12, 0);

@@ -308,15 +308,19 @@ static void rec_task(void *p)
     xSemaphoreGive(g_audio_mx);
     vTaskDelete(NULL);
 }
+/* r4.3.2：麦克风最近一次启动结果（区分「被占用」「音频芯片初始化失败」「内存不足」，提示文案与 /voice/status 用） */
+static volatile int s_mic_st;   /* HAL_MIC_* */
+int hal_mic_state(void) { return s_mic_st; }
 bool hal_rec_start(void)
 {
-    if (s_recording) return false;   /* r3：上一段还没结束，视为启动失败（不会误发旧录音） */
-    if (xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(200)) != pdTRUE) return false;
-    if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); return false; }
+    if (s_recording) { s_mic_st = HAL_MIC_BUSY; return false; }   /* r3：上一段还没结束，视为启动失败（不会误发旧录音） */
+    if (xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(200)) != pdTRUE) { s_mic_st = HAL_MIC_BUSY; ESP_LOGW(TAG, "录音启动失败：音频被占用（语音对话 / 唤醒词 / 播放）"); return false; }
+    if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_CODEC; ESP_LOGE(TAG, "录音启动失败：ES8311 编解码器打开失败（codec=%p）", (void *)s_codec); return false; }
     if (!g_rec) g_rec = (int16_t *)heap_caps_malloc(SR * REC_MAX_S * 2, MALLOC_CAP_SPIRAM);
-    if (!g_rec) { xSemaphoreGive(g_audio_mx); return false; }
+    if (!g_rec) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：PSRAM 不足（%u B）", (unsigned)(SR * REC_MAX_S * 2)); return false; }
     g_rec_n = 0; s_peak = 0; s_rec_limit = false; s_recording = true;
-    if (xTaskCreate(rec_task, "rec", 4096, NULL, 6, NULL) != pdPASS) { s_recording = false; xSemaphoreGive(g_audio_mx); return false; }
+    if (xTaskCreate(rec_task, "rec", 4096, NULL, 6, NULL) != pdPASS) { s_recording = false; xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：任务栈内存不足"); return false; }
+    s_mic_st = HAL_MIC_OK;
     return true;
 }
 void hal_rec_stop(void) { s_recording = false; vTaskDelay(pdMS_TO_TICKS(40)); }
@@ -372,10 +376,14 @@ void hal_play_wav_async(const char *path, hal_result_cb_t cb, void *ud)
 
 /* ================= 时间：SNTP 校时写入 PCF85063，断网用 RTC ================= */
 static int s_tsrc;
+extern void kapi_time_changed(const char *source);
+static void ntp_evt(void *p) { (void)p; kapi_time_changed("ntp"); }
 static void sntp_cb(struct timeval *tv)
 {
     (void)tv;
+    bool first = s_tsrc != 2;
     s_tsrc = 2;
+    if (first) hal_ui_post(ntp_evt, NULL);   /* r4.3.2：time.changed（只在本次开机第一次同步时推） */
     time_t now = time(NULL); struct tm tm; gmtime_r(&now, &tm);   /* RTC 存 UTC，时区变化不影响 */
     bsp_sensor_datetime_t d = {(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour, (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, (uint8_t)tm.tm_wday};
     bsp_rtc_set_datetime(&d);
@@ -426,6 +434,18 @@ bool hal_time_ntp_enabled(void) { return s_ntp_on; }
 void hal_time_now(struct tm *out) { time_t t = time(NULL); localtime_r(&t, out); }
 int64_t hal_unix_now(void) { return (int64_t)time(NULL); }
 bool hal_time_synced(void) { return s_tsrc == 2; }
+/* r4.3.2：POST /api/v1/time —— App 用手机时间对时：系统时间 + RTC（UTC） */
+bool hal_time_set_unix(int64_t t)
+{
+    struct timeval tv = {(time_t)t, 0};
+    if (settimeofday(&tv, NULL) != 0) return false;
+    time_t now = (time_t)t; struct tm tm; gmtime_r(&now, &tm);
+    bsp_sensor_datetime_t d = {(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour, (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, (uint8_t)tm.tm_wday};
+    bsp_rtc_set_datetime(&d);
+    if (s_tsrc != 2) s_tsrc = 3;
+    ESP_LOGI(TAG, "App 对时完成并写入 RTC（UTC）");
+    return true;
+}
 int  hal_time_source(void) { return s_tsrc; }
 bool hal_rtc_read(struct tm *o)
 {
@@ -856,8 +876,9 @@ static void health_cb(void *a)
 #include "kv_port_esp.h"
 static bool kva_acq(int t)
 {
-    if (!g_audio_mx || xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(t)) != pdTRUE) return false;
-    if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); return false; }
+    if (!g_audio_mx || xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(t)) != pdTRUE) { if (t >= 1000) s_mic_st = HAL_MIC_BUSY; return false; }
+    if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_CODEC; ESP_LOGE(TAG, "语音：ES8311 编解码器打开失败"); return false; }
+    if (t >= 1000) s_mic_st = HAL_MIC_OK;   /* 唤醒词轮询（30 ms）不改状态 */
     return true;
 }
 static void kva_rel(void) { xSemaphoreGive(g_audio_mx); }

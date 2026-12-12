@@ -44,6 +44,9 @@ bool sim_ntp_on = true; int sim_ntp_starts;   /* r4.0 clock.ntp：模拟 SNTP �
 void hal_time_ntp_enable(bool on) { if (on == sim_ntp_on) return; sim_ntp_on = on; if (on) sim_ntp_starts++; }
 bool hal_time_ntp_enabled(void) { return sim_ntp_on; }
 bool hal_time_synced(void) { return sim_ntp_on; }
+
+bool hal_time_set_unix(int64_t t) { (void)t; return true; }
+int hal_mic_state(void) { return HAL_MIC_OK; }
 int hal_time_source(void) { return sim_ntp_on ? 2 : 1; }
 void hal_time_set_tz(int m) { (void)m; }
 bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }

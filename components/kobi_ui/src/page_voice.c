@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include "cJSON.h"
 #include "kprov.h"
+#include "kapi.h"
 #include "ktools.h"
 
 kv_settings_t g_kvset;
@@ -54,13 +55,19 @@ static const ai_prov_t *ds_prov(void)
     }
     return NULL;
 }
-bool kvui_ds_ready(void) { return ds_prov() != NULL; }
-bool kvui_ready(void)
+bool kvui_ds_ready(void) { kui_ai_load(); char k[200]; bool ok = kp_ds_key(&g_ai, k, sizeof k); memset(k, 0, sizeof k); return ok; }   /* r4.3.2：含 App 单独存的百炼 Key */
+/* r4.3.2：语音是否配好 —— 与 GET /ai 的 voiceReady、GET /voice/status 同一判定（kapi_voice_missing → kp_voice_missing）。
+ * 以前只看「LLM 列表里有没有通义千问 Key」：App 单独存的百炼 Key、选 openai / 火山识别都被判成未配置，
+ * 按麦克风时退回旧的整段录音路径，失败又统一提示「麦克风不可用」。读文件有成本：缓存 3 秒，配置变化时立即作废。 */
+static int s_vr = -1; static const char *s_vmiss; static uint32_t s_vr_at;
+static void vready_dirty(void) { s_vr = -1; }
+const char *kvui_missing(void)
 {
-    if (!kvui_ds_ready()) return false;
-    if (g_kvset.mode == KV_MODE_REALTIME) return true;
-    return ai_cfg_default(&g_ai) != NULL;
+    uint32_t now = lv_tick_get();
+    if (s_vr < 0 || now - s_vr_at > 3000) { s_vmiss = kapi_voice_missing(); s_vr = s_vmiss == NULL; s_vr_at = now; }
+    return s_vmiss;
 }
+bool kvui_ready(void) { return kvui_missing() == NULL; }
 static void sys_prompt(char *out, size_t cap)
 {
     out[0] = 0;
@@ -68,16 +75,28 @@ static void sys_prompt(char *out, size_t cap)
     r43_persona_sys(out, cap > 200 ? cap - 200 : cap);   /* r4.3：实时模式同一份人设与称呼（留出下面语音附加说明的空间） */
     strncat(out, " 你在用语音和用户对话：回答口语化、简短（一般不超过三句），不要用 Markdown、列表或表情符号。需要调音量、亮度、外观、番茄钟/计时、打开天气日历时钟、换装饰时调用工具。", cap - strlen(out) - 1);
 }
+/* r4.3.2：当前识别 / 合成服务商的唯一真相是 g_ext.asr_prov / tts_prov（NVS x_asr / x_tts，App 的 PATCH /providers 与
+ * voice.asrProvider 写的就是它）；speech.json 里的 asr / tts 只做镜像。以前设备运行时读 speech.json → App 切换不生效。 */
 void kvui_speech_load(kp_speech_t *sp)
 {
     bool bad = false; char *j = kui_load_file("speech.json", 16 * 1024, &bad);
     if (!kp_speech_from_json(sp, j)) kp_speech_defaults(sp);
     free(j);
+    snprintf(sp->asr, sizeof sp->asr, "%s", kp_speech_id(KP_ASR, g_ext.asr_prov));
+    snprintf(sp->tts, sizeof sp->tts, "%s", kp_speech_id(KP_TTS, g_ext.tts_prov));
 }
+static void vready_dirty(void);
 bool kvui_speech_save(const kp_speech_t *sp)
 {
     char *j = kp_speech_to_json(sp); if (!j) return false;
-    bool ok = kui_save_file("speech.json", j); free(j); return ok;
+    bool ok = kui_save_file("speech.json", j); free(j);
+    int a = kp_speech_index(KP_ASR, sp->asr), t = kp_speech_index(KP_TTS, sp->tts);
+    if (a >= 0 && t >= 0 && (a != g_ext.asr_prov || t != g_ext.tts_prov)) {   /* 设备设置页选了别的服务商 → 写唯一真相并推给 App */
+        g_ext.asr_prov = a; g_ext.tts_prov = t; kapi_ext_save(&g_ext, kui_kv());
+        extern void kapi_sync(const char *src); kapi_sync("device");
+    }
+    vready_dirty(); kapi_voice_recheck();
+    return ok;
 }
 bool kvui_build_cfg(kv_config_t *c)
 {
@@ -326,7 +345,8 @@ bool kvui_test_start2(void (*done)(int err, const char *why), int *sync_err)
     s_api_test = NULL; s_api_test2 = done; return true;
 }
 bool kvui_busy_state(int *st) { *st = s_kv_ok ? (int)kv_state() : 0; return true; }
-void kvui_apply(void) { kvui_settings_load(); if (s_kv_ok && kv_wake_available()) kv_wake_enable(g_kvset.wake); }
+void kvui_apply(void) { kvui_settings_load(); vready_dirty(); if (s_kv_ok && kv_wake_available()) kv_wake_enable(g_kvset.wake); }
+void kvui_cfg_changed(void) { vready_dirty(); }   /* AI 服务商（Key / 模型）变了：kapi_dev changed("ai") 调用 */
 static void test_result(const kv_event_t *e)
 {
     if (s_api_test) { s_api_test(e->err == KV_OK, e->err ? kv_err_reason(e->err) : NULL); s_api_test = NULL; }

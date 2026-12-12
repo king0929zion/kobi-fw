@@ -507,7 +507,7 @@ static void vrec_ev(lv_event_t *e)
     lv_event_code_t c = lv_event_get_code(e);
     if (c == LV_EVENT_PRESSED) {
         bool ok = hal_rec_start(); vp_press(&s_vvp, ok, lv_tick_get());
-        if (!ok) { kui_toast("麦克风不可用"); return; }
+        if (!ok) { int ms = hal_mic_state(); kui_toast(ms == HAL_MIC_BUSY ? "麦克风正被占用，稍后再试" : ms == HAL_MIC_CODEC ? "麦克风不可用：音频芯片初始化失败" : "麦克风不可用"); return; }
         lv_obj_set_style_bg_color(s_vrec, T.error, 0); lv_label_set_text(lv_obj_get_child(s_vrec, 1), "松开保存");
     } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
         lv_obj_set_style_bg_color(s_vrec, T.primary, 0); lv_label_set_text(lv_obj_get_child(s_vrec, 1), "按住录音");

@@ -31,6 +31,9 @@ void hal_beep(void);                       /* 单次提示音（r3：音频忙�
 
 /* ---------- 时间 ---------- */
 void hal_time_now(struct tm *out);         /* 本地时间（Asia/Shanghai 默认） */
+bool hal_time_set_unix(int64_t unix_sec);    /* r4.3.2：App 对时（系统时间 + RTC） */
+enum { HAL_MIC_UNKNOWN = 0, HAL_MIC_OK = 1, HAL_MIC_BUSY = 2, HAL_MIC_CODEC = 3, HAL_MIC_NOMEM = 4 };
+int  hal_mic_state(void);                   /* r4.3.2：麦克风最近一次启动结果 HAL_MIC_* */
 bool hal_time_synced(void);                /* 是否已通过 SNTP 校时 */
 /* r3：校时来源 0 未校时 1 RTC 2 SNTP；时区（分钟偏移） */
 int  hal_time_source(void);

@@ -66,7 +66,7 @@ static void changed(const char *w)
     bool all = !strcmp(w, "*");
     if (all || !strcmp(w, "notes")) notes_reload();
     if (all || !strcmp(w, "calendar")) calendar_reload();
-    if (all || !strcmp(w, "ai")) kui_ai_load();
+    if (all || !strcmp(w, "ai")) { kui_ai_load(); extern void kvui_cfg_changed(void); kvui_cfg_changed(); }
     if (all) { draw_reload(); chats_reload(); ltm_reload(); }
     if (all || !strcmp(w, "alarms") || !strcmp(w, "stars") || !strcmp(w, "dreams")) {
         const char *top = nav_top_id();
@@ -598,6 +598,10 @@ static int ota_pull_install(void)
     s_opi_busy = true; lv_async_call(opi_start, NULL); return 0;
 }
 extern void r42_perf_get(cJSON *o);                     /* r42_diag.c */
+/* r4.3.2 */
+static const char *mic_state(void) { static const char *const N[] = {"unknown", "ok", "busy", "codec_fail", "nomem"}; int m = hal_mic_state(); return m >= 0 && m <= 4 ? N[m] : "unknown"; }
+static bool time_set(int64_t t) { bool ok = hal_time_set_unix(t); if (ok) clock_settings_changed(); return ok; }
+static bool time_synced(void) { return hal_time_source() != 0; }
 void kapi_dev_init(void)
 {
     (void)sel_start_wrap;
@@ -624,11 +628,13 @@ void kapi_dev_init(void)
         .provider_test = r42_provider_test, .perf_get = r42_perf_get,   /* r4.2 */
         .diag_get = r42_diag_json, .ota_pull_check = ota_pull_check, .ota_pull_install = ota_pull_install,
         .coredump_raw = cd_raw, .coredump_erase = cd_erase, .secrets = secrets,   /* r4.3 */
+        .mic_state = mic_state, .time_set = time_set, .time_synced = time_synced,   /* r4.3.2 */
     };
     { extern void r43_host_fill(kapi_host_t *h); r43_host_fill(&HOST); }
     mx_load();
     (void)rnd;
     kapi_init(&HOST);
+    kapi_voice_migrate();   /* r4.3.2：当前识别/合成服务商以 NVS x_asr/x_tts 为准（升级时从 speech.json 迁一次） */
     kapi_apply_tz();
     hal_time_ntp_enable(g_ext.ntp);   /* 开机按设置（time_init 已按 NVS 预先决定是否启动，这里与迁移/越界回默认后的值对齐） */
     s_font = g_ext.font_size;
