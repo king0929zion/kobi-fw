@@ -1,0 +1,7 @@
+# r4.3.1：业务层静态数组（kapi 会话表等约 8 KB .bss）放进 PSRAM，把内部 SRAM 让给 Wi-Fi / DMA / 任务栈。
+# 这些变量只在 LVGL 任务与普通任务里访问（没有中断、没有 IRAM 代码），Flash 擦写关 cache 期间这些任务本来就暂停。
+[mapping:kobi_core_extbss]
+archive: libkobi_core.a
+entries:
+    if SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        * (extram_bss)

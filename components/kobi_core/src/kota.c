@@ -110,9 +110,9 @@ bool kota_key_fp(const char *pem, size_t plen, char out[65])
 }
 
 /* ---- 分区表核对（与 partitions.csv 一致；改分区表必须同时改这里与 KOBI_PTAB_ID） ---- */
-static const struct { const char *label; uint32_t addr, size; } PT_R42[] = {
-    {"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"ota_0", 0x20000, 7u << 20}, {"ota_1", 0x720000, 7u << 20},
-    {"res", 0xE20000, 6u << 20}, {"storage", 0x1420000, 0xBE0000},
+static const struct { const char *label; uint32_t addr, size; } PT_R42[] = {   /* r4.3.1 布局（名字沿用） */
+    {"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"ota_0", 0x20000, 0x520000}, {"ota_1", 0x540000, 0x520000},
+    {"res", 0xA60000, 0x5A0000}, {"storage", 0x1420000, 0xBE0000},
 };
 const char *kota_ptab_id(const kota_part_t *p, int n)
 {

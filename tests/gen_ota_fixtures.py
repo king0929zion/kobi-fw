@@ -21,7 +21,7 @@ w('rel_pub.pem', pub_pem(rel)); w('other_pub.pem', pub_pem(other)); w('dev_pub.p
 
 img = bytes([0xE9]) + os.urandom(65535)
 w('app.bin', img)
-base = {'sigv': 2, 'board': mr.BOARD, 'version': 'r4.4', 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r42',
+base = {'sigv': 2, 'board': mr.BOARD, 'version': 'r4.4', 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r431',
         'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(), 'url': 'https://example.invalid/kobi_os_fw.bin'}
 
 def sign(m, keys):
@@ -44,14 +44,14 @@ t = sign(base, ['rel']); t['ptab'] = 'kobi-pt-r41'; put('m_tamper_ptab.json', t)
 t = sign(base, ['rel']); t['channel'] = 'beta'; put('m_tamper_chan.json', t)
 t = sign(base, ['rel']); s = t['sigs'][0]['sig']; t['sigs'][0]['sig'] = s[:10] + ('A' if s[10] != 'A' else 'B') + s[11:]; put('m_badsig.json', t)
 t = sign(base, ['rel']); t['sigs'][0]['alg'] = 'ecdsa-p256'; put('m_algswap.json', t)    # 正式签名冒充开发签名
-put('m_old.json', sign(dict(base, version='r4.2'), ['rel']))   # r4.3 固件：更旧
-put('m_same.json', sign(dict(base, version='r4.3'), ['rel']))   # 同版本（KOBI_FW_VERSION）
+put('m_old.json', sign(dict(base, version='r4.3'), ['rel']))   # r4.3.1 固件：更旧
+put('m_same.json', sign(dict(base, version='r4.3.1'), ['rel']))   # 同版本（KOBI_FW_VERSION）
 put('m_secure0.json', sign(dict(base, secureVersion=0), ['rel']))
 put('m_ptab.json', sign(dict(base, ptab='kobi-pt-r41'), ['rel']))
 put('m_board.json', sign(dict(base, board='esp32s3-box'), ['rel']))
 put('m_http.json', sign(dict(base, url='http://example.invalid/kobi_os_fw.bin'), ['rel']))
 put('m_ftp.json', sign(dict(base, url='ftp://example.invalid/kobi_os_fw.bin'), ['rel']))
-put('m_big.json', sign(dict(base, size=7 * 1024 * 1024 + 1), ['rel']))
+put('m_big.json', sign(dict(base, size=0x520000 + 1), ['rel']))
 put('m_v1.json', dict(sign(base, ['dev']), sigv=1))
 # r4.2 正式公钥指纹（仓库里的 main/ota_pub_release.pem）
 pem = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'main', 'ota_pub_release.pem'), 'rb').read()

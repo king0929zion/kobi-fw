@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.3"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.3.1"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -610,7 +610,7 @@ def h_wconn(m, q, b, ctx):
     if o.get("pass") is not None:
         pw = ks1.unseal(D.clients[ctx["cid"]]["seal"], o["pass"])
         need(pw is not None, "pass", "解密失败（ks1）")
-        need(8 <= len(pw.encode()) <= 64, "pass", "8..64 字节")
+        need(8 <= len(pw.encode()) <= 64, "pass", "Wi-Fi 密码须为 8–64 字节（开放网络不传 pass）")
     D.wifi["current"] = {"state": "connecting", "ssid": ssid, "rssi": None, "ip": None}
     def done():
         D.wifi["current"] = {"state": "connected", "ssid": ssid, "rssi": -55, "ip": "192.168.31.42"}

@@ -84,6 +84,8 @@ void hal_http_req_async(const kp_req_t *req, size_t cap, const char *want_hdr, h
 /* r4.2 资源分区：把 res 分区映射进地址空间（设备 esp_partition_mmap，只读、不占 RAM；模拟器读文件）。失败 *base=NULL */
 void hal_res_map(const uint8_t **base, size_t *len);
 uint32_t hal_us(void);                     /* 微秒计时（帧统计） */
+uint32_t hal_cpu_mhz(void);                /* r4.3.1：当前 CPU 频率（性能日志） */
+void hal_perf_line(const char *s);         /* r4.3.1：性能日志一行（设备：串口 ESP_LOGI；模拟器：stdout） */
 /* r4.2：固件分区信息（诊断页 / 诊断包） */
 typedef struct { char running[16], next[16], state[16]; uint32_t run_addr, run_size, res_addr, res_size; } hal_partinfo_t;
 void hal_part_info(hal_partinfo_t *o);

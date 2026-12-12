@@ -10,9 +10,9 @@
 extern "C" {
 #endif
 
-#define KOBI_FW_VERSION "r4.3"
+#define KOBI_FW_VERSION "r4.3.1"
 #define KOBI_BOARD_ID   "esp32c5-touch-lcd-2.8"
-#define KOBI_PTAB_ID    "kobi-pt-r42"     /* r4.2 分区表（7M+7M 应用 + 6M res）；OTA 清单的 ptab 必须与之相同 */
+#define KOBI_PTAB_ID    "kobi-pt-r431"    /* r4.3.1 分区表（0x520000×2 应用 + 0x5A0000 res @0xA60000，cache 映射全部 < 16 MiB）；OTA 清单的 ptab 必须与之相同。r4.2–r4.3 为 kobi-pt-r42 */
 #define KOBI_SECURE_VERSION 1             /* r4.2 起：OTA 清单 secureVersion 低于它的包一律拒绝（防降级） */
 
 /* ===================== 原子文件（01） =====================
@@ -246,7 +246,9 @@ bool bk_read_manifest(const char *dir, bk_manifest_t *m);
 int  bk_restore(const char *src_dir, const char *data_dir, int mask, char *err, size_t ecap);
 
 /* ===================== 配网表单（第 5 节手机配网） ===================== */
-typedef struct { char ssid[33], pass[65], base[160], model[64], key[200], stt_model[48]; } prov_form_t;
+typedef struct { char ssid[33], pass[65], base[160], model[64], key[200], stt_model[48]; uint8_t too_long; /* r4.3.1：位 0 ssid、位 1 pass 超长（以前静默截断） */ } prov_form_t;
+/* r4.3.1：表单错误的机器可读代码（ssid_length / pass_length / need_input / bad_base / need_model / need_key），无错返回 NULL */
+const char *prov_form_code(const prov_form_t *f);
 void url_decode(char *s);
 bool prov_parse_form(const char *body, prov_form_t *f);       /* application/x-www-form-urlencoded */
 const char *prov_form_check(const prov_form_t *f);            /* 缺项返回原因 */

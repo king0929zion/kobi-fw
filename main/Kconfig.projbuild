@@ -27,4 +27,11 @@ menu "Kobi OS"
             r4.3: when enabled, updates fetched by the device (/ota/check, settings > update)
             must carry a valid release RSA-3072 signature; development ECDSA signatures are rejected.
             Default off so development boards can still be tested with dev-signed builds (docs/OTA.md 5).
+config KOBI_PERF_LOG
+    bool "开机即打开串口性能日志（r4.3.1）"
+    default n
+    help
+        每 2 秒在串口打印一行：有效帧率、单帧刷新耗时（平均/最长）、等 SPI 传输的时间、送屏像素、触摸到出图延迟、
+        Kobi 光栅化耗时、CPU 频率、内部 RAM / PSRAM 余量。默认关；诊断页「串口性能日志」可随时开关（保存在 NVS）。
+
 endmenu

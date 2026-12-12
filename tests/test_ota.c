@@ -22,7 +22,7 @@ static char *slurp(const char *name, size_t *n)
     if (n) *n = (size_t)l; return b;
 }
 static char *REL, *DEV, *OTHER, *RSA2K, *REAL_REL; static size_t RELn, DEVn, OTHERn, RSA2Kn, REAL_RELn;
-#define PART (7u << 20)
+#define PART 0x520000u   /* r4.3.1 应用分区 */
 #define BOARD KOBI_BOARD_ID
 /* 设备上的完整判定顺序（与 hal_esp_net.c ota_meta_got 相同）：解析 → 检查 → 验签。返回 0 通过；1 无更新；-1 拒绝 */
 static int decide(const char *file, int *key, const char **why)
@@ -104,10 +104,14 @@ int main(int argc, char **argv)
 
     CASE("分区表不符 · 清单 ptab=kobi-pt-r41");
     CHECK(decide("m_ptab.json", &key, &why) == -1 && why && strstr(why, "分区表"), "why=%s", why ? why : "");
-    CASE("分区表核对 · r4.2 布局 → kobi-pt-r42");
+    CASE("分区表核对 · r4.3.1 布局 → kobi-pt-r431");
+    { kota_part_t P[] = {{"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"phy_init", 0x11000, 0x1000}, {"coredump", 0x12000, 0xE000},
+                         {"ota_0", 0x20000, 0x520000}, {"ota_1", 0x540000, 0x520000}, {"res", 0xA60000, 0x5A0000}, {"storage", 0x1420000, 0xBE0000}};
+      CHECK(!strcmp(kota_ptab_id(P, 8), KOBI_PTAB_ID) && !strcmp(KOBI_PTAB_ID, "kobi-pt-r431"), "r431 布局识别为 %s", kota_ptab_id(P, 8)); }
+    CASE("分区表核对 · r4.2/r4.3 布局（res 跨 16 MiB）→ unknown → 不能 OTA 到 r4.3.1");
     { kota_part_t P[] = {{"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"phy_init", 0x11000, 0x1000}, {"coredump", 0x12000, 0xE000},
                          {"ota_0", 0x20000, 7u << 20}, {"ota_1", 0x720000, 7u << 20}, {"res", 0xE20000, 6u << 20}, {"storage", 0x1420000, 0xBE0000}};
-      CHECK(!strcmp(kota_ptab_id(P, 8), KOBI_PTAB_ID), "r42 布局识别为 %s", kota_ptab_id(P, 8)); }
+      CHECK(!strcmp(kota_ptab_id(P, 8), "unknown"), "r42 布局识别为 %s", kota_ptab_id(P, 8)); }
     CASE("分区表核对 · r4.1 布局（10M+10M，无 res）→ unknown → 清单必然不符");
     { kota_part_t P[] = {{"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"phy_init", 0x11000, 0x1000}, {"coredump", 0x12000, 0xE000},
                          {"ota_0", 0x20000, 10u << 20}, {"ota_1", 0xA20000, 10u << 20}, {"storage", 0x1420000, 0xBE0000}};
@@ -115,7 +119,7 @@ int main(int argc, char **argv)
       char *j = slurp("m_rel.json", NULL); kota_manifest_t m; kota_parse(j, &m); free(j);
       CHECK(kota_check(&m, BOARD, "r4.1", 0, id, PART, false, NULL) != NULL, "r41 分区表竟可 OTA"); }
     CASE("分区表核对 · res 分区地址偏 4 KB → unknown");
-    { kota_part_t P[] = {{"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"ota_0", 0x20000, 7u << 20}, {"ota_1", 0x720000, 7u << 20}, {"res", 0xE21000, 6u << 20}, {"storage", 0x1420000, 0xBE0000}};
+    { kota_part_t P[] = {{"nvs", 0x9000, 0x6000}, {"otadata", 0xF000, 0x2000}, {"ota_0", 0x20000, 0x520000}, {"ota_1", 0x540000, 0x520000}, {"res", 0xA61000, 0x5A0000}, {"storage", 0x1420000, 0xBE0000}};
       CHECK(!strcmp(kota_ptab_id(P, 6), "unknown"), "偏移未发现"); }
     CASE("板型不符 / 超过分区大小 / v1 清单 / 坏 JSON");
     CHECK(decide("m_board.json", &key, &why) == -1 && why && strstr(why, "板型"), "board why=%s", why ? why : "");

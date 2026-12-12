@@ -40,6 +40,8 @@
 #include "host/ble_store.h"
 #include "host/util/util.h"
 #include "esp_random.h"
+#include "esp_pm.h"
+#include "esp_private/esp_clk.h"
 void ble_store_config_init(void);
 
 const char *TAG_HAL = "hal";
@@ -83,7 +85,11 @@ void hal_boot_stage(int stage)
     s_stage_rtc = stage; s_stage_magic = 0x4B4F4249;
     nvs_handle_t h;
     if (nvs_open("kobiboot", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, "stage", stage); nvs_commit(h); nvs_close(h); }
-    ESP_LOGI(TAG, "启动阶段 %d %s", stage, boot_stage_name(stage));
+    /* r4.3.1：每个阶段都打内部 RAM 余量（总空闲 / 最大连续块 / 可 DMA 空闲）与 PSRAM 空闲——运行时预算靠它回传，静态余量说明不了问题 */
+    ESP_LOGI(TAG, "启动阶段 %d %s · 内部 %u B（最大块 %u，DMA %u，最低 %u）· PSRAM %u KB", stage, boot_stage_name(stage),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }
 /* 在 NVS 初始化之后、其他外设之前调用一次 */
 void hal_boot_begin(void)
@@ -211,7 +217,22 @@ void hal_coredump_info(void *obj)
 }
 
 /* ================= 显示 / 声音 ================= */
-void hal_backlight_set(int p) { bsp_display_brightness_set(p < 0 ? 0 : p > 100 ? 100 : p); }
+/* r4.3.1 卡顿根因之一：r3 起开着动态调频（240/80 MHz），但没有任何地方持有 CPU_FREQ_MAX 锁，
+ * LVGL 绘制与 Kobi 光栅化大部分时间跑在 80 MHz。现在：屏幕亮着（背光 > 0）就持有 CPU 满频锁，熄屏（背光 0）释放，省电逻辑不变。 */
+static esp_pm_lock_handle_t s_ui_lock; static bool s_ui_lock_on;
+void hal_ui_boost(bool on)
+{
+#if CONFIG_PM_ENABLE
+    if (!s_ui_lock && esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "kobi_ui", &s_ui_lock) != ESP_OK) return;
+    if (on == s_ui_lock_on) return;
+    if ((on ? esp_pm_lock_acquire(s_ui_lock) : esp_pm_lock_release(s_ui_lock)) == ESP_OK) s_ui_lock_on = on;
+#else
+    (void)on;
+#endif
+}
+void hal_backlight_set(int p) { p = p < 0 ? 0 : p > 100 ? 100 : p; hal_ui_boost(p > 0); bsp_display_brightness_set(p); }
+uint32_t hal_cpu_mhz(void) { return (uint32_t)(esp_clk_cpu_freq() / 1000000); }
+void hal_perf_line(const char *s) { ESP_LOGI("perf", "%s", s); }
 static esp_codec_dev_handle_t s_codec;
 SemaphoreHandle_t g_audio_mx;
 static int s_vol = 60;
@@ -646,11 +667,14 @@ void hal_res_map(const uint8_t **base, size_t *len)
 {
     *base = NULL; *len = 0;
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "res");
-    if (!p) { ESP_LOGE(TAG, "没有 res 分区（分区表不是 r4.2？）"); return; }
+    if (!p) { ESP_LOGE(TAG, "没有 res 分区（分区表不对，请按 FLASHING.md 用 merged.bin 全新安装）"); return; }
+    /* r4.3.1：四线 Flash 的 cache 只能映射 16 MiB 以内（24 位地址）。r4.2/r4.3 的 res 在 0xE20000–0x1420000，跨界 → mmap 必然失败 */
+    if (p->address + p->size > 0x1000000) { ESP_LOGE(TAG, "res 分区 0x%lx+0x%lx 超过 16 MiB，无法映射：分区表是旧版，请用 r4.3.1 merged.bin 全新安装", (unsigned long)p->address, (unsigned long)p->size); return; }
     const void *ptr = NULL; esp_partition_mmap_handle_t h;
     esp_err_t r = esp_partition_mmap(p, 0, p->size, ESP_PARTITION_MMAP_DATA, &ptr, &h);
     if (r != ESP_OK) { ESP_LOGE(TAG, "res 分区映射失败 %s", esp_err_to_name(r)); return; }
     *base = (const uint8_t *)ptr; *len = p->size;
+    ESP_LOGI(TAG, "res 分区 0x%lx（%lu B）已映射到 %p", (unsigned long)p->address, (unsigned long)p->size, ptr);
 }
 uint32_t hal_us(void) { return (uint32_t)esp_timer_get_time(); }
 void hal_part_info(hal_partinfo_t *o)

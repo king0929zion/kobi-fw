@@ -319,11 +319,18 @@ static void pv_confirm_ui(void)
 static char *status_json(void)
 {
     cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "msg", s_pv_msg); cJSON_AddBoolToObject(o, "done", s_pv_done);
+    /* r4.3.1：结果写进回执——Wi-Fi 步骤通过后带新网络名与 IP。设备连上家里路由后热点会跟着换信道（单射频），
+     * 手机可能短暂掉线；热点保留到 App POST /api/prov/ack 或 10 分钟窗口到期，App 重连热点后仍能读到这份结果。 */
+    { char ss[40] = ""; hal_wifi_state_t ws = hal_wifi_state(ss, sizeof ss);
+      cJSON_AddBoolToObject(o, "wifiOk", s_ps[0] == 2 && ws == HAL_WIFI_CONNECTED);
+      if (s_ps[0] == 2 && ws == HAL_WIFI_CONNECTED) { char ip[20] = ""; hal_ip_str(ip, sizeof ip); cJSON_AddStringToObject(o, "ssid", ss); cJSON_AddStringToObject(o, "ip", ip); } }
     cJSON *a = cJSON_AddArrayToObject(o, "steps");
     static const char *const SS[] = {"待测", "进行中", "通过", "失败", "跳过"};
     for (int i = 0; i < 4; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "n", PSN[i]); cJSON_AddStringToObject(x, "s", SS[s_ps[i]]); cJSON_AddStringToObject(x, "d", s_pd[i]); cJSON_AddItemToArray(a, x); }
     char *s = cJSON_PrintUnformatted(o); cJSON_Delete(o); return s;
 }
+static void pv_draw(void);
+static void pv_ack_close(lv_timer_t *t) { (void)t; hal_web_stop(); pv_draw(); }
 static void prov_req(const char *method, const char *path, const char *body, char **resp, const char **ctype, int *status)
 {
     if (!strcmp(method, "GET") && (!strcmp(path, "/") || !strncmp(path, "/?", 2))) { *resp = dupstr(WEB_PROV_HTML); *ctype = "text/html; charset=utf-8"; return; }
@@ -331,11 +338,16 @@ static void prov_req(const char *method, const char *path, const char *body, cha
     if (!strcmp(method, "POST") && !strcmp(path, "/api/prov")) {
         prov_form_t f; prov_parse_form(body, &f);
         const char *e = prov_form_check(&f);
-        if (e) { *status = 400; cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "err", e); *resp = cJSON_PrintUnformatted(o); cJSON_Delete(o); return; }
+        if (e) { *status = 400; cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "err", e); const char *ec = prov_form_code(&f); if (ec) cJSON_AddStringToObject(o, "code", ec);
+                 *resp = cJSON_PrintUnformatted(o); cJSON_Delete(o); memset(&f, 0, sizeof f); return; }
         s_pf = f; s_pf_pending = true; s_pv_done = false; for (int i = 0; i < 4; i++) set_step(i, 0, "");
         snprintf(s_pv_msg, sizeof s_pv_msg, "请在设备上确认");
         pv_confirm_ui();
         *status = 202; *resp = status_json(); return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(path, "/api/prov/ack")) {   /* r4.3.1：App 已读到结果 → 3 秒后关热点（给这次响应留出发送时间） */
+        lv_timer_t *t = lv_timer_create(pv_ack_close, 3000, NULL); lv_timer_set_repeat_count(t, 1);
+        *resp = dupstr("{\"ok\":true}"); return;
     }
     *status = 404; *resp = dupstr("{\"err\":\"not found\"}");
 }

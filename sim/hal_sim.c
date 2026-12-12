@@ -201,12 +201,14 @@ void hal_res_map(const uint8_t **base, size_t *len)
     size_t n = 0; char *b = slurp(p, &n);
     if (b) { *base = (const uint8_t *)b; *len = n; }
 }
+uint32_t hal_cpu_mhz(void) { return 240; }
+void hal_perf_line(const char *s) { printf("[perf] %s\n", s); }
 uint32_t hal_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000000ull + t.tv_nsec / 1000); }
 void hal_part_info(hal_partinfo_t *o)
 {
     memset(o, 0, sizeof *o);
     snprintf(o->running, sizeof o->running, "ota_0"); snprintf(o->next, sizeof o->next, "ota_1"); snprintf(o->state, sizeof o->state, "valid");
-    o->run_addr = 0x20000; o->run_size = 7u << 20; o->res_addr = 0xE20000; o->res_size = 6u << 20;
+    o->run_addr = 0x20000; o->run_size = 0x520000; o->res_addr = 0xA60000; o->res_size = 0x5A0000;
 }
 void hal_storage_info(hal_storage_t *o)
 {
@@ -244,7 +246,7 @@ void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud)
     cb(0, 0, "已是最新版本", ud);
 }
 int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key) { (void)ver; (void)vn; (void)size; (void)key; return 0; }
-const char *hal_ptab_id(void) { return "kobi-pt-r42"; }
+const char *hal_ptab_id(void) { return "kobi-pt-r431"; }
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud) { cb(-1, 0, "模拟器不支持", ud); }
 void hal_ota_mark_valid(void) {}
 bool hal_ota_pending_verify(void) { return false; }

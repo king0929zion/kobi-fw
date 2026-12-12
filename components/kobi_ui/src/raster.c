@@ -22,14 +22,21 @@ bool spring_idle(const spring_t *s)
     return fabsf(s->x - s->t) < span && fabsf(s->v) < span * 20;
 }
 
-/* ---------------- 光栅化 ---------------- */
+/* ---------------- 光栅化 ----------------
+ * r4.3.1：覆盖率累积改为 Q16 定点（1.0 = 65536）。每条边在每一行的贡献先用浮点算出各段比例，再转成整数，
+ * 最后一段取「本行总量 − 已加部分」，保证一行之内正负贡献精确相消（累加到最后一列归零），于是填充只需扫描写到过的列范围。
+ * 与 r4.3 浮点版的覆盖率差 ≤ 1/65536，换算成 8 位 alpha 最多差 1。 */
+#define RZ_ONE 65536
+static void rz_reset_bounds(rz_t *r) { r->ux0 = r->w + 3; r->ux1 = -1; r->uy0 = r->h; r->uy1 = -1; }
 bool rz_init(rz_t *r, int w, int h)
 {
     r->w = w; r->h = h;
-    r->acc = (float *)calloc((size_t)(w + 3) * h, sizeof(float));
+    r->acc = (int32_t *)calloc((size_t)(w + 3) * h, sizeof(int32_t));
+    rz_reset_bounds(r);
     return r->acc != NULL;
 }
 void rz_free(rz_t *r) { free(r->acc); r->acc = NULL; }
+static inline int32_t q16(float f) { return (int32_t)(f * (float)RZ_ONE + (f >= 0 ? .5f : -.5f)); }
 
 void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
 {
@@ -45,14 +52,18 @@ void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
     if (ay < 0) { x -= ay * dxdy; }
     int ystart = ay < 0 ? 0 : (int)ay;
     int yend = (int)ceilf(by); if (yend > r->h) yend = r->h;
+    if (ystart >= yend) return;
     const int stride = r->w + 3;
+    if (ystart < r->uy0) r->uy0 = ystart;
+    if (yend - 1 > r->uy1) r->uy1 = yend - 1;
     for (int y = ystart; y < yend; y++) {
-        float *row = r->acc + (size_t)y * stride;
+        int32_t *row = r->acc + (size_t)y * stride;
         float ylo = (float)y > ay ? (float)y : ay;
         float yhi = (float)(y + 1) < by ? (float)(y + 1) : by;
         float dy = yhi - ylo;
         float xnext = x + dxdy * dy;
         float d = dy * dir;
+        int32_t D = q16(d);                       /* 本行这条边的总贡献（定点） */
         float x0 = x < xnext ? x : xnext, x1 = x < xnext ? xnext : x;
         if (x0 < 0) x0 = 0;
         if (x1 < 0) x1 = 0;
@@ -62,24 +73,31 @@ void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
         float x1ceil = ceilf(x1); int x1i = (int)x1ceil;
         if (x1i <= x0i + 1) {
             float xmf = 0.5f * (x0 + x1) - x0floor;
-            row[x0i] += d - d * xmf;
-            row[x0i + 1] += d * xmf;
+            int32_t b = q16(d * xmf);
+            row[x0i] += D - b;
+            row[x0i + 1] += b;
+            if (x0i < r->ux0) r->ux0 = x0i;
+            if (x0i + 1 > r->ux1) r->ux1 = x0i + 1;
         } else {
             float s = 1.f / (x1 - x0);
             float x0f = x0 - x0floor;
             float a0 = 0.5f * s * (1 - x0f) * (1 - x0f);
             float x1f = x1 - x1ceil + 1.f;
             float am = 0.5f * s * x1f * x1f;
-            row[x0i] += d * a0;
-            if (x1i == x0i + 2) row[x0i + 1] += d * (1.f - a0 - am);
+            int32_t A0 = q16(d * a0), AM = q16(d * am);
+            row[x0i] += A0;
+            if (x1i == x0i + 2) row[x0i + 1] += D - A0 - AM;
             else {
                 float a1 = s * (1.5f - x0f);
-                row[x0i + 1] += d * (a1 - a0);
-                for (int xi = x0i + 2; xi < x1i - 1; xi++) row[xi] += d * s;
-                float a2 = a1 + (float)(x1i - x0i - 3) * s;
-                row[x1i - 1] += d * (1.f - a2 - am);
+                int32_t A1 = q16(d * (a1 - a0)), S = q16(d * s);
+                row[x0i + 1] += A1;
+                int32_t used = A0 + A1 + AM;
+                for (int xi = x0i + 2; xi < x1i - 1; xi++) { row[xi] += S; used += S; }
+                row[x1i - 1] += D - used;            /* 余量补到这一格：整行贡献精确等于 D */
             }
-            row[x1i] += d * am;
+            row[x1i] += AM;
+            if (x0i < r->ux0) r->ux0 = x0i;
+            if (x1i > r->ux1) r->ux1 = x1i;
         }
         x = xnext;
     }
@@ -97,17 +115,22 @@ void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox)
 {
     const int stride = r->w + 3;
     uint32_t cr = c.red, cg = c.green, cb = c.blue;
-    for (int y = 0; y < r->h; y++) {
-        float *row = r->acc + (size_t)y * stride;
-        float acc = 0;
+    if (r->uy1 < r->uy0 || r->ux1 < r->ux0) { rz_reset_bounds(r); return; }
+    int32_t oq = q16(opa < 0 ? 0 : opa > 1 ? 1 : opa);
+    const int32_t skip = 262;                        /* 0.004 × 65536：与浮点版的「cov < 0.004 不画」相同 */
+    int xa = r->ux0, xb = r->ux1;                    /* 写到过的列（含 x1i，可能到 w） */
+    int xe = xb < r->w - 1 ? xb : r->w - 1;          /* 画布内最后一列 */
+    for (int y = r->uy0; y <= r->uy1; y++) {
+        int32_t *row = r->acc + (size_t)y * stride;
+        int32_t acc = 0;
         uint32_t *d = dst + (size_t)y * r->w;
         bool any = false;
-        for (int x = 0; x < r->w; x++) {
+        for (int x = xa; x <= xe; x++) {
             acc += row[x]; row[x] = 0;
-            float cov = fabsf(acc); if (cov > 1.f) cov = 1.f;
-            cov *= opa;
-            if (cov < 0.004f) continue;
-            uint32_t sa = (uint32_t)(cov * 255.f + .5f);
+            int32_t cov = acc < 0 ? -acc : acc; if (cov > RZ_ONE) cov = RZ_ONE;
+            cov = (int32_t)(((int64_t)cov * oq) >> 16);
+            if (cov < skip) continue;
+            uint32_t sa = (uint32_t)((cov * 255 + 32768) >> 16);
             uint32_t p = d[x];
             uint32_t da = p >> 24;
             if (da == 0 || sa == 255) { d[x] = (sa << 24) | (cr << 16) | (cg << 8) | cb; }
@@ -126,9 +149,10 @@ void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox)
                 any = true;
             }
         }
-        row[r->w] = row[r->w + 1] = row[r->w + 2] = 0;
+        for (int x = xe + 1; x <= xb; x++) row[x] = 0;   /* 画布右侧之外的累积格 */
         if (bbox && any) { if (y < bbox[1]) bbox[1] = y; if (y > bbox[3]) bbox[3] = y; }
     }
+    rz_reset_bounds(r);
 }
 
 /* ---------------- Catmull-Rom（与原型 closedPath 相同控制点） ---------------- */

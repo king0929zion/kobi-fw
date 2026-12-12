@@ -73,3 +73,17 @@ CONFIG_HTTPD_WS_SUPPORT=y
 # r4.2：IDF 5.5.6 把 Wi-Fi 收发热路径放进 IRAM（EXTRA_IRAM_OPT 默认开），内部 SRAM 静态余量跌破 32 KB 红线；
 # 关掉后这部分走 Flash cache，吞吐略降（Kobi 的流量是 HTTPS 文本 / 语音 24 kHz，远低于瓶颈）
 # CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set
+
+# r4.3.1 热修 P0：真机 esp_wifi_init 失败（wifi:esf_buf_setup_static: alloc eb fail）——Wi-Fi 静态缓冲要内部 SRAM，
+# 开机时内部堆只有约 103 KiB，显示/音频/任务栈先吃掉后不够。做法：
+#   1) 应用组件 kobi_ui / kobi_core 的 .bss 与 Wi-Fi/LWIP 的 .bss 放 PSRAM（IDF 官方 extram_bss 机制，见各组件 linker.lf）
+#   2) Wi-Fi 静态 RX/TX 缓冲 16→8、RX BA 窗口 16→8（Kobi 流量是 HTTPS 文本与 24 kHz 语音，远低于瓶颈；不够时 PSRAM 缓存 TX 队列兜底）
+#   3) Wi-Fi 收发/睡眠热路径不放 IRAM（IRAM 与 DRAM 在 C5 上共用，省下的就是堆）
+#   4) main.c 里 Wi-Fi 驱动提前到显示之前初始化，并打印各阶段内部堆余量
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_RX_BA_WIN=8
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_SLP_IRAM_OPT is not set

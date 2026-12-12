@@ -54,9 +54,17 @@ esp_err_t bsp_io_expander_init(void)
 {
     if (expander) return ESP_OK;
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "I2C");
-    ESP_RETURN_ON_ERROR(custom_io_expander_new_i2c_ch32v003(bsp_i2c_get_handle(),
-                        BSP_IO_EXPANDER_I2C_ADDRESS, &expander), TAG, "CH32V003");
-    return ESP_OK;
+    /* r4.3.1：冷启动（拔插 USB）时 CH32V003 与 ESP32-C5 同时上电，扩展器可能还没就绪；失败重试 6 次、间隔 50 ms，
+     * 每次失败都打日志（以前一次失败就放弃，之后 LCD 复位 / 背光都无从谈起） */
+    esp_err_t ret = ESP_FAIL;
+    for (int i = 0; i < 6; i++) {
+        ret = custom_io_expander_new_i2c_ch32v003(bsp_i2c_get_handle(), BSP_IO_EXPANDER_I2C_ADDRESS, &expander);
+        if (ret == ESP_OK) { if (i) ESP_LOGW(TAG, "CH32V003 第 %d 次重试成功", i); return ESP_OK; }
+        ESP_LOGW(TAG, "CH32V003 初始化失败 %s（第 %d 次）", esp_err_to_name(ret), i + 1);
+        expander = NULL;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return ret;
 }
 esp_io_expander_handle_t bsp_get_io_expander_handle(void) { return expander; }
 

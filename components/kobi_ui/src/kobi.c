@@ -337,26 +337,44 @@ static void deco_draw(kobi_t *k, float sx, float sy, float cr, float sr, float p
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > k->cs - 1) x1 = k->cs - 1; if (y1 > k->cs - 1) y1 = k->cs - 1;
     float scale = sqrtf(fabsf(det));            /* 每个贴纸像素在画布上的边长 */
     int ss = scale < .55f ? 2 : 1;              /* 缩得很小时 2×2 超采样，避免小尺寸 Kobi 上的锯齿 */
+    /* r4.3.1：逐像素部分改定点（C5 是 rv32imac 无 FPU，浮点全靠软件模拟）。u/v 沿 x 线性变化：每行每个子采样点只算一次浮点起点，
+     * 之后按 Q16 步进；双线性权重 Q16，alpha 加权后右移 8 位，颜色和用 32 位整数（最大 255×65280×16 < 2^32）。与浮点版差 ≤ 1（8 位）。 */
+    const int32_t du = (int32_t)lroundf(ia * 65536.f), dv = (int32_t)lroundf(ic * 65536.f);
+    const int32_t UMIN = -65536, VMIN = -65536, UMAX = d->w * 65536, VMAX = d->h * 65536;
+    const uint8_t *amap = d->map + (size_t)d->w * d->h * 2;
     for (int y = y0; y <= y1; y++) {
         uint32_t *row = k->buf + (size_t)y * k->cs;
+        int32_t u0[4], v0[4]; int nsub = 0;
+        for (int sy2 = 0; sy2 < ss; sy2++) for (int sx2 = 0; sx2 < ss; sx2++) {
+            float qx = x0 + (sx2 + .5f) / ss - o0x, qy = y + (sy2 + .5f) / ss - o0y;
+            u0[nsub] = (int32_t)lroundf((ia * qx + ib * qy - .5f) * 65536.f);
+            v0[nsub] = (int32_t)lroundf((ic * qx + ie * qy - .5f) * 65536.f); nsub++;
+        }
         for (int x = x0; x <= x1; x++) {
-            float R = 0, G = 0, B = 0, A = 0;
-            for (int sy2 = 0; sy2 < ss; sy2++) for (int sx2 = 0; sx2 < ss; sx2++) {
-                float qx = x + (sx2 + .5f) / ss - o0x, qy = y + (sy2 + .5f) / ss - o0y;
-                float u = ia * qx + ib * qy - .5f, v = ic * qx + ie * qy - .5f;
-                if (u < -1 || v < -1 || u > d->w || v > d->h) continue;
-                int iu = (int)floorf(u), iv = (int)floorf(v); float fu = u - iu, fv = v - iv;
-                float r4[4], g4[4], b4[4], a4[4];
-                deco_px(d, iu, iv, &r4[0], &g4[0], &b4[0], &a4[0]); deco_px(d, iu + 1, iv, &r4[1], &g4[1], &b4[1], &a4[1]);
-                deco_px(d, iu, iv + 1, &r4[2], &g4[2], &b4[2], &a4[2]); deco_px(d, iu + 1, iv + 1, &r4[3], &g4[3], &b4[3], &a4[3]);
-                float w4[4] = {(1 - fu) * (1 - fv), fu * (1 - fv), (1 - fu) * fv, fu * fv};
-                for (int q = 0; q < 4; q++) { float wa = w4[q] * a4[q]; A += wa; R += r4[q] * wa; G += g4[q] * wa; B += b4[q] * wa; }
+            uint32_t R = 0, G = 0, B = 0, A = 0;
+            int32_t step = x - x0;
+            for (int q = 0; q < nsub; q++) {
+                int32_t u = u0[q] + du * step, v = v0[q] + dv * step;
+                if (u < UMIN || v < VMIN || u > UMAX || v > VMAX) continue;
+                int iu = u >> 16, iv = v >> 16; uint32_t fu = (uint32_t)u & 0xFFFF, fv = (uint32_t)v & 0xFFFF;
+                uint32_t w4[4] = {(uint32_t)(((uint64_t)(65536 - fu) * (65536 - fv)) >> 16), (uint32_t)(((uint64_t)fu * (65536 - fv)) >> 16),
+                                  (uint32_t)(((uint64_t)(65536 - fu) * fv) >> 16), (uint32_t)(((uint64_t)fu * fv) >> 16)};
+                for (int t = 0; t < 4; t++) {
+                    int tx = iu + (t & 1), ty = iv + (t >> 1);
+                    if (tx < 0 || ty < 0 || tx >= d->w || ty >= d->h || !w4[t]) continue;
+                    size_t pi = (size_t)ty * d->w + tx;
+                    uint32_t a8 = amap[pi]; if (!a8) continue;
+                    uint16_t c = (uint16_t)(d->map[2 * pi] | (d->map[2 * pi + 1] << 8));
+                    uint32_t wa = (w4[t] * a8) >> 8;             /* ≤ 65280 */
+                    uint32_t r8 = ((c >> 11) & 31) * 255 / 31, g8 = ((c >> 5) & 63) * 255 / 63, b8 = (c & 31) * 255 / 31;
+                    A += wa; R += r8 * wa; G += g8 * wa; B += b8 * wa;
+                }
             }
-            A /= ss * ss;
-            if (A < .004f) continue;
-            float inv = 1.f / (A * ss * ss); R *= inv; G *= inv; B *= inv;   /* 预乘 → 直通 */
-            uint32_t sa = (uint32_t)(A * 255 + .5f), p = row[x], da = p >> 24;
-            uint32_t cr8 = (uint32_t)R, cg8 = (uint32_t)G, cb8 = (uint32_t)B;
+            /* A 以 256×255 为 1.0（每个子采样）；原阈值 0.004 → 261 × 子采样数 */
+            if (A < (uint32_t)(261 * nsub)) continue;
+            uint32_t sa = (A + 128u * nsub) / (256u * nsub); if (sa > 255) sa = 255;
+            uint32_t cr8 = R / A, cg8 = G / A, cb8 = B / A;
+            uint32_t p = row[x], da = p >> 24;
             if (da == 0 || sa >= 255) row[x] = (sa << 24) | (cr8 << 16) | (cg8 << 8) | cb8;
             else {
                 uint32_t oa = sa + da * (255 - sa) / 255, wr = sa * 255, wd = da * (255 - sa), den = wr + wd;
@@ -368,9 +386,18 @@ static void deco_draw(kobi_t *k, float sx, float sy, float cr, float sr, float p
     }
 }
 
+uint32_t g_kobi_rend_us, g_kobi_rend_n, g_kobi_rend_max;   /* r4.3.1 性能日志：Kobi 软件光栅化耗时 */
+static void render_body(kobi_t *k);
 static void render(kobi_t *k)
 {
     if (!k->visible) return;
+    uint32_t t0 = hal_us();
+    render_body(k);
+    uint32_t us = hal_us() - t0;
+    g_kobi_rend_us += us; g_kobi_rend_n++; if (us > g_kobi_rend_max) g_kobi_rend_max = us;
+}
+static void render_body(kobi_t *k)
+{
     kobi_frame_t f;
     kobi_engine_sample(&k->eng, k->clock, &f);
     float br = 1 + .011f * k->breath_amp * sinf(k->clock * k->breath_rate * TAU / 4.1f);

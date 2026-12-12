@@ -79,7 +79,9 @@ void spring_step(spring_t *s, float dt);
 bool spring_idle(const spring_t *s);
 
 /* ---------------- 光栅化（抗锯齿多边形，覆盖率累积法） ---------------- */
-typedef struct { int w, h; float *acc; } rz_t;
+/* r4.3.1：累积缓冲改为 Q16 定点整数（ESP32-C5 是 rv32imac，没有 FPU，逐像素浮点全是软件模拟）；
+ * 只扫描本轮写到的行列范围（ux0..ux1 × uy0..uy1），不再整块画布逐像素扫。几何（每条边每行几次）仍用浮点。 */
+typedef struct { int w, h; int32_t *acc; int ux0, ux1, uy0, uy1; } rz_t;
 bool rz_init(rz_t *r, int w, int h);
 void rz_free(rz_t *r);
 void rz_line(rz_t *r, float x0, float y0, float x1, float y1);

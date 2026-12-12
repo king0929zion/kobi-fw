@@ -15,6 +15,8 @@
 #endif
 
 #include "esp_pm.h"
+#include "esp_heap_caps.h"
+#include "kres.h"
 #include "kobi_r3.h"
 void hal_voice_init(void);   /* r4：hal_esp.c，注册 kobi_voice 音频操作（声明见 hal_priv.h） */
 static const char *TAG = "kobi";
@@ -53,6 +55,10 @@ void app_main(void)
     hal_boot_stage(BS_EXPANDER);
     if (bsp_io_expander_init() != ESP_OK) ESP_LOGE(TAG, "IO 扩展器初始化失败（继续启动）");
     bsp_display_brightness_init();                       /* 背光先保持关闭 */
+    /* r4.3.1 P0：Wi-Fi 驱动提前到显示 / 音频之前初始化。它的静态收发缓冲必须在内部 SRAM，
+     * r4.3 放在最后，内部堆被 LVGL DMA 缓冲、任务栈、I2S 先吃掉 → esf_buf_setup_static: alloc eb fail（真机日志）。 */
+    hal_boot_stage(BS_WIFI);
+    if (bsp_wifi_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi 驱动不可用");
     hal_boot_stage(BS_SD);
     if (bsp_sdcard_mount() != ESP_OK) ESP_LOGW(TAG, "SD 卡未挂载");   /* 先让 SD 进入 SPI 模式，再开始 LCD 总线通信 */
     bsp_user_button_init();
@@ -86,8 +92,6 @@ void app_main(void)
         if (bsp_imu_init() != ESP_OK) { ESP_LOGW(TAG, "QMI8658 不可用"); hal_health_degrade(1); }
         if (bsp_environment_init() != ESP_OK) { ESP_LOGW(TAG, "SHTC3 不可用"); hal_health_degrade(2); }
     } else ESP_LOGW(TAG, "安全模式：跳过可选传感器");
-    hal_boot_stage(BS_WIFI);
-    if (bsp_wifi_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi 驱动不可用");
     hal_boot_stage(BS_HAL);
     hal_esp_init();
     hal_voice_init();
@@ -95,10 +99,12 @@ void app_main(void)
     hal_boot_stage(BS_UI);
     if (bsp_display_lock(UINT32_MAX)) {
         kui_start();
+        { extern void hal_ui_boost(bool on); hal_ui_boost(true); }   /* r4.3.1：亮屏期间 CPU 满频（见 hal_backlight_set） */
         boot_start(NULL);
         bsp_display_unlock();
     }
     bsp_display_show();
     hal_esp_post_ui();
-    ESP_LOGI(TAG, "Kobi OS %s 已启动", KOBI_FW_VERSION);
+    ESP_LOGI(TAG, "Kobi OS %s 已启动 · 字库 %s（%d 个）· 内部 RAM %u B（最大块 %u）", KOBI_FW_VERSION, kres_status_name(kres_status()), kres_font_count(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }

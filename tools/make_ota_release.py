@@ -12,7 +12,7 @@
 用法：
     make_ota_release.py --app build/kobi_os_fw.bin --version r4.3 --url https://…/kobi_os_fw.bin \
         --key /path/release_private.pem [--dev tools/ota_keys/dev_private.pem] [--res build/kobi-res.bin --res-url …] \
-        [--channel stable] [--secure-version 1] [--ptab kobi-pt-r42] [--notes "…"] -o kobi-ota.json
+        [--channel stable] [--secure-version 1] [--ptab kobi-pt-r431] [--notes "…"] -o kobi-ota.json
 输出清单里不含任何私钥信息；同时在 stderr 打印公钥指纹（DER SubjectPublicKeyInfo 的 SHA-256）。
 """
 import argparse, base64, hashlib, json, os, sys
@@ -42,7 +42,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--app', required=True); ap.add_argument('--version', required=True); ap.add_argument('--url', required=True)
     ap.add_argument('--key', help='正式 RSA-3072 私钥 PEM'); ap.add_argument('--dev', help='开发 ECDSA 私钥 PEM（测试用）')
-    ap.add_argument('--channel', default='stable'); ap.add_argument('--secure-version', type=int, default=1); ap.add_argument('--ptab', default='kobi-pt-r42')
+    ap.add_argument('--channel', default='stable'); ap.add_argument('--secure-version', type=int, default=1); ap.add_argument('--ptab', default='kobi-pt-r431')
     ap.add_argument('--res'); ap.add_argument('--res-url'); ap.add_argument('--res-version', type=int, default=1)
     ap.add_argument('--notes', default=''); ap.add_argument('-o', '--out', required=True)
     a = ap.parse_args()

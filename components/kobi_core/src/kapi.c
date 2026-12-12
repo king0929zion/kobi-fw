@@ -1801,7 +1801,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         if (ps && !cJSON_IsNull(ps)) {
             pw = kc_unseal(SK, ps);
             if (!pw) { cJSON_Delete(b); err(rs, 400, "bad_value", "解密失败（ks1）", "pass"); return; }
-            if (strlen(pw) < 8 || strlen(pw) > 64) { memset(pw, 0, strlen(pw)); free(pw); cJSON_Delete(b); err(rs, 400, "bad_value", "8..64 字节", "pass"); return; }
+            if (strlen(pw) < 8 || strlen(pw) > 64) { memset(pw, 0, strlen(pw)); free(pw); cJSON_Delete(b); err(rs, 400, "bad_value", "Wi-Fi 密码须为 8–64 字节（开放网络不传 pass）", "pass"); return; }
         }
         task_t *wt = tk_new("wifi_connect"); tk_set(wt, TK_RUNNING, NULL, NULL);
         if (H->wifi_connect) H->wifi_connect(ssid, pw ? pw : "");

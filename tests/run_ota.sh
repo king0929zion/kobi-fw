@@ -24,3 +24,8 @@ for s in tests/test_kres.c components/kobi_ui/src/kres.c components/kobi_core/sr
 $CC build-host/kres/*.o build-sim/managed_components_lvgl__lvgl_*.o build-sim/components_kobi_ui_fonts_kobi_font_fb12.c.o tests/stub_rand.c $CJ/cJSON.c -lm -lpthread -o build-host/test_kres_dbg
 ./build-host/test_kres_dbg build-host/kres/kobi-res.bin > build-host/test_kres.out 2>&1 || { cat build-host/test_kres.out; exit 1; }
 tail -1 build-host/test_kres.out
+# r4.3.1：Kobi 光栅化定点版对照 r4.3 浮点版（tests/raster_float_ref.c）
+for s in tests/test_raster.c tests/raster_float_ref.c components/kobi_ui/src/raster.c; do $CC -c $FL $s -o build-host/kres/rz_$(basename $s).o; done
+$CC build-host/kres/rz_*.o build-sim/managed_components_lvgl__lvgl_*.o -lm -lpthread -o build-host/test_raster_dbg
+./build-host/test_raster_dbg > build-host/test_raster.out 2>&1 || { cat build-host/test_raster.out; exit 1; }
+tail -1 build-host/test_raster.out

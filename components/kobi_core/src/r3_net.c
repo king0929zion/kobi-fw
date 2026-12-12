@@ -167,16 +167,27 @@ bool prov_parse_form(const char *body, prov_form_t *f)
         struct { const char *k; char *d; size_t c; bool tr; } M[] = {
             {"ssid", f->ssid, sizeof f->ssid, false}, {"pass", f->pass, sizeof f->pass, false}, {"base", f->base, sizeof f->base, true},
             {"model", f->model, sizeof f->model, true}, {"key", f->key, sizeof f->key, true}, {"stt", f->stt_model, sizeof f->stt_model, true}};
-        for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(k, M[i].k)) { snprintf(M[i].d, M[i].c, "%s", v); if (M[i].tr) trim(M[i].d); }
+        for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(k, M[i].k)) { if (strlen(v) >= M[i].c && i < 2) f->too_long |= (uint8_t)(1u << i); snprintf(M[i].d, M[i].c, "%s", v); if (M[i].tr) trim(M[i].d); }
     }
     free(b);
     size_t n = strlen(f->base); while (n && f->base[n - 1] == '/') f->base[--n] = 0;
     return true;
 }
+const char *prov_form_code(const prov_form_t *f)
+{
+    if (!f->ssid[0] && !f->base[0]) return "need_input";
+    if (f->too_long & 1) return "ssid_length";
+    if ((f->too_long & 2) || (f->pass[0] && strlen(f->pass) < 8)) return "pass_length";
+    if (f->base[0] && strncmp(f->base, "https://", 8) && strncmp(f->base, "http://", 7)) return "bad_base";
+    if (f->base[0] && !f->model[0]) return "need_model";
+    if (f->base[0] && !f->key[0]) return "need_key";
+    return NULL;
+}
 const char *prov_form_check(const prov_form_t *f)
 {
     if (!f->ssid[0] && !f->base[0]) return "请至少填写 Wi-Fi 或 AI 服务";
-    if (f->pass[0] && strlen(f->pass) < 8) return "Wi-Fi 密码至少 8 位";
+    if (f->too_long & 1) return "Wi-Fi 名称最长 32 字节";
+    if ((f->too_long & 2) || (f->pass[0] && strlen(f->pass) < 8)) return "Wi-Fi 密码须为 8–64 字节（开放网络留空）";
     if (f->base[0] && strncmp(f->base, "https://", 8) && strncmp(f->base, "http://", 7)) return "服务地址需以 http:// 或 https:// 开头";
     if (f->base[0] && !f->model[0]) return "请填写模型";
     if (f->base[0] && !f->key[0]) return "请填写 API Key";

@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 # r4.0 起：应用描述里的版本固定为固件版本（与 components/kobi_core/include/kobi_r3.h 的 KOBI_FW_VERSION 一致），
 # 不再用构建时的 git describe（之前会写进「<提交>-dirty」这类与发布无关的字符串）
-set(PROJECT_VER "r4.2")
+set(PROJECT_VER "r4.3.1")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(kobi_os_fw)
 
 # r4.2 资源分区：tools/res_fonts.txt 列出的字库打包成 kobi-res.bin（KRES v1，tools/gen_res.py），
-# `idf.py flash` 一并写到 res 分区（0xE20000）；应用镜像不再包含这些字库
+# `idf.py flash` 一并写到 res 分区（r4.3.1 起 0xA60000；r4.2–r4.3 为 0xE20000，跨 16 MiB 无法 mmap）；应用镜像不再包含这些字库
 set(KOBI_RES_BIN "${CMAKE_BINARY_DIR}/kobi-res.bin")
 file(STRINGS "${CMAKE_SOURCE_DIR}/tools/res_fonts.txt" KOBI_RES_FONTS REGEX "^kobi_font_")
 set(KOBI_RES_DEPS "${CMAKE_SOURCE_DIR}/tools/gen_res.py" "${CMAKE_SOURCE_DIR}/tools/res_fonts.txt")

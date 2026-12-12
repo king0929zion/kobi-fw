@@ -177,7 +177,7 @@ static void t_version_settings(void)
 {
     CASE("1.3：版本与设置可见性（1.3 见 power 组与新字段；1.2 / 1.1 / 无 看不到）");
     fresh("ver"); g_now = T0; CHECK(pair("r43-ver-01"), "配对"); cJSON *o;
-    J("GET", "/api/v1/hello", NULL, &o); CHECK(nget(o, "protoMinor") == 3 && seq(sget(o, "fw"), "r4.3"), "hello"); cJSON_Delete(o);
+    J("GET", "/api/v1/hello", NULL, &o); CHECK(nget(o, "protoMinor") == 3 && seq(sget(o, "fw"), KOBI_FW_VERSION), "hello"); cJSON_Delete(o);
     G13("/api/v1/settings", &o); cJSON *st = cJSON_GetObjectItem(o, "settings");
     CHECK(cJSON_GetObjectItem(st, "power") && nget(cJSON_GetObjectItem(st, "power"), "dimAfterMin") == 0 && cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(st, "power"), "nightMode")), "1.3 power 组默认值");
     CHECK(seq(sget(cJSON_GetObjectItem(st, "kobi"), "speechStyle"), "natural") && seq(sget(cJSON_GetObjectItem(st, "kobi"), "callUser"), "") && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(st, "kobi"), "mood")), "kobi 新字段");
@@ -259,7 +259,7 @@ static void t_chats(void)
     free(raw);
     CHECK(P("1.3", "GET", "/api/v1/chats/1/export", "format=json", NULL, NULL, &o, NULL, NULL) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(o, "messages")) == 8, "json"); cJSON_Delete(o);
     CHECK(P("1.3", "GET", "/api/v1/chats/1/export", "format=pdf", NULL, NULL, &o, NULL, NULL) == 400, "未知格式"); cJSON_Delete(o);
-    CHECK(G13("/api/v1/chats/export", &o) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(o, "chats")) == 3 && seq(sget(o, "fw"), "r4.3"), "全部"); cJSON_Delete(o);
+    CHECK(G13("/api/v1/chats/export", &o) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(o, "chats")) == 3 && seq(sget(o, "fw"), KOBI_FW_VERSION), "全部"); cJSON_Delete(o);
 
     CASE("1.3 删除（单条 / 摘要 / 会话 / 清空）与事件");
     uint32_t s0 = kapi_seq(); g_chats_changed = 0;
@@ -309,7 +309,7 @@ static void t_coredump(void)
     uint32_t s1 = kapi_seq(); G13("/api/v1/events", NULL); CHECK(!has_event(s1, "coredump.available", NULL, NULL), "只推一次");
     CHECK(P("1.3", "GET", "/api/v1/coredump/file", NULL, NULL, NULL, NULL, &raw, &rn) == 200 && rn == 1024, "下载");
     CHECK(!memmem(raw, rn, "sk-live-0123456789abcdef", 24) && !memmem(raw, rn, "wifi-pass-xyz", 13) && !memmem(raw, rn, "tok_SECRET_1", 12) && !memcmp(raw, "\x7f" "ELF", 4), "明文秘密已覆盖，ELF 头不动");
-    CHECK(strstr(g_xh, "X-Kobi-Redacted: 3") && strstr(g_xh, "X-Kobi-Sha256: ") && strstr(g_xh, "X-Kobi-Elf-Sha256: 9f3c") && strstr(g_xh, "kobi-coredump-r4.3-"), "响应头 [%s]", g_xh);
+    CHECK(strstr(g_xh, "X-Kobi-Redacted: 3") && strstr(g_xh, "X-Kobi-Sha256: ") && strstr(g_xh, "X-Kobi-Elf-Sha256: 9f3c") && strstr(g_xh, "kobi-coredump-" KOBI_FW_VERSION "-"), "响应头 [%s]", g_xh);
     CHECK(strstr(g_xh, "X-Kobi-Format: elf") != NULL, "裸 ELF（无闪存头）标为 elf");
     { uint8_t d[32]; char hex[65]; kc_sha256(raw, rn, d); for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]); CHECK(strstr(g_xh, hex) != NULL, "X-Kobi-Sha256 = 脱敏后文件"); }
     free(raw);

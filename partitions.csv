@@ -2,12 +2,17 @@
 # r4.2：两个应用分区各 10M → 7M，腾出的 6M 放资源分区 res（大字库，tools/gen_res.py 打包，固件开机 mmap 就地使用）。
 #   nvs / otadata / phy_init / coredump / storage(/data) 的偏移与大小与 r3–r4.1 完全相同 → 用户数据与设置保留；
 #   但应用分区边界变了，r4.1 → r4.2 必须用 USB 刷一次（不能 OTA 跨分区表），见 FLASHING.md「r4.1 → r4.2」。
+# r4.3.1：r4.2 的 res（0xE20000–0x1420000）跨过 16 MiB，ESP32-C5 四线 Flash 的 cache 只能映射 24 位地址（< 16 MiB），
+#   res 无法 mmap → 字库降级（真机日志 flash_mmap: out of range for 24bit flash mapping）。32 位 cache 映射
+#   （CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH）在 IDF 5.5.6 里属实验特性，不用。改为：所有要被 cache 映射的分区
+#   （ota_0 / ota_1 / res）整体落在 16 MiB 以下：ota_0/ota_1 各 0x520000（5.125 MiB）、res 0x5A0000（5.625 MiB）@0xA60000，结束于 0x1000000。
+#   nvs / otadata / phy_init / coredump / storage 偏移与大小不变；0x1000000–0x1420000（4.125 MiB）留空。分区表变了 → r4.3.1 必须 USB 全新安装。
 # Name,    Type, SubType,  Offset,    Size
 nvs,       data, nvs,      0x9000,    0x6000
 otadata,   data, ota,      0xf000,    0x2000
 phy_init,  data, phy,      0x11000,   0x1000
 coredump,  data, coredump, 0x12000,   0xE000
-ota_0,     app,  ota_0,    0x20000,   7M
-ota_1,     app,  ota_1,    0x720000,  7M
-res,       data, 0x40,     0xE20000,  6M
+ota_0,     app,  ota_0,    0x20000,   0x520000
+ota_1,     app,  ota_1,    0x540000,  0x520000
+res,       data, 0x40,     0xA60000,  0x5A0000
 storage,   data, fat,      0x1420000, 0xBE0000

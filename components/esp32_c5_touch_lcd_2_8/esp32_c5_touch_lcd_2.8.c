@@ -91,7 +91,7 @@ esp_err_t bsp_spi_bus_init(void)
     spi_bus_config_t cfg = {
         .mosi_io_num = BSP_LCD_MOSI, .miso_io_num = BSP_SD_MISO, .sclk_io_num = BSP_LCD_SCLK,
         .quadwp_io_num = -1, .quadhd_io_num = -1,
-        .max_transfer_sz = BSP_LCD_H_RES * 20 * 2,
+        .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_DRAW_BUF_HEIGHT * 2,
     };
     esp_err_t ret = spi_bus_initialize(BSP_LCD_SPI_HOST, &cfg, SPI_DMA_CH_AUTO);
     spi_initialized = ret == ESP_OK;
@@ -352,7 +352,7 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
         .profile = {
             .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER, .rotation = cfg->rotation,
             .hor_res = BSP_LCD_H_RES, .ver_res = BSP_LCD_V_RES,
-            .buffer_height = 20, .use_psram = false,
+            .buffer_height = BSP_LCD_DRAW_BUF_HEIGHT, .use_psram = false,
             .enable_ppa_accel = false, .require_double_buffer = true,
         },
         .tear_avoid_mode = cfg->tear_avoid_mode,
@@ -363,7 +363,7 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     const esp_lv_adapter_touch_config_t touch = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp_drv, tp);
     disp_indev = esp_lv_adapter_register_touch(&touch);
     if (!disp_indev || esp_lv_adapter_start() != ESP_OK) goto failed;
-    ESP_LOGI(TAG, "ST7789 240x320; CST3530; LVGL adapter; 2 x 9600-byte internal DMA buffers");
+    ESP_LOGI(TAG, "ST7789 240x320 @%d MHz SPI; CST3530; LVGL adapter; 2 x %d-byte internal DMA buffers", BSP_LCD_PIXEL_CLOCK_HZ / 1000000, BSP_LCD_H_RES * BSP_LCD_DRAW_BUF_HEIGHT * 2);
     return disp_drv;
 failed:
     // Do not expose a partially registered display as a successful retry.
@@ -388,9 +388,14 @@ esp_err_t bsp_display_show(void)
     if (ret == ESP_OK) {
         backlight_released = true;
         ret = bsp_display_brightness_set(brightness);
+        /* r4.3.1：冷启动不亮屏排查——再发一次 DISPON 与背光 PWM（都是幂等写），任何一次失败都留日志 */
+        if (ret != ESP_OK) { ESP_LOGW(TAG, "背光 PWM 写失败 %s，100 ms 后重试", esp_err_to_name(ret)); vTaskDelay(pdMS_TO_TICKS(100)); ret = bsp_display_brightness_set(brightness); }
+        esp_err_t r2 = esp_lcd_panel_disp_on_off(panel_handle, true);
+        if (r2 != ESP_OK) ESP_LOGW(TAG, "DISPON 重发失败 %s", esp_err_to_name(r2));
         if (ret != ESP_OK) backlight_released = false;
     }
     bsp_display_unlock();
     if (ret == ESP_OK) ESP_LOGI(TAG, "Initial UI flushed; backlight enabled at %d%%", brightness);
+    else ESP_LOGE(TAG, "背光未能打开：%s", esp_err_to_name(ret));
     return ret;
 }

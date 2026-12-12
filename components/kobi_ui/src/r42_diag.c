@@ -13,17 +13,59 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#ifndef KOBI_PERFLOG_DEFAULT
+#ifdef CONFIG_KOBI_PERF_LOG
+#define KOBI_PERFLOG_DEFAULT 1
+#else
+#define KOBI_PERFLOG_DEFAULT 0
+#endif
+#endif
 
 /* ---------------- 帧统计（LVGL 显示刷新事件） ---------------- */
 typedef struct { uint32_t frames, sec_frames, fps_now, render_us_sum, render_us_max, t_sec; uint32_t active_s, active_frames; uint32_t t0; } fstat_t;
 static fstat_t FS;
-static void refr_start(lv_event_t *e) { (void)e; FS.t0 = hal_us(); }
+/* r4.3.1 性能窗口（串口性能日志用，每 2 秒一行后清零）：只统计真正画了东西的刷新 */
+typedef struct { uint32_t frames, refr_us, refr_max, wait_us, flushes, px, touch_n, touch_us, touch_max; } pwin_t;
+static pwin_t PW; static bool s_rendered; static uint32_t s_wait_t0, s_touch_t0; static bool s_perflog; static uint8_t s_plog_div;
+extern uint32_t g_kobi_rend_us, g_kobi_rend_n, g_kobi_rend_max;
+static void refr_start(lv_event_t *e) { (void)e; FS.t0 = hal_us(); s_rendered = false; }
+static void render_start(lv_event_t *e) { (void)e; s_rendered = true; }
+static void flush_start(lv_event_t *e)
+{
+    const lv_area_t *a = (const lv_area_t *)lv_event_get_param(e);
+    PW.flushes++; if (a) PW.px += (uint32_t)lv_area_get_size(a);
+}
+static void wait_start(lv_event_t *e) { (void)e; s_wait_t0 = hal_us(); }
+static void wait_finish(lv_event_t *e) { (void)e; PW.wait_us += hal_us() - s_wait_t0; }
 static void refr_ready(lv_event_t *e)
 {
     (void)e;
     uint32_t us = hal_us() - FS.t0;
+    if (!s_rendered) return;   /* r4.3.1：没有重绘的空刷新不计（以前会把帧率与平均耗时都算错） */
     FS.frames++; FS.sec_frames++; FS.render_us_sum += us; if (us > FS.render_us_max) FS.render_us_max = us;
+    PW.frames++; PW.refr_us += us; if (us > PW.refr_max) PW.refr_max = us;
+    if (s_touch_t0) { uint32_t l = hal_us() - s_touch_t0; PW.touch_n++; PW.touch_us += l; if (l > PW.touch_max) PW.touch_max = l; s_touch_t0 = 0; }
 }
+/* 触摸延迟：按下（LVGL 读到触点）到下一次画完并送出的时间；不含触摸芯片自身扫描与屏幕响应 */
+static void indev_pressed(lv_event_t *e) { (void)e; if (!s_touch_t0) s_touch_t0 = hal_us(); }
+static void perf_line(void)
+{
+    uint32_t inf, inm, psf, psm; hal_heap_info(&inf, &inm, &psf, &psm);
+    char b[256];
+    uint32_t f = PW.frames;
+    snprintf(b, sizeof b, "fps=%u refr=%u/%ums(avg/max) spiwait=%ums flush=%u px=%u(%u.%u屏) touch=%u/%ums(n=%u) kobi=%u/%ums(n=%u) cpu=%uMHz int=%uK(min %uK) ps=%uK",
+             (unsigned)(f / 2), (unsigned)(f ? PW.refr_us / f / 1000 : 0), (unsigned)(PW.refr_max / 1000), (unsigned)(PW.wait_us / 1000),
+             (unsigned)PW.flushes, (unsigned)PW.px, (unsigned)(PW.px / 76800), (unsigned)(PW.px % 76800 * 10 / 76800),
+             (unsigned)(PW.touch_n ? PW.touch_us / PW.touch_n / 1000 : 0), (unsigned)(PW.touch_max / 1000), (unsigned)PW.touch_n,
+             (unsigned)(g_kobi_rend_n ? g_kobi_rend_us / g_kobi_rend_n / 1000 : 0), (unsigned)(g_kobi_rend_max / 1000), (unsigned)g_kobi_rend_n,
+             (unsigned)hal_cpu_mhz(), (unsigned)(inf / 1024), (unsigned)(inm / 1024), (unsigned)(psf / 1024));
+    hal_perf_line(b);
+}
+bool r43_perflog_get(void) { return s_perflog; }
+void r43_perflog_set(bool on) { s_perflog = on; hal_kv_set_i32("perflog", on); memset(&PW, 0, sizeof PW); g_kobi_rend_us = g_kobi_rend_n = g_kobi_rend_max = 0; }
 static void fs_tick(lv_timer_t *t)
 {
     (void)t;
@@ -31,6 +73,9 @@ static void fs_tick(lv_timer_t *t)
     if (FS.sec_frames >= 5) { FS.active_s++; FS.active_frames += FS.sec_frames; }   /* 有动画的秒（≥5 帧）才计入平均帧率 */
     if (FS.active_s >= 60) { FS.active_s /= 2; FS.active_frames /= 2; }            /* 指数衰减：约代表最近一分钟 */
     FS.sec_frames = 0;
+    if (s_perflog && ++s_plog_div >= 2) {   /* 每 2 秒一行 */
+        s_plog_div = 0; perf_line(); memset(&PW, 0, sizeof PW); g_kobi_rend_us = g_kobi_rend_n = g_kobi_rend_max = 0;
+    }
 }
 void r42_diag_init(void)
 {
@@ -38,6 +83,13 @@ void r42_diag_init(void)
     lv_display_t *d = lv_display_get_default(); if (!d) return;
     lv_display_add_event_cb(d, refr_start, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(d, refr_ready, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(d, render_start, LV_EVENT_RENDER_START, NULL);
+    lv_display_add_event_cb(d, flush_start, LV_EVENT_FLUSH_START, NULL);
+    lv_display_add_event_cb(d, wait_start, LV_EVENT_FLUSH_WAIT_START, NULL);
+    lv_display_add_event_cb(d, wait_finish, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in))
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) lv_indev_add_event_cb(in, indev_pressed, LV_EVENT_PRESSED, NULL);
+    s_perflog = hal_kv_get_i32("perflog", KOBI_PERFLOG_DEFAULT) != 0;   /* 串口性能日志：默认关，诊断页可开（掉电保持） */
     lv_timer_create(fs_tick, 1000, NULL);
 }
 static int fps_active(void) { return FS.active_s ? (int)(FS.active_frames / FS.active_s) : 0; }
@@ -115,6 +167,12 @@ static void ptest_cb(lv_event_t *e)
     snprintf(s_pt[kind], sizeof s_pt[0], "%s", r == 0 ? "测试中…" : r == 412 ? "未配置" : r == 404 ? "没有这个服务商" : "正在测试其它项");
     if (s_redraw) s_redraw();
 }
+static void perflog_cb(lv_event_t *e)
+{
+    (void)e; r43_perflog_set(!s_perflog);
+    kui_toast(s_perflog ? "串口性能日志已开（115200，每 2 秒一行 [perf]）" : "串口性能日志已关");
+    if (s_redraw) s_redraw();
+}
 static void export_cb(lv_event_t *e)
 {
     (void)e;
@@ -144,6 +202,8 @@ void r42_diag_draw(lv_obj_t *body, void (*redraw)(void))
     snprintf(v, sizeof v, "%u KB · 最低 %u KB", (unsigned)(psf / 1024), (unsigned)(psm / 1024)); kv_row(l, "PSRAM", v);
     snprintf(v, sizeof v, "%d fps · 动画 %d fps", (int)FS.fps_now, fps_active()); kv_row(l, "帧率", v);
     snprintf(v, sizeof v, "平均 %d ms · 最长 %d ms", render_ms_avg(), (int)(FS.render_us_max / 1000)); kv_row(l, "单帧渲染", v);
+    { lv_obj_t *r = kui_row(l, NULL, "串口性能日志", NULL, false, perflog_cb, NULL); lv_obj_set_height(r, 34);   /* r4.3.1：每 2 秒一行，115200 串口 */
+      kui_label(r, s_perflog ? "开 · 每 2 秒" : "关", &kobi_font_b12, s_perflog ? T.primary : T.on_surface); }
     kui_list_done(l);
     sec(body, "网络与存储");
     l = kui_list(body);

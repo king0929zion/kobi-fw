@@ -82,12 +82,13 @@ static void wifi_ev(void *a, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_wev, EV_IP);
     }
 }
+static volatile bool s_prov_hold;   /* r4.3.1：配网热点开着时暂停「已存网络」的自动重连轮换（STA 换信道会把连着热点的手机踢掉） */
 static void wifi_mgr(void *p)
 {
     (void)p;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
-        if (!s_wifi_started || s_manual) continue;
+        if (!s_wifi_started || s_manual || s_prov_hold) continue;
         xSemaphoreTake(s_wmx, portMAX_DELAY);
         bool go = s_kick || wr_tick(&s_wr, now_ms()); s_kick = false;
         if (go && s_wr.want) connect_next();
@@ -955,6 +956,8 @@ bool hal_web_start(bool softap, int minutes, const char *pair_code, hal_web_req_
     s_softap = softap;
     if (softap) {
         wifi_start();
+        if (!s_wifi_started) { ESP_LOGE(TAG, "配网热点：Wi-Fi 驱动未就绪"); s_softap = false; return false; }
+        s_prov_hold = true;
         if (!s_ap_netif) s_ap_netif = esp_netif_create_default_wifi_ap();
         esp_wifi_set_mode(WIFI_MODE_APSTA);
         uint8_t mac[6]; esp_wifi_get_mac(WIFI_IF_STA, mac);
@@ -977,6 +980,7 @@ void hal_web_stop(void)
     s_web_handler = NULL;   /* 管理接口服务器常开，只关网页管理窗口 */
     if (s_web_tmr) esp_timer_stop(s_web_tmr);
     if (s_softap) { esp_wifi_set_mode(WIFI_MODE_STA); s_softap = false; }
+    s_prov_hold = false;
     s_code[0] = 0; memset(s_ap_pass, 0, sizeof s_ap_pass);
 }
 bool hal_web_running(char *addr, size_t cap)
