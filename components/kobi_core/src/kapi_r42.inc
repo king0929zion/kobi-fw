@@ -129,7 +129,7 @@ static cJSON *prov_speech_view(int kind, const kp_speech_t *s, const ai_cfg_t *a
         bool ready = kp_speech_ready(s, ai, kind, P[i].id, key, sizeof key, kf, sizeof kf);
         cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
         if (i == 1) cJSON_AddStringToObject(x, "baseUrl", c->base);
-        cJSON_AddStringToObject(x, "model", c->model);
+        cJSON_AddStringToObject(x, "model", i == 0 ? (kind == KP_ASR ? H->ext->v_stt : H->ext->v_tts) : c->model);   /* r4.3.2：dashscope 实际用的是 voice.sttModel / ttsModel */
         if (kind == KP_TTS) cJSON_AddStringToObject(x, "voice", i == 0 ? H->ext->v_voice : c->voice);
         if (i == 2) cJSON_AddStringToObject(x, "appId", c->app_id);
         cJSON_AddBoolToObject(x, "hasKey", key[0] != 0); kp_mask(key, m, sizeof m); cJSON_AddStringToObject(x, "keyMask", m);
@@ -154,7 +154,7 @@ static cJSON *prov_view(void)
     for (int k = 1; k <= 2; k++) {
         cJSON *a = cJSON_AddArrayToObject(pr, k == KP_ASR ? "asr" : "tts"); const kp_speech_preset_t *P = k == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
         for (int i = 0; i < 3; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
-            cJSON *f = cJSON_AddArrayToObject(x, "fields"); if (i == 1) cJSON_AddItemToArray(f, cJSON_CreateString("baseUrl")); cJSON_AddItemToArray(f, cJSON_CreateString("model"));
+            cJSON *f = cJSON_AddArrayToObject(x, "fields"); if (i == 1) cJSON_AddItemToArray(f, cJSON_CreateString("baseUrl")); if (i != 0) cJSON_AddItemToArray(f, cJSON_CreateString("model"));   /* r4.3.2：dashscope 模型走 voice.sttModel / ttsModel */
             if (k == KP_TTS) cJSON_AddItemToArray(f, cJSON_CreateString("voice")); if (i == 2) cJSON_AddItemToArray(f, cJSON_CreateString("appId")); cJSON_AddItemToArray(f, cJSON_CreateString("key"));
             cJSON_AddStringToObject(x, "model", P[i].model); cJSON_AddStringToObject(x, "voice", P[i].voice); cJSON_AddBoolToObject(x, "streaming", P[i].streaming); cJSON_AddItemToArray(a, x); }
     }
@@ -235,8 +235,22 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     const cJSON *bu = cJSON_GetObjectItem(b, "baseUrl"), *mo = cJSON_GetObjectItem(b, "model"), *vo = cJSON_GetObjectItem(b, "voice"), *ap = cJSON_GetObjectItem(b, "appId"), *ky = cJSON_GetObjectItem(b, "key");
     kerr_t e; bool ok = true; char *k2 = NULL; bool kdel = false;
     if (bu) { ok = i == 1 && url_ok(bu); if (!ok) ferr(&e, 400, "bad_value", "baseUrl", i == 1 ? "http(s):// 开头，≤ 159" : "这个服务商不能改地址"); else { cpy(c->base, sizeof c->base, bu->valuestring); size_t n = strlen(c->base); while (n && c->base[n - 1] == '/') c->base[--n] = 0; } }
-    if (ok && mo) { ok = str_len(mo, 1, 63); if (!ok) ferr(&e, 400, "bad_value", "model", "1..63"); else cpy(c->model, sizeof c->model, mo->valuestring); }
-    if (ok && vo) { ok = kind == KP_TTS && str_len(vo, 1, 63); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63（只有 TTS）"); else if (i == 0) cpy(H->ext->v_voice, sizeof H->ext->v_voice, vo->valuestring); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
+    char o_stt[sizeof H->ext->v_stt], o_tts[sizeof H->ext->v_tts], o_vo[sizeof H->ext->v_voice];
+    memcpy(o_stt, H->ext->v_stt, sizeof o_stt); memcpy(o_tts, H->ext->v_tts, sizeof o_tts); memcpy(o_vo, H->ext->v_voice, sizeof o_vo);
+    bool ds_ext = false;   /* r4.3.2：dashscope 的 model / voice 写到 voice.* 设置（按枚举校验），与 PATCH /settings 同一份 */
+    if (ok && mo) {
+        if (i == 0) { const char *const *L = kind == KP_ASR ? STT_M : TTS_M; int nl = kind == KP_ASR ? 1 : 1; ok = false;
+            for (int j = 0; j < nl; j++) if (cJSON_IsString(mo) && !strcmp(mo->valuestring, L[j])) ok = true;
+            if (!ok) ferr(&e, 400, "bad_value", "model", "dashscope 模型见 capabilities.enums voice.sttModel / ttsModel");
+            else { if (kind == KP_ASR) cpy(H->ext->v_stt, sizeof H->ext->v_stt, mo->valuestring); else cpy(H->ext->v_tts, sizeof H->ext->v_tts, mo->valuestring); ds_ext = true; } }
+        else { ok = str_len(mo, 1, 63); if (!ok) ferr(&e, 400, "bad_value", "model", "1..63"); else cpy(c->model, sizeof c->model, mo->valuestring); }
+    }
+    if (ok && vo) {
+        if (kind != KP_TTS) { ok = false; ferr(&e, 400, "bad_value", "voice", "只有 TTS"); }
+        else if (i == 0) { ok = false; for (int j = 0; j < 6; j++) if (cJSON_IsString(vo) && !strcmp(vo->valuestring, TTS_V[j])) ok = true;
+            if (!ok) ferr(&e, 400, "bad_value", "voice", "dashscope 音色见 capabilities.enums voice.ttsVoice"); else { cpy(H->ext->v_voice, sizeof H->ext->v_voice, vo->valuestring); ds_ext = true; } }
+        else { ok = str_len(vo, 1, 63); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63"); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
+    }
     if (ok && ap) { ok = i == 2 && str_len(ap, 1, 32); if (!ok) ferr(&e, 400, "bad_value", "appId", "1..32（只有火山引擎）"); else cpy(c->app_id, sizeof c->app_id, ap->valuestring); }
     if (ok && ky) {
         if (cJSON_IsNull(ky)) kdel = true;
@@ -244,7 +258,7 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
             if (!ok) { ferr(&e, 400, "bad_value", "key", k2 ? "1..199 字符，无空白" : "解密失败（ks1）"); if (k2) { memset(k2, 0, strlen(k2)); free(k2); k2 = NULL; } } }
     }
     cJSON_Delete(b);
-    if (!ok) { free(s); rs_err(rs, &e, NULL); return true; }
+    if (!ok) { memcpy(H->ext->v_stt, o_stt, sizeof o_stt); memcpy(H->ext->v_tts, o_tts, sizeof o_tts); memcpy(H->ext->v_voice, o_vo, sizeof o_vo); free(s); rs_err(rs, &e, NULL); return true; }
     *saved = true;
     bool sv = sp_store(s);
     if (sv && k2) sv = kp_key_set(kind, id, k2);
@@ -252,7 +266,7 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     if (k2) { memset(k2, 0, strlen(k2)); free(k2); }
     free(s);
     if (!sv) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
-    bool ext_dirty = vo && i == 0;
+    bool ext_dirty = ds_ext;
     /* r4.3.2：当前服务商没配好而这个已就绪 → 自动设为当前（App 只 PUT 不 PATCH 时设备照旧用 dashscope 的问题） */
     if (*act != i) {
         ai_cfg_t *ac = malloc(sizeof *ac); kp_speech_t *s2 = malloc(sizeof *s2);

@@ -505,9 +505,9 @@ static int diff_emit(const char *source)
     if (n) {
         s_rev++; persist_rev();
         cJSON *d = cJSON_CreateObject(); cJSON_AddNumberToObject(d, "rev", s_rev); cJSON_AddStringToObject(d, "source", source); cJSON_AddItemToObject(d, "changes", changes);
-        bool vch = cJSON_GetObjectItem(changes, "voice") || cJSON_GetObjectItem(changes, "ai");
+        bool vgrp = cJSON_GetObjectItem(changes, "voice") != NULL, vch = vgrp || cJSON_GetObjectItem(changes, "ai");   /* 事件发出后 changes 随 d 释放：先取标志 */
         kapi_emit("settings.changed", d);
-        if (cJSON_GetObjectItem(changes, "voice")) sp_mirror_active();   /* r4.3.2：voice.asrProvider / ttsProvider 改了 → 镜像到 speech.json */
+        if (vgrp) sp_mirror_active();    /* r4.3.2：voice.asrProvider / ttsProvider 改了 → 镜像到 speech.json */
         if (vch) kapi_voice_recheck();   /* r4.3.2 */
     } else cJSON_Delete(changes);
     cJSON_Delete(s_snap); s_snap = now;

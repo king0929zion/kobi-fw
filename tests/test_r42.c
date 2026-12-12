@@ -61,6 +61,13 @@ static int call(const char *m, const char *p, const char *q, const char *body, s
 }
 static int J(const char *m, const char *p, const char *body, cJSON **out) { return call(m, p, NULL, body, 0, false, NULL, out); }
 static int J11(const char *m, const char *p, const char *body, cJSON **out) { return call(m, p, NULL, body, 0, true, NULL, out); }
+static int J13(const char *m, const char *p, const char *body, cJSON **out)   /* r4.3.2：App 1.1.x 发 X-Kobi-Proto: 1.3 */
+{
+    kapi_req_t rq = {m, p, NULL, body, body ? strlen(body) : 0, g_auth[0] ? g_auth : NULL, NULL, "1.3"};
+    kapi_resp_t rs = {0}; kapi_handle(&rq, &rs);
+    if (out) *out = rs.body && rs.len ? cJSON_ParseWithLength(rs.body, rs.len) : NULL;
+    free(rs.body); return rs.status;
+}
 static bool seq(const char *a, const char *b) { return a && b && !strcmp(a, b); }
 static const char *ecode(const cJSON *o) { return cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "error"), "code")); }
 static const char *sget(const cJSON *o, const char *k) { return cJSON_GetStringValue(cJSON_GetObjectItem(o, k)); }
@@ -442,6 +449,59 @@ static void t_keys(void)
     CHECK(J("PATCH", "/api/v1/providers", "{\"asr\":\"volc\"}", &o) == 409, "火山缺 Key 不能切"); cJSON_Delete(o);
     CHECK(J("PUT", "/api/v1/providers/tts/dashscope", "{\"voice\":\"longwan_v3\"}", &o) == 200 && !strcmp(g_ext.v_voice, "longwan_v3"), "dashscope 音色写回 voice.ttsVoice"); cJSON_Delete(o);
     CHECK(J("PUT", "/api/v1/providers/llm/foo", "{}", &o) == 404, "未知预设 404"); cJSON_Delete(o);
+
+    /* ---------------- r4.3.2：语音配置传到设备（契约 kobi-voice-cfg-contract.md） ---------------- */
+    CASE("r4.3.2 语音就绪统一判定：/voice/status 与 /ai.voiceReady 一致；dashscope 沿用通义 Key 即就绪");
+    CHECK(J("GET", "/api/v1/voice/status", NULL, &o) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(o, "ready")) && cJSON_IsNull(cJSON_GetObjectItem(o, "missing"))
+          && seq(sget(cJSON_GetObjectItem(o, "asr"), "id"), "dashscope") && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "asr"), "ready")) && seq(sget(o, "mic"), "unknown"), "就绪"); cJSON_Delete(o);
+    J("GET", "/api/v1/ai", NULL, &o); CHECK(cJSON_IsTrue(cJSON_GetObjectItem(o, "voiceReady")) && cJSON_IsNull(cJSON_GetObjectItem(o, "voiceMissing")), "/ai voiceReady 同一判定"); cJSON_Delete(o);
+
+    CASE("r4.3.2 App 切换识别服务商：PATCH /providers 写 x_asr 并镜像 speech.json（设备运行时只认 x_asr）");
+    kp_key_set(KP_ASR, "volc", "vk-0123456789abcdef");
+    CHECK(J("PATCH", "/api/v1/providers", "{\"asr\":\"volc\"}", &o) == 200 && g_ext.asr_prov == 2 && seq(sget(cJSON_GetObjectItem(o, "asr"), "active"), "volc"), "切到火山"); cJSON_Delete(o);
+    { char nb[8]; CHECK(g_i32("x_asr", -1) == 2, "NVS x_asr = 2"); (void)nb; }
+    { char *sj = rd("speech.json", NULL); CHECK(sj && strstr(sj, "\"asr\":\"volc\""), "speech.json 镜像 asr=volc"); free(sj); }
+    J("GET", "/api/v1/voice/status", NULL, &o); CHECK(seq(sget(cJSON_GetObjectItem(o, "asr"), "id"), "volc") && cJSON_IsTrue(cJSON_GetObjectItem(o, "ready")), "火山识别就绪"); cJSON_Delete(o);
+    uint32_t s0 = kapi_seq();
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"voice\":{\"asrProvider\":\"openai\"}}", &o) == 200 && g_ext.asr_prov == 1, "settings 路径也写同一存储（不校验就绪）"); cJSON_Delete(o);
+    { char *sj = rd("speech.json", NULL); CHECK(sj && strstr(sj, "\"asr\":\"openai\""), "speech.json 镜像 asr=openai"); free(sj); }
+    CHECK(has_event(s0, "voice.ready", NULL, NULL), "就绪 → 未就绪：推 voice.ready");
+    J("GET", "/api/v1/voice/status", NULL, &o); CHECK(cJSON_IsFalse(cJSON_GetObjectItem(o, "ready")) && seq(sget(o, "missing"), "stt"), "缺识别服务"); cJSON_Delete(o);
+    J("GET", "/api/v1/ai", NULL, &o); CHECK(cJSON_IsFalse(cJSON_GetObjectItem(o, "voiceReady")) && seq(sget(o, "voiceMissing"), "stt"), "/ai 同步报缺 stt"); cJSON_Delete(o);
+
+    CASE("r4.3.2 只 PUT 不 PATCH：当前服务商未就绪而新保存的已就绪 → 自动设为当前");
+    kp_key_set(KP_ASR, "openai", "sk-asr-0123456789");
+    s0 = kapi_seq();
+    CHECK(J("PUT", "/api/v1/providers/asr/openai", "{\"baseUrl\":\"https://api.example.com/v1\",\"model\":\"whisper-1\"}", &o) == 200 && g_ext.asr_prov == 1, "openai 补全"); cJSON_Delete(o);
+    CHECK(has_event(s0, "voice.ready", NULL, NULL), "未就绪 → 就绪：推 voice.ready");
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"voice\":{\"ttsProvider\":\"volc\"}}", &o) == 200 && g_ext.tts_prov == 2, "合成切到没配的火山"); cJSON_Delete(o);
+    kp_key_set(KP_TTS, "openai", "sk-tts-0123456789");
+    s0 = kapi_seq();
+    CHECK(J("PUT", "/api/v1/providers/tts/openai", "{\"baseUrl\":\"https://api.example.com/v1\",\"model\":\"tts-1\",\"voice\":\"alloy\"}", &o) == 200 && g_ext.tts_prov == 1 && seq(sget(cJSON_GetObjectItem(o, "tts"), "active"), "openai"), "PUT 后自动设为当前 tts=openai"); cJSON_Delete(o);
+    CHECK(has_event(s0, "settings.changed", NULL, NULL) && has_event(s0, "providers.changed", NULL, NULL), "推 settings.changed + providers.changed");
+    CHECK(J("PUT", "/api/v1/providers/asr/volc", "{\"appId\":\"456\"}", &o) == 200 && g_ext.asr_prov == 1, "当前已就绪：保存别的不抢"); cJSON_Delete(o);
+
+    CASE("r4.3.2 dashscope 音色 / 模型按枚举校验并写 voice.*（App 112 反馈 1–3）");
+    CHECK(J("PUT", "/api/v1/providers/tts/dashscope", "{\"voice\":\"nosuch\"}", &o) == 400 && seq(ecode(o), "bad_value") && !strcmp(g_ext.v_voice, "longwan_v3"), "非法音色 400，原值不变"); cJSON_Delete(o);
+    CHECK(J("PUT", "/api/v1/providers/asr/dashscope", "{\"model\":\"sensevoice-v1\"}", &o) == 400, "非法 dashscope 模型 400"); cJSON_Delete(o);
+    CHECK(J("PUT", "/api/v1/providers/tts/dashscope", "{\"voice\":\"longanyun_v3\",\"model\":\"nosuch\"}", &o) == 400 && !strcmp(g_ext.v_voice, "longwan_v3"), "整单拒绝：音色也不改"); cJSON_Delete(o);
+    CHECK(J("PUT", "/api/v1/providers/tts/dashscope", "{\"voice\":\"longanyun_v3\"}", &o) == 200 && !strcmp(g_ext.v_voice, "longanyun_v3") && g_i32("x_tts", -1) == 1, "合法音色写回"); cJSON_Delete(o);
+    J("GET", "/api/v1/providers", NULL, &o);
+    { cJSON *it2; bool okm = false; cJSON_ArrayForEach(it2, cJSON_GetObjectItem(cJSON_GetObjectItem(o, "asr"), "items")) if (seq(sget(it2, "id"), "dashscope")) okm = seq(sget(it2, "model"), g_ext.v_stt);
+      cJSON *pf = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "presets"), "asr"), 0); char *fs = cJSON_PrintUnformatted(cJSON_GetObjectItem(pf, "fields"));
+      CHECK(okm && fs && !strstr(fs, "model"), "dashscope model 报 voice.sttModel，presets.fields 无 model（%s）", fs); free(fs); } cJSON_Delete(o);
+
+    CASE("r4.3.2 /config 统一读回、/time 对时");
+    CHECK(J("GET", "/api/v1/config", NULL, &o) == 200 && cJSON_IsObject(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "settings"), "voice")) && cJSON_IsObject(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "providers"), "asr"))
+          && cJSON_IsObject(cJSON_GetObjectItem(o, "voice")) && cJSON_IsObject(cJSON_GetObjectItem(o, "time")) && cJSON_IsObject(cJSON_GetObjectItem(o, "wifi")) && nget(o, "rev") > 0, "config 各部分齐全"); 
+    { cJSON *g; J("GET", "/api/v1/settings", NULL, &g); CHECK(cJSON_Compare(cJSON_GetObjectItem(g, "settings"), cJSON_GetObjectItem(o, "settings"), true), "config.settings 与 GET /settings 同形同值"); cJSON_Delete(g); }
+    cJSON_Delete(o);
+    CHECK(J("POST", "/api/v1/time", "{\"now\":100}", &o) == 400 && seq(ecode(o), "bad_value"), "越界 400"); cJSON_Delete(o);
+    CHECK(J("POST", "/api/v1/time", "{\"now\":1800000000,\"x\":1}", &o) == 400 && seq(ecode(o), "unknown_field"), "多余字段 400"); cJSON_Delete(o);
+    { char b[64]; snprintf(b, sizeof b, "{\"now\":%lld}", (long long)g_now + 1); CHECK(J("POST", "/api/v1/time", b, &o) == 200 && cJSON_IsFalse(cJSON_GetObjectItem(o, "changed")), "差 < 2 秒不改"); cJSON_Delete(o); }
+    CHECK(J("POST", "/api/v1/time", "{\"now\":1800000000}", &o) == 503, "宿主不能对时 → 503"); cJSON_Delete(o);
+    CHECK(J("GET", "/api/v1/time", NULL, &o) == 200 && nget(o, "now") == (double)g_now && seq(sget(o, "tz"), "Asia/Shanghai"), "GET /time"); cJSON_Delete(o);
+    J13("PATCH", "/api/v1/settings", "{\"voice\":{\"asrProvider\":\"dashscope\",\"ttsProvider\":\"dashscope\"}}", NULL);
 }
 
 /* ====================================================================== 气泡 */
