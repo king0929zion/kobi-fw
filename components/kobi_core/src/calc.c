@@ -354,7 +354,9 @@ static calc_val_t o_atrig(int f, calc_val_t a, bool deg)
 }
 
 /* ---------- 解析（与 r1 语法相同：sin( √ |x| e^ ² % 隐式乘法 未闭合括号） ---------- */
-typedef struct { const char *s; bool deg; const calc_val_t *ans; } P;
+typedef struct { const char *s; bool deg; const calc_val_t *ans; int depth; } P;
+#define CALC_MAX_DEPTH 12   /* r4.3.2：括号 / 函数嵌套上限（每层解析约 5.5 KB 栈，见 calc_set_runner） */
+static bool dive(P *p) { if (++p->depth > CALC_MAX_DEPTH) { fail(); return false; } return true; }
 static calc_val_t expr(P *p);
 static void ws(P *p) { while (*p->s == ' ') p->s++; }
 static bool eat(P *p, const char *t) { ws(p); size_t n = strlen(t); if (!strncmp(p->s, t, n)) { p->s += n; return true; } return false; }
@@ -367,16 +369,18 @@ static calc_val_t primary(P *p)
     ws(p);
     calc_val_t z = num(0, XR(RQ(0, 1)));
     if (g_err) return z;
-    if (eat(p, "(")) { calc_val_t v = expr(p); eat(p, ")"); return v; }
-    if (eat(p, "|")) { calc_val_t v = expr(p); eat(p, "|"); return o_abs(v); }
+    if (eat(p, "(")) { if (!dive(p)) return z; calc_val_t v = expr(p); p->depth--; eat(p, ")"); return v; }
+    if (eat(p, "|")) { if (!dive(p)) return z; calc_val_t v = expr(p); p->depth--; eat(p, "|"); return o_abs(v); }
     if (eat(p, "π")) return num(M_PI, XT(RQ(1, 1), 1, 1, 1, 0));
     if (eat(p, "Ans")) return p->ans ? *p->ans : z;
     static const char *fn[] = {"sin⁻¹", "cos⁻¹", "tan⁻¹", "sin", "cos", "tan", "lg", "ln", "√", "log", "root", "abs", NULL};
     for (int i = 0; fn[i]; i++) {
         if (!eat(p, fn[i])) continue;
         bool paren = eat(p, "(");
+        if (!dive(p)) return z;
         calc_val_t a = paren ? expr(p) : postfix(p), b = z;
-        if (i == 9 || i == 10) { if (eat(p, ",")) b = expr(p); else { fail(); return z; } }
+        if (i == 9 || i == 10) { if (eat(p, ",")) b = expr(p); else { p->depth--; fail(); return z; } }
+        p->depth--;
         if (paren) eat(p, ")");
         if (g_err) return z;
         switch (i) {
@@ -390,7 +394,7 @@ static calc_val_t primary(P *p)
         default: return o_abs(a);
         }
     }
-    if (eat(p, "e^")) { ws(p); calc_val_t v = eat(p, "(") ? expr(p) : primary(p); if (*p->s == ')') p->s++; return o_exp(v); }
+    if (eat(p, "e^")) { ws(p); if (!dive(p)) return z; calc_val_t v = eat(p, "(") ? expr(p) : primary(p); p->depth--; if (*p->s == ')') p->s++; return o_exp(v); }
     if (*p->s == 'e') { p->s++; return num(M_E, XT(RQ(1, 1), 1, 1, 0, 1)); }
     if (isdigit((unsigned char)*p->s) || *p->s == '.') {
         const char *st = p->s; int dots = 0;
@@ -419,7 +423,7 @@ static calc_val_t postfix(P *p)
     for (;;) {
         if (g_err) return v;
         if (eat(p, "²")) v = o_pow(v, num(2, XR(RQ(2, 1))));
-        else if (eat(p, "^")) { ws(p); calc_val_t e; if (eat(p, "(")) { e = expr(p); eat(p, ")"); } else e = unary(p); v = o_pow(v, e); }
+        else if (eat(p, "^")) { ws(p); if (!dive(p)) return v; calc_val_t e; if (eat(p, "(")) { e = expr(p); eat(p, ")"); } else e = unary(p); p->depth--; v = o_pow(v, e); }
         else if (eat(p, "%")) v = o_pct(v);
         else break;
     }
@@ -428,8 +432,8 @@ static calc_val_t postfix(P *p)
 static calc_val_t unary(P *p)
 {
     ws(p);
-    if (eat(p, "−") || eat(p, "-")) return o_neg(unary(p));
-    if (eat(p, "+")) return unary(p);
+    if (eat(p, "−") || eat(p, "-")) { if (!dive(p)) { calc_val_t z = {0}; return z; } calc_val_t v = o_neg(unary(p)); p->depth--; return v; }
+    if (eat(p, "+")) { if (!dive(p)) { calc_val_t z = {0}; return z; } calc_val_t v = unary(p); p->depth--; return v; }
     return postfix(p);
 }
 static bool atom_start(const char *s)
@@ -462,10 +466,28 @@ static calc_val_t expr(P *p)
     return v;
 }
 
+/* r4.3.2：计算器进入即闪退的根因 —— 解析器是递归下降、每层按值传 calc_val_t（约 184 B），-O2 内联后
+ * primary 5.2 KB、term 2.7 KB、expr 2.5 KB、postfix 2.2 KB、calc_quad_x 4.4 KB（riscv32-esp-elf-gcc -fstack-usage），
+ * 一层括号就要 ~13 KB，而 LVGL 任务栈只有 10 KB；进页面时一元二次页就用默认系数 1,-3,2 求根 → 栈溢出。
+ * 修法：① 对外入口经 calc_set_runner 交给宿主在大栈（设备：PSRAM 64 KB 栈的 calc 任务）上执行；
+ * ② 嵌套深度上限 CALC_MAX_DEPTH；③ calc.c 以 -fno-inline 编译（CMakeLists），每层降到 ~5.5 KB。 */
+static void (*s_runner)(void (*fn)(void *), void *arg);
+void calc_set_runner(void (*run)(void (*fn)(void *), void *arg)) { s_runner = run; }
+static void run_big(void (*fn)(void *), void *arg) { if (s_runner) s_runner(fn, arg); else fn(arg); }
+static bool calc_eval_x_impl(const char *s, bool deg, const calc_val_t *ans, calc_val_t *out);
+typedef struct { const char *s; bool deg; const calc_val_t *ans; calc_val_t *out; bool ok; } evj_t;
+static void ev_job(void *a) { evj_t *j = (evj_t *)a; j->ok = calc_eval_x_impl(j->s, j->deg, j->ans, j->out); }
 bool calc_eval_x(const char *s, bool deg, const calc_val_t *ans, calc_val_t *out)
 {
+    if (!s) return false;
+    evj_t j = {s, deg, ans, out, false};
+    run_big(ev_job, &j);
+    return j.ok;
+}
+static bool calc_eval_x_impl(const char *s, bool deg, const calc_val_t *ans, calc_val_t *out)
+{
     g_err = false;
-    P p = {s, deg, ans};
+    P p = {s, deg, ans, 0};
     calc_val_t v = expr(&p);
     ws(&p);
     while (*p.s == ')') { p.s++; ws(&p); }   /* 多余的右括号忽略 */
@@ -588,7 +610,7 @@ void calc_format(double v, bool prefer_dec, char *exact, size_t ce, char *dec, s
 static bool parse_rat(const char *s, rq_t *o)
 {
     calc_val_t v;
-    if (!calc_eval_x(s, true, NULL, &v)) return false;
+    if (!calc_eval_x_impl(s, true, NULL, &v)) return false;   /* 已在大栈上（calc_quad_x 经 runner 进来）：不能再嵌套 runner */
     ex_t x = EX(&v);
     if (!israt(&x)) return false;
     *o = ratv(&x);
@@ -600,7 +622,16 @@ static void show(ex_t x, char *o, size_t c)
     char ex[64], de[48]; calc_present(&v, false, ex, sizeof ex, de, sizeof de);
     if (ex[0] && u8len(ex) <= 20) snprintf(o, c, "%s", ex); else snprintf(o, c, "%s", de);
 }
+static int calc_quad_x_impl(const char *as, const char *bs, const char *cs, calc_quadx_t *r);
+typedef struct { const char *a, *b, *c; calc_quadx_t *r; int n; } qj_t;
+static void q_job(void *x) { qj_t *j = (qj_t *)x; j->n = calc_quad_x_impl(j->a, j->b, j->c, j->r); }
 int calc_quad_x(const char *as, const char *bs, const char *cs, calc_quadx_t *r)
+{
+    qj_t j = {as, bs, cs, r, -2};
+    run_big(q_job, &j);
+    return j.n;
+}
+static int calc_quad_x_impl(const char *as, const char *bs, const char *cs, calc_quadx_t *r)
 {
     memset(r, 0, sizeof *r);
     rq_t A, B, C;

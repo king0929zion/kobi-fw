@@ -24,6 +24,9 @@ int calc_quadratic(double a, double b, double c, calc_quad_t *q);   /* a=0 返�
 typedef struct { int64_t p, q; int n; int64_t m; int pi, e; } calc_term_t;
 typedef struct { double v; bool has_x; int nt; calc_term_t t[CALC_MAXT]; } calc_val_t;
 bool calc_eval_x(const char *s, bool deg, const calc_val_t *ans, calc_val_t *out);
+/* r4.3.2：calc_eval_x / calc_quad_x / calc_eval 需要大栈（每层括号约 5.5 KB）：宿主设置 runner 在大栈任务上同步执行 fn(arg)。
+ * 不设置 = 直接在调用者栈上执行（主机测试、模拟器）。runner 必须串行（计算器内部有全局错误标志）。 */
+void calc_set_runner(void (*run)(void (*fn)(void *), void *arg));
 /* exact：精确形式文本（如 2−√3、(1+√5)/2、√3/2、π/4、−5/2）；无意义或过长时为空。dec：小数 */
 void calc_present(const calc_val_t *v, bool prefer_dec, char *exact, size_t ce, char *dec, size_t cd);
 typedef struct { int n; double x1, x2, delta, vx, vy; char s_x1[40], s_x2[40], s_delta[40], s_axis[40], s_vy[40]; } calc_quadx_t;

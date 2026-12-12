@@ -30,6 +30,20 @@ static bool bmp_only(uint32_t cp, void *ud) { (void)ud; return cp < 0x10000 && c
 static char got[4096];
 static void on_delta(const char *d, void *ud) { (void)ud; strcat(got, d); }
 
+/* r4.3.2 计算器大栈执行器：主机上直接调用并计数 */
+#include <pthread.h>
+static int t432_runs; static bool t432_ok = true, t432_big_ok;
+static void t432_runner(void (*fn)(void *), void *arg) { t432_runs++; fn(arg); }
+static void *t432_deep(void *x)
+{
+    (void)x; calc_val_t a = {0}, r; char e[200] = "";
+    for (int i = 0; i < 9; i++) strcat(e, "sin(");
+    strcat(e, "log(2,√(8))^2");
+    for (int i = 0; i < 9; i++) strcat(e, ")");
+    t432_big_ok = calc_eval_x(e, true, &a, &r);
+    calc_quadx_t q; t432_big_ok = t432_big_ok && calc_quad_x("1/3", "-2.5", "4", &q) == 2;
+    return NULL;
+}
 int main(void)
 {
     /* ===== 天气 ===== */
@@ -286,6 +300,24 @@ int main(void)
     /* ---- r2：生僻字方框占位 ---- */
     { char *t = text_placeholder("A字𠀀B", NULL, NULL); CHECK(t && !strcmp(t, "A字𠀀B")); free(t);
       t = text_placeholder("A字𠀀B龘\xEF\xB8\x8F", bmp_only, NULL); CHECK(t && !strcmp(t, "A字□B□")); free(t); }
+    /* ---- r4.3.2：计算器进入即闪退（LVGL 10 KB 栈上递归求值溢出）回归 ---- */
+    { calc_set_runner(t432_runner);
+      calc_quadx_t q; int n = calc_quad_x("1", "-3", "2", &q);   /* 进页面时一元二次页默认系数 */
+      CHECK(n == 2 && t432_runs == 1 && t432_ok);
+      calc_val_t a = {0}, r; double v;
+      CHECK(calc_eval_x("((((((((((1+1))))))))))", true, &a, &r) && r.v == 2);   /* 10 层：上限内 */
+      char deep[160] = ""; for (int i = 0; i < 20; i++) strcat(deep, "("); strcat(deep, "1"); for (int i = 0; i < 20; i++) strcat(deep, ")");
+      CHECK(!calc_eval_x(deep, true, &a, &r));                                 /* 20 层：超过 CALC_MAX_DEPTH，报错不崩 */
+      char neg[80] = ""; for (int i = 0; i < 30; i++) strcat(neg, "−"); strcat(neg, "5");
+      CHECK(!calc_eval_x(neg, true, &a, &r));                                  /* 连续负号也计入深度 */
+      CHECK(calc_eval("sin(30)+√(2)×π", true, 0, &v) && fabs(v - (0.5 + sqrt(2) * M_PI)) < 1e-9);
+      CHECK(calc_eval("1÷0", true, 0, &v) == false);
+      CHECK(t432_ok && t432_runs >= 6);
+      /* 在 96 KB 栈的线程上（与设备 calc 任务同大小）跑最深的合法表达式：不得溢出 */
+      t432_big_ok = false; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 96 * 1024); pthread_t th;
+      calc_set_runner(NULL);
+      CHECK(pthread_create(&th, &at, t432_deep, NULL) == 0 && pthread_join(th, NULL) == 0 && t432_big_ok);
+      calc_set_runner(NULL); }
     printf("通过 %d 项，失败 %d 项\n", pass, fail);
     return fail ? 1 : 0;
 }

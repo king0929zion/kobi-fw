@@ -891,8 +891,37 @@ void hal_voice_init(void)
     kv_port_esp_init(&ops);
 }
 
+/* ================= r4.3.2：计算器大栈执行器（PSRAM 96 KB 栈；LVGL 任务栈只有 10 KB，见 calc.c） ================= */
+#include "kobi_calc.h"
+#include "freertos/idf_additions.h"
+static SemaphoreHandle_t s_calc_mx, s_calc_go, s_calc_done;
+static void (*volatile s_calc_fn)(void *); static void *volatile s_calc_arg;
+static void calc_task(void *a)
+{
+    (void)a;
+    for (;;) { xSemaphoreTake(s_calc_go, portMAX_DELAY); s_calc_fn(s_calc_arg); xSemaphoreGive(s_calc_done); }
+}
+static void calc_run(void (*fn)(void *), void *arg)
+{
+    xSemaphoreTake(s_calc_mx, portMAX_DELAY);
+    s_calc_fn = fn; s_calc_arg = arg;
+    xSemaphoreGive(s_calc_go); xSemaphoreTake(s_calc_done, portMAX_DELAY);
+    xSemaphoreGive(s_calc_mx);
+}
+static void calc_runner_init(void)
+{
+    s_calc_mx = xSemaphoreCreateMutex(); s_calc_go = xSemaphoreCreateBinary(); s_calc_done = xSemaphoreCreateBinary();
+    TaskHandle_t h = NULL;
+    /* 优先级高于 LVGL：UI 线程同步等结果（一次计算 < 几毫秒）；栈放 PSRAM（任务只做纯计算，不在关 cache 时运行） */
+    if (s_calc_mx && s_calc_go && s_calc_done && xTaskCreateWithCaps(calc_task, "calc", 96 * 1024, NULL, 6, &h, MALLOC_CAP_SPIRAM) == pdPASS) {
+        calc_set_runner(calc_run);
+        ESP_LOGI(TAG, "计算器执行任务：PSRAM 栈 96 KB");
+    } else ESP_LOGE(TAG, "计算器执行任务创建失败：计算在 LVGL 栈上进行（深层嵌套可能溢出）");
+}
+
 void hal_esp_init(void)
 {
+    calc_runner_init();
     g_audio_mx = xSemaphoreCreateMutex();
     s_bmx = xSemaphoreCreateMutex();
     data_mount();

@@ -3,3 +3,5 @@ idf_component_register(SRCS "src/settings.c" "src/weather.c" "src/aichat.c" "src
                        REQUIRES json mbedtls
                        LDFRAGMENTS "linker.lf")
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-misleading-indentation -Wno-format-truncation -Wno-error=format-truncation)
+# r4.3.2：计算器解析器不内联（递归下降每层栈从 ~13 KB 降到 ~5.5 KB；计算本身在 PSRAM 大栈任务上跑，见 calc_set_runner）
+set_source_files_properties(src/calc.c PROPERTIES COMPILE_OPTIONS "-fno-inline")
