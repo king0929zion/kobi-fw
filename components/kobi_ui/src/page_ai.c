@@ -697,12 +697,12 @@ static void rec_finish(bool cancel)
     if (act == VP_ACT_NONE) { ST = s_req >= 0 ? S_REPLY : S_IDLE; render(); return; }
     if (act == VP_ACT_CANCEL) { hal_rec_cancel(); ST = s_req >= 0 ? S_REPLY : S_IDLE; render(); return; }
     hal_rec_stop();
-    if (!kobi_settings_ai_ready(&g_set)) { ST = S_IDLE; ask("（语音）", true); return; }
+    if (!kobi_settings_ai_ready(&g_set)) { hal_rec_cancel(); ST = S_IDLE; ask("（语音）", true); return; }
     ST = S_THINK;
     snprintf(s_listen, sizeof s_listen, "识别中…");
     render();
     hal_ai_cfg_t cfg;
-    if (!voice_cfg(false, &cfg)) { s_listen[0] = 0; ST = S_IDLE; kui_toast("STT 未配置：设置 › AI 服务 › 语音服务"); render(); return; }
+    if (!voice_cfg(false, &cfg)) { hal_rec_cancel(); s_listen[0] = 0; ST = S_IDLE; kui_toast("STT 未配置：设置 › AI 服务 › 语音服务"); render(); return; }
     hal_stt_async(&cfg, stt_lang_code(g_set.lang), stt_cb, (void *)(uintptr_t)(++s_stt_seq));   /* 识别语言跟随设置 */
 }
 static void wave_tick(lv_timer_t *t)

@@ -4,7 +4,7 @@
 import os, sys, shutil, hashlib, subprocess, json
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B=sys.argv[1] if len(sys.argv)>1 else '/home/sandbox/kobi-build'
-R='r4'; V=os.environ.get('KOBI_V','r4.3.3')
+R='r4'; V=os.environ.get('KOBI_V','r4.3.4')
 D=os.environ.get('KOBI_DIST') or os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
 APP_PART=0x520000; RES_OFF=0xA60000; RES_PART=0x5A0000; PTAB='kobi-pt-r431'   # r4.3.1 分区表（与 partitions.csv / kota.c 一致）
 parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_table/partition-table.bin','partition-table.bin'),
@@ -58,7 +58,7 @@ print(f'合并镜像覆盖 0x0–{len(m):#x}；NVS(0x9000) {"被覆盖（写成 
 # r2→r3 升级：只写 bootloader、分区表、ota_data、app、coredump（空白），保留 NVS 与 FAT
 readme=f'''Kobi OS {V} 全新安装包
 
-警告：全新安装会清空本机数据。已安装原版 r4.3.1 / r4.3.2 时请优先使用独立 USB 升级包。
+警告：全新安装会清空本机数据。已安装原版 r4.3.1 / r4.3.2 / r4.3.3 时请优先使用独立 USB 升级包。
 分区表 kobi-pt-r431 与 r4.3.1 相同。r4.3 及更旧版本需先备份，再全新安装。
   ota_0 0x20000、ota_1 0x540000（各 0x520000 = 5,373,952 B，app 上限按 92% 计 {int(APP_PART*.92):,} B）
   res   0xA60000（0x5A0000 = 5,898,240 B）
@@ -112,10 +112,10 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'app_partition':APP_PART,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/APP_PART,2),'app_limit_92pct':int(APP_PART*.92),
      'res_size':os.path.getsize(os.path.join(D,'kobi-res.bin')),'res_partition':RES_PART,'res_offset':hex(RES_OFF),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':'拖动、页面过渡、AI 对话、回复朗读、DeepSeek 识别与合成',
-     'protocol':'1.3 / CHANGES-r4.3.3.md','known_not_done':['未上板验证','默认私有更新源不可匿名下载，未发布在线更新'],
+     'hardware_verified':False,'changes':'天气页跟手拖动、后台缓存与刷新、页面收尾、按需音频缓冲及固件体积优化',
+     'protocol':'1.3 / CHANGES-r4.3.4.md','known_not_done':['未上板验证','默认私有更新源不可匿名下载，未发布在线更新'],
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_usb_required':False,'ota_from_previous':True,'ptab':PTAB,'upgrade':'原版 r4.3.1 / r4.3.2 可使用单独的 USB 升级包或已部署的签名拉取源。旧分区需备份后全新安装。',
+     'upgrade_usb_required':False,'ota_from_previous':True,'ptab':PTAB,'upgrade':'原版 r4.3.1 / r4.3.2 / r4.3.3 可使用单独的 USB 升级包或已部署的签名拉取源。旧分区需备份后全新安装。',
      'ota_manifest':'kobi-ota.json' if os.environ.get('KOBI_OTA_MANIFEST') else None,
      'psram_xip':False,'memory_check':_xc.stdout.strip().splitlines(),
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':os.environ.get('KOBI_OTA_KEY','正式 RSA-3072（main/ota_pub_release.pem）+ 开发 ECDSA-P256（main/ota_pub.pem）双公钥过渡，见 docs/OTA.md；私钥不进 git、不进任何产物')}

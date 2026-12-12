@@ -201,6 +201,8 @@ void hal_ota_push_abort(void);
 typedef void (*hal_geo_cb_t)(int n, const wx_place_t *res, void *ud);
 void hal_geo_search_async(const char *q, hal_geo_cb_t cb, void *ud);
 int  hal_geo_search_sync(const char *q, wx_place_t *out, int max, int timeout_ms);
+/* One weather job at a time. Work runs off the UI thread and cannot touch LVGL. */
+bool hal_weather_run(void (*work)(void *), void *arg);
 char *hal_http_get_sync(const char *url, int *status);   /* 只在 HTTP 任务里用；模拟器返回 NULL */   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */

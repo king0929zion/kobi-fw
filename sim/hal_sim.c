@@ -301,7 +301,14 @@ const char *hal_ota_push_begin(const char *b, const char *v, uint32_t s, const c
 const char *hal_ota_push_write(const void *d, size_t n) { (void)d; (void)n; return "模拟器不支持 OTA"; }
 const char *hal_ota_push_commit(void) { return "模拟器不支持 OTA"; }
 void hal_ota_push_abort(void) {}
-char *hal_http_get_sync(const char *url, int *st) { (void)url; *st = 0; return NULL; }
+bool hal_weather_run(void (*work)(void *),void *arg) { work(arg); return true; }
+char *hal_http_get_sync(const char *url, int *st)
+{
+    size_t n=0;
+    char *b = strstr(url,"/forecast?") && !getenv("KOBI_WX_OFFLINE") ? slurp("sim/fixtures/wx_proto_shanghai.json",&n) : NULL;
+    *st = b ? 200 : -1;
+    return b;
+}
 /* r4.3.2：模拟器城市搜索 = 同一份 wx_geo_search，HTTP 换成固定样本 */
 static char *sim_geo_get(const char *url, int *st, void *ud) { (void)ud; size_t n = 0; char *b = strstr(url, "geocoding") ? slurp("tests/data/geocode_shanghai.json", &n) : NULL; *st = b ? 200 : -1; return b; }
 void hal_geo_search_async(const char *q, hal_geo_cb_t cb, void *ud) { wx_place_t r[8]; int n = wx_geo_search(q, sim_geo_get, NULL, r, 8); cb(n, r, ud); }

@@ -19,8 +19,10 @@ struct kv_conn { int fd; };
 static kv_conn_t *p_open(const char *host, int port, bool tls, int timeout_ms)
 {
     (void)timeout_ms;
+#ifndef KOBI_SIM
     extern int mock_port;
     if (tls && !strcmp(host,"api.deepseek.com")) { host="127.0.0.1"; port=mock_port; tls=false; }
+#endif
     if (tls) return NULL;        /* 主机测试只连本地 mock */
     struct addrinfo hints = {0}, *res; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
     char ps[8]; snprintf(ps, sizeof ps, "%d", port);

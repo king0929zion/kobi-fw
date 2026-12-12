@@ -14,8 +14,8 @@ extern SemaphoreHandle_t g_audio_mx;
 bool hal_audio_open(void);
 void hal_voice_init(void);     /* r4：注册 kobi_voice 音频操作 */
 void hal_play_pcm(const int16_t *pcm, size_t samples);
-/* 最近一次录音（共享缓存；上传前必须 clip_take 复制） */
-extern int16_t *g_rec; extern size_t g_rec_n;
+/* Transfers a finished recording once. Caller frees it. */
+uint8_t *hal_rec_take_wav(uint32_t *len);
 void hal_wav_header(uint8_t *h, uint32_t bytes);
 esp_http_client_handle_t hal_open_post(const hal_ai_cfg_t *cfg, const char *path, const char *ctype, int len, int timeout, esp_err_t *err);
 void hal_net_init(void);

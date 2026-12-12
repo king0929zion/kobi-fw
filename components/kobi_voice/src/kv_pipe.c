@@ -12,7 +12,7 @@
 #define OS kv_os()
 #define RATE 24000
 #define MIC_CHUNK 2400             /* 100 ms */
-#define RING_SAMPLES (RATE * 12)   /* 12 s 播放缓冲（PSRAM） */
+#define RING_SAMPLES (RATE * 4)    /* 会话期间按需分配，满后沿用 TCP 背压 */
 #define PREBUF (RATE / 4)          /* 250 ms 预缓冲 */
 
 typedef struct {
@@ -62,8 +62,7 @@ bool kv_init(const kv_host_t *host)
     if (!OS) return false;
     if (host) K.host = *host;
     if (!K.mx) K.mx = OS->mutex_new();
-    if (!K.ring_mem) K.ring_mem = (int16_t *)OS->big_alloc(RING_SAMPLES * sizeof(int16_t));
-    return K.mx && K.ring_mem;
+    return K.mx && OS->big_alloc;
 }
 
 /* ---------------- 播放线程 ---------------- */
@@ -282,6 +281,7 @@ static kv_err_t listen_stt_http(bool ptt, char *out, size_t cap, bool *spoke)
         kp_req_t r;
         if (!kp_asr_request(sp_api(K.cfg.asr_api), &c, K.cfg.asr_key, wav, 44 + (size_t)ns * 2, K.cfg.lang_hint, uuid, &r)) err = KV_E_NOCFG;
         else {
+            free(wav); wav = NULL; /* request owns its encoded body */
             acc_t a = {0}; char sh[24];
             int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, "X-Api-Status-Code", sh, sizeof sh);
             kp_req_free(&r);
@@ -782,21 +782,24 @@ static void main_task(void *arg)
     if (K.state != KV_ST_ERROR) set_state(KV_ST_IDLE);
     else { K.state = KV_ST_IDLE; }
     free(K.say); K.say = NULL;
+    free(K.ring_mem); K.ring_mem = NULL;
     K.running = false;
 }
 static kv_err_t launch(const kv_config_t *cfg, bool ptt, bool test, const char *say)
 {
-    if (!OS || !K.mx || !K.ring_mem) return KV_E_MEM;
+    if (!OS || !K.mx || !OS->big_alloc) return KV_E_MEM;
     const char *what;
     if (test) { if (cfg->set.mode == KV_MODE_PIPE && cfg->tts_api != KV_SP_DASHSCOPE ? !cfg->tts_key[0] : !cfg->ds_key[0]) return KV_E_NOCFG; }     /* 测试：合成一句（当前 TTS 供应商的 Key）/ 建实时会话（百炼 Key） */
     else if (kv_config_check(cfg, &what) != KV_OK) return KV_E_NOCFG;
     if (K.running) return KV_E_SERVER;
     if (say && !(K.say = strdup(say))) return KV_E_MEM;
+    K.ring_mem = OS->big_alloc(RING_SAMPLES * sizeof(int16_t));
+    if (!K.ring_mem) { free(K.say); K.say = NULL; return KV_E_MEM; }
     K.cfg = *cfg; kv_settings_sanitize(&K.cfg.set);
     K.ptt = ptt; K.test_only = test;
     K.cancel = false; K.ptt_end = false; K.running = true; K.turn++;
     K.state = KV_ST_IDLE; set_state(KV_ST_CONNECTING);
-    if (!OS->thread(main_task, NULL, 10240, 5, "kv_main")) { set_state(KV_ST_IDLE); free(K.say); K.say = NULL; wipe((char *)&K.cfg,sizeof K.cfg); K.running = false; return KV_E_MEM; }
+    if (!OS->thread(main_task, NULL, 10240, 5, "kv_main")) { set_state(KV_ST_IDLE); free(K.say); K.say = NULL; wipe((char *)&K.cfg,sizeof K.cfg); free(K.ring_mem); K.ring_mem = NULL; K.running = false; return KV_E_MEM; }
     return KV_OK;
 }
 kv_err_t kv_start(const kv_config_t *cfg, bool push_to_talk) { return launch(cfg, push_to_talk, false, NULL); }

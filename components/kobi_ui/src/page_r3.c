@@ -516,7 +516,7 @@ static void vrec_ev(lv_event_t *e)
         if (a == VP_ACT_CANCEL) { hal_rec_cancel(); kui_toast("太短了"); return; }
         hal_rec_stop();
         vm_load();
-        if (NVM >= VM_MAX) { kui_toast("备忘已满（32 条），先删掉一些"); return; }
+        if (NVM >= VM_MAX) { hal_rec_cancel(); kui_toast("备忘已满（32 条），先删掉一些"); return; }
         uint32_t id = 1; for (int i = 0; i < NVM; i++) if (VM[i].id >= id) id = VM[i].id + 1;
         char p[128], d[96]; kui_data_path(d, sizeof d, "memos"); mkdir(d, 0755); vm_path(p, sizeof p, id);
         int ms = 0;

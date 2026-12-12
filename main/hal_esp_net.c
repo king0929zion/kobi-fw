@@ -462,13 +462,14 @@ static void stt_task(void *p)
 static void stt_go(stt_job_t *j) { if (xTaskCreate(stt_task, "stt", 8192, j, 5, NULL) != pdPASS) { snprintf(j->err, sizeof j->err, "内存不足"); hal_ui_post(stt_ui, j); } }
 void hal_stt_async(const hal_ai_cfg_t *cfg, const char *lang, hal_text_cb_t cb, void *ud)
 {
-    stt_job_t *j = (stt_job_t *)calloc(1, sizeof(stt_job_t)); j->cfg = *cfg; j->cb = cb; j->ud = ud;
+    stt_job_t *j = calloc(1, sizeof *j);
+    if (!j) { hal_rec_cancel(); cb(NULL, "内存不足", ud); return; }
+    j->cfg = *cfg; j->cb = cb; j->ud = ud;
     if (lang) snprintf(j->lang, sizeof j->lang, "%s", lang);
-    audio_clip_t c;   /* 调用时（UI 线程）复制：之后的录音不会混进这次上传 */
-    if (!g_rec_n || !clip_take(&c, g_rec, g_rec_n)) { snprintf(j->err, sizeof j->err, "没有录到声音"); hal_ui_post(stt_ui, j); return; }
-    j->wav_len = 44 + c.n * 2; j->wav = (uint8_t *)heap_caps_malloc(j->wav_len, MALLOC_CAP_SPIRAM);
-    if (!j->wav) { clip_free(&c); snprintf(j->err, sizeof j->err, "内存不足"); hal_ui_post(stt_ui, j); return; }
-    hal_wav_header(j->wav, c.n * 2); memcpy(j->wav + 44, c.pcm, c.n * 2); clip_free(&c);
+    j->wav = hal_rec_take_wav(&j->wav_len);
+    if (!j->wav) { snprintf(j->err, sizeof j->err, "没有录到声音"); hal_ui_post(stt_ui, j); return; }
+    uint8_t *small = heap_caps_realloc(j->wav, j->wav_len, MALLOC_CAP_SPIRAM);
+    if (small) j->wav = small;
     stt_go(j);
 }
 void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *lang, hal_text_cb_t cb, void *ud)
@@ -1036,7 +1037,24 @@ const char *hal_ota_push_commit(void)
 }
 void hal_ota_push_abort(void) { if (s_push_on) { esp_ota_abort(s_push_h); mbedtls_sha256_free(&s_push_sha); s_push_on = false; } }
 
-/* 同步 GET（只在 HTTP 任务里用：天气城市搜索） */
+/* Internal stack: the weather job also accesses the flash-backed filesystem. */
+typedef struct { void (*fn)(void *); void *arg; } weather_task_t;
+static void weather_task(void *arg)
+{
+    weather_task_t job = *(weather_task_t *)arg;
+    free(arg);
+    job.fn(job.arg);
+    vTaskDelete(NULL);
+}
+bool hal_weather_run(void (*work)(void *), void *arg)
+{
+    weather_task_t *j = malloc(sizeof *j);
+    if (!j) return false;
+    *j = (weather_task_t){work,arg};
+    if (xTaskCreate(weather_task, "wx", 10240, j, 4, NULL) == pdPASS) return true;
+    free(j); return false;
+}
+/* 同步 GET：城市搜索、天气任务 */
 char *hal_http_get_sync(const char *url, int *status)
 {
     esp_http_client_config_t c = {.url = url, .timeout_ms = 8000, .crt_bundle_attach = esp_crt_bundle_attach};

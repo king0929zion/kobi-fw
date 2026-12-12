@@ -28,6 +28,7 @@ typedef struct kanim_s {
     spring_t sp; lv_timer_t *t; uint32_t last;
     void (*apply)(float p, void *ud); void (*done)(void *ud); void *ud;
 } kanim_t;
+static bool page_settled(const kanim_t *a);
 static void kanim_tick(lv_timer_t *t)
 {
     kanim_t *a = (kanim_t *)lv_timer_get_user_data(t);
@@ -35,9 +36,9 @@ static void kanim_tick(lv_timer_t *t)
     float dt = (now - a->last) / 1000.f; a->last = now;
     /* Advance by elapsed time even after a slow SPI frame. spring_step substeps at 240 Hz. */
     extern int kapi_anim_speed(void);
-    dt = fminf(dt, .12f) * kapi_anim_speed() / 100.f;
+    dt = fminf(dt, .048f) * kapi_anim_speed() / 100.f;
     spring_step(&a->sp, dt);
-    bool fin = spring_idle(&a->sp) ||
+    bool fin = page_settled(a) || spring_idle(&a->sp) ||
         (fabsf(a->sp.x - a->sp.t) < .5f / KUI_W && fabsf(a->sp.v) < .08f);
     if (fin) a->sp.x = a->sp.t;
     a->apply(a->sp.x, a->ud);
@@ -51,10 +52,12 @@ static void kanim_tick(lv_timer_t *t)
 static kanim_t *kanim_start(float from, float to, float vel, float k, float z, void (*apply)(float, void *), void (*done)(void *), void *ud)
 {
     kanim_t *a = (kanim_t *)lv_malloc(sizeof(kanim_t));
+    if (!a) { apply(to,ud); if (done) done(ud); return NULL; }
     a->sp = spring_mk(from, k, z); a->sp.t = to; a->sp.v = vel;
     a->apply = apply; a->done = done; a->ud = ud; a->last = lv_tick_get();
     apply(from, ud); a->last = lv_tick_get();
     a->t = lv_timer_create(kanim_tick, 15, a);
+    if (!a->t) { lv_free(a); apply(to,ud); if (done) done(ud); return NULL; }
     return a;
 }
 static void kanim_stop(kanim_t *a) { if (!a) return; lv_timer_delete(a->t); lv_free(a); }
@@ -112,9 +115,10 @@ static void free_still(lv_event_t *ev)
 }
 static void freeze(entry_t *e)
 {
-    if (!e || !e->root || e->still || e->def->clear) return;
+    if (!e || !e->root || e->still || e->def->clear || e->def == &PAGE_WEATHER) return;
 #ifdef ESP_PLATFORM
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 384*1024) return;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1536*1024 ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 512*1024) return;
 #endif
     lv_obj_update_layout(e->root);
     lv_draw_buf_t *b = lv_snapshot_take(e->root,LV_COLOR_FORMAT_RGB565);
@@ -184,6 +188,7 @@ static lv_color_t page_bg(entry_t *e) { return e && e->def && !strcmp(e->def->id
 typedef struct { entry_t *in, *out; int dir; bool fade; } sub_t;
 static sub_t s_sub;
 static kanim_t *s_trans;
+bool nav_transition_active(void) { return s_trans != NULL; }
 static void sub_apply(float p, void *ud)
 {
     /* 原型：入页 translateX((1-p)*28*dir) + opacity min(1,p*1.4)；出页 translateX(-p*28*dir) + opacity 1-p*1.6。
@@ -223,7 +228,7 @@ static cont_t s_cont;
 static void cont_apply(float p, void *ud)
 {
     cont_t *c = (cont_t *)ud;
-    float q = 1 - p;
+    float q = LV_CLAMP(0.f,1.f-p,1.f);
     int x1 = (int)(c->r.x1 * q), y1 = (int)(c->r.y1 * q);
     int x2 = (int)(KUI_W - (KUI_W - 1 - c->r.x2) * q), y2 = (int)(KUI_H - (KUI_H - 1 - c->r.y2) * q);
     if (c->app->clip) {
@@ -231,9 +236,22 @@ static void cont_apply(float p, void *ud)
         lv_obj_set_size(c->app->clip, x2 - x1, y2 - y1);
         lv_obj_set_pos(c->app->root, -x1, -y1);
     }
-    if (c->tint) lv_obj_set_style_bg_opa(c->tint, (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.8f, 1) * 255), 0);
+    if (c->tint) {
+        lv_opa_t opacity = (lv_opa_t)(LV_CLAMP(0, 1 - p * 1.8f, 1) * 255);
+        if (lv_obj_get_style_bg_opa(c->tint,0) != opacity)
+            lv_obj_set_style_bg_opa(c->tint,opacity,0);
+    }
     /* 原型：底页 opacity 1-.6p（+scale .95）→ 固件：底页上叠 60% 的背景色遮罩，不缩放 */
     if (c->base && c->base->root) veil_set(c->base, .6f * p, T.bg);
+}
+/* Stop consuming touches once the remaining movement is subpixel.
+ * A 28px push needs a different cutoff from a full-width reveal. */
+static bool page_settled(const kanim_t *a)
+{
+    if (a != s_trans) return false;
+    float distance = fabsf(a->sp.x - a->sp.t);
+    if (a->apply == sub_apply) return distance < (s_sub.fade ? 1.f/255 : .5f/28);
+    return a->apply == cont_apply && distance * KUI_W < 1.f;
 }
 static void cont_done(void *ud)
 {

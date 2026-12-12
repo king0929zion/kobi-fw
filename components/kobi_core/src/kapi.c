@@ -1139,7 +1139,7 @@ static cJSON *mk_cal(const cJSON *b, const cJSON *cur, bool partial, kerr_t *e)
         setstr(o, "title", tmp);
     }
     /* r4.0 修正：文件里存 date / time 字符串（设备 sch_parse 的格式）。之前存 {y,m,d,hh,mm}，设备读档时整条被隔离、到点不提醒 */
-    if (!partial || has(b, "date")) { int y, m, d; if (!chk(date_ok(gstr(b, "date"), &y, &m, &d), e, "date", "YYYY-MM-DD，当前年 -1..+8")) goto bad;
+    if (!partial || has(b, "date")) { int y=0, m=0, d=0; if (!chk(date_ok(gstr(b, "date"), &y, &m, &d), e, "date", "YYYY-MM-DD，当前年 -1..+8")) goto bad;
         char ds[16]; snprintf(ds, sizeof ds, "%04d-%02d-%02d", y, m, d); setstr(o, "date", ds); }
     if (!partial || has(b, "time")) { int mm; if (!chk(kapi_hhmm(gstr(b, "time"), &mm), e, "time", "HH:MM")) goto bad;
         char ts[8]; snprintf(ts, sizeof ts, "%02d:%02d", mm / 60, mm % 60); setstr(o, "time", ts); }

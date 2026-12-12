@@ -11,3 +11,5 @@ idf_component_register(SRCS ${UI_SRCS}
                        LDFRAGMENTS "linker.lf")
 target_compile_definitions(${COMPONENT_LIB} PUBLIC LV_LVGL_H_INCLUDE_SIMPLE=1)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-format-truncation -Wno-missing-field-initializers -Wno-error -Wno-misleading-indentation -Wno-error=format-truncation)
+# Keep the animation and raster loops optimized for speed on C5.
+set_source_files_properties(src/kobi.c src/nav.c src/raster.c src/kobi_engine.c PROPERTIES COMPILE_OPTIONS "-O2")

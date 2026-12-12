@@ -241,6 +241,7 @@ bool nav_sheet_active(void);
 float nav_desk_p(void);                              /* 桌面转场进度（无转场 -1），轨迹测试用 */
 float nav_sheet_p(void);
 void *nav_anim(float from, float to, float vel, float k, float z, void (*apply)(float, void *), void (*done)(void *), void *ud);
+bool nav_transition_active(void);
 void nav_anim_stop(void *h);
 
 /* 页面定义 */

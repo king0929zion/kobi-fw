@@ -12,6 +12,15 @@
 #include "kres.h"
 #include <stdio.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+static unsigned tree_size(lv_obj_t *obj)
+{
+    unsigned n=1;
+    for (int i=0;i<lv_obj_get_child_count(obj);i++) n+=tree_size(lv_obj_get_child(obj,i));
+    return n;
+}
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -354,6 +363,20 @@ int main(int argc, char **argv)
             for(int j=0; j<240; j++) for(int i=0; i<320; i++) bad += partial[j][i] != FB[j][i];
             printf("FB mismatch=%d\n",bad);
         }
+        else if (!strcmp(cmd, "wxmem")) {
+            size_t live=0;
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2,33)
+            struct mallinfo2 mem=mallinfo2();
+            live=mem.uordblks+mem.hblkhd;
+#endif
+#endif
+            lv_obj_t *root=lv_obj_get_child(nav_layer(),-1);
+            printf("WXM top=%s objects=%u heap=%zu rootChildren=%d lastY=%d\n",nav_top_id(),
+                tree_size(nav_layer()),live,root ? (int)lv_obj_get_child_count(root) : 0,
+                root && lv_obj_get_child_count(root) ? (int)lv_obj_get_y(lv_obj_get_child(root,-1)) : -1);
+        }
+        else if (!strcmp(cmd, "wxrefresh")) { extern void weather_refresh_now(void); weather_refresh_now(); }
         else if (!strcmp(cmd, "motion")) {
             static uint32_t f;
             sscanf(line,"%*s %127s",a);

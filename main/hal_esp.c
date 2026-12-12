@@ -287,8 +287,19 @@ static void beep_task(void *arg)
 void hal_beep(void) { if (s_beep_pending) return; s_beep_pending = 1; if (xTaskCreate(beep_task, "beep", 4096, NULL, 4, NULL) != pdPASS) s_beep_pending = 0; }
 
 /* ================= 录音 ================= */
-int16_t *g_rec; size_t g_rec_n;
-static volatile bool s_recording, s_rec_limit; static volatile float s_level, s_peak;
+#include <stdatomic.h>
+/* BUSY owns the only PCM buffer. A cancelled worker frees it after its
+ * final codec read, even if the UI has already left the recording page. */
+enum { REC_IDLE, REC_BUSY, REC_DONE, REC_ABANDONED };
+static atomic_int rec_state;
+static uint8_t *s_wav;
+static size_t g_rec_n;
+static void rec_discard(void)
+{
+    free(s_wav); s_wav = NULL; g_rec_n = 0;
+    atomic_store(&rec_state, REC_IDLE);
+}
+static atomic_bool s_recording, s_rec_limit; static volatile float s_level, s_peak;
 static void rec_task(void *p)
 {
     (void)p;
@@ -301,10 +312,12 @@ static void rec_task(void *p)
         if (pk / 32768.f > s_peak) s_peak = pk / 32768.f;
         size_t room = SR * REC_MAX_S - g_rec_n;
         size_t k = room < 480 ? room : 480;
-        memcpy(g_rec + g_rec_n, buf, k * 2); g_rec_n += k;
+        memcpy(s_wav + 44 + g_rec_n * 2, buf, k * 2); g_rec_n += k;
         if (room <= 480) { s_rec_limit = true; break; }   /* 15 秒上限：立即结束 */
     }
     s_recording = false;
+    int expected = REC_BUSY;
+    if (!atomic_compare_exchange_strong(&rec_state, &expected, REC_DONE)) rec_discard();
     xSemaphoreGive(g_audio_mx);
     vTaskDelete(NULL);
 }
@@ -316,15 +329,30 @@ bool hal_rec_start(void)
     if (s_recording) { s_mic_st = HAL_MIC_BUSY; return false; }   /* r3：上一段还没结束，视为启动失败（不会误发旧录音） */
     if (xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(200)) != pdTRUE) { s_mic_st = HAL_MIC_BUSY; ESP_LOGW(TAG, "录音启动失败：音频被占用（语音对话 / 唤醒词 / 播放）"); return false; }
     if (!hal_audio_open()) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_CODEC; ESP_LOGE(TAG, "录音启动失败：ES8311 编解码器打开失败（codec=%p）", (void *)s_codec); return false; }
-    if (!g_rec) g_rec = (int16_t *)heap_caps_malloc(SR * REC_MAX_S * 2, MALLOC_CAP_SPIRAM);
-    if (!g_rec) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：PSRAM 不足（%u B）", (unsigned)(SR * REC_MAX_S * 2)); return false; }
-    g_rec_n = 0; s_peak = 0; s_rec_limit = false; s_recording = true;
-    if (xTaskCreate(rec_task, "rec", 4096, NULL, 6, NULL) != pdPASS) { s_recording = false; xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：任务栈内存不足"); return false; }
+    rec_discard();
+    s_wav = heap_caps_malloc(44 + SR * REC_MAX_S * 2, MALLOC_CAP_SPIRAM);
+    if (!s_wav) { xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：PSRAM 不足（%u B）", (unsigned)(44 + SR * REC_MAX_S * 2)); return false; }
+    atomic_store(&rec_state, REC_BUSY); s_peak = 0; s_rec_limit = false; s_recording = true;
+    if (xTaskCreate(rec_task, "rec", 4096, NULL, 6, NULL) != pdPASS) { s_recording = false; rec_discard(); xSemaphoreGive(g_audio_mx); s_mic_st = HAL_MIC_NOMEM; ESP_LOGE(TAG, "录音启动失败：任务栈内存不足"); return false; }
     s_mic_st = HAL_MIC_OK;
     return true;
 }
-void hal_rec_stop(void) { s_recording = false; vTaskDelay(pdMS_TO_TICKS(40)); }
-void hal_rec_cancel(void) { s_recording = false; vTaskDelay(pdMS_TO_TICKS(40)); g_rec_n = 0; }
+void hal_rec_cancel(void)
+{
+    s_recording = false;
+    int expected = REC_BUSY;
+    if (!atomic_compare_exchange_strong(&rec_state, &expected, REC_ABANDONED) && expected == REC_DONE)
+        rec_discard();
+}
+void hal_rec_stop(void)
+{
+    s_recording = false;
+    TickType_t start = xTaskGetTickCount();
+    while (atomic_load(&rec_state) == REC_BUSY) {
+        if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(80)) { hal_rec_cancel(); break; }
+        vTaskDelay(1);
+    }
+}
 float hal_rec_level(void) { return s_level; }
 float hal_rec_peak(void) { return s_peak; }
 bool hal_rec_limit_hit(void) { return s_rec_limit; }
@@ -336,16 +364,25 @@ void hal_wav_header(uint8_t *h, uint32_t bytes)
     memcpy(h + 24, &sr, 4); memcpy(h + 28, &br, 4); s = 2; memcpy(h + 32, &s, 2); s = 16; memcpy(h + 34, &s, 2);
     memcpy(h + 36, "data", 4); memcpy(h + 40, &bytes, 4);
 }
+uint8_t *hal_rec_take_wav(uint32_t *len)
+{
+    if (atomic_load(&rec_state) != REC_DONE) return NULL;
+    if (!g_rec_n) { rec_discard(); return NULL; }
+    *len = 44 + g_rec_n * 2;
+    uint8_t *wav = s_wav;
+    s_wav = NULL;
+    rec_discard();
+    hal_wav_header(wav, *len - 44);
+    return wav;
+}
 bool hal_rec_save_wav(const char *path, int *ms)
 {
-    if (!g_rec || !g_rec_n) return false;
-    audio_clip_t c; if (!clip_take(&c, g_rec, g_rec_n)) return false;
-    uint32_t bytes = c.n * 2; uint8_t h[44]; hal_wav_header(h, bytes);
-    uint8_t *all = (uint8_t *)heap_caps_malloc(44 + bytes, MALLOC_CAP_SPIRAM);
-    bool ok = false;
-    if (all) { memcpy(all, h, 44); memcpy(all + 44, c.pcm, bytes); ok = kfs_write(path, all, 44 + bytes) == KFS_OK; free(all); }
-    if (ms) *ms = (int)(c.n * 1000 / SR);
-    clip_free(&c);
+    uint32_t len;
+    uint8_t *wav = hal_rec_take_wav(&len);
+    if (!wav) return false;
+    bool ok = kfs_write(path, wav, len) == KFS_OK;
+    if (ms) *ms = (int)((len - 44) * 500 / SR);
+    free(wav);
     return ok;
 }
 typedef struct { char path[128]; hal_result_cb_t cb; void *ud; bool ok; } play_job_t;
@@ -965,7 +1002,10 @@ static void calc_runner_init(void)
 void hal_esp_init(void)
 {
     calc_runner_init();
-    g_audio_mx = xSemaphoreCreateMutex();
+    /* Recording reserves audio on the UI task and returns it on rec_task. */
+    g_audio_mx = xSemaphoreCreateBinary();
+    ESP_ERROR_CHECK(g_audio_mx ? ESP_OK : ESP_ERR_NO_MEM);
+    xSemaphoreGive(g_audio_mx);
     s_bmx = xSemaphoreCreateMutex();
     data_mount();
     time_init();

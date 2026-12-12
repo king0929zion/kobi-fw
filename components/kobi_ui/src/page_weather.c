@@ -8,12 +8,24 @@
 
 static wx_data_t s_wx;
 static time_t s_fetched;
-static char s_wx_city[48];
-static bool s_loading;
+typedef struct { char city[48]; float lat,lon; } location_t;
+static location_t s_location;
+static location_t current_city(void)
+{
+    location_t loc = {.lat=g_set.city_lat, .lon=g_set.city_lon};
+    snprintf(loc.city,sizeof loc.city,"%s",g_set.city);
+    return loc;
+}
+static bool matches(const location_t *loc)
+{
+    return loc->lat==g_set.city_lat && loc->lon==g_set.city_lon &&
+           !strncmp(loc->city,g_set.city,sizeof loc->city);
+}
+static bool s_loading, s_drag;
+static lv_obj_t *s_hours;
 static char s_err[64];
 static lv_obj_t *s_root, *s_body, *s_toast, *s_sheet;
 static bool s_sheet_open;
-static bool s_force;          /* r3.2：与原型一致，只有手动刷新才在顶栏提示「正在更新 / 已更新 HH:MM」，1.6 秒后消失 */
 static lv_timer_t *s_toast_t;
 static void toast_clear(lv_timer_t *t) { (void)t; s_toast_t = NULL; if (s_toast) lv_label_set_text(s_toast, ""); }
 static void toast_say(const char *txt, int ms)
@@ -21,19 +33,14 @@ static void toast_say(const char *txt, int ms)
     if (!s_toast) return;
     lv_label_set_text(s_toast, txt);
     if (s_toast_t) { lv_timer_delete(s_toast_t); s_toast_t = NULL; }
-    if (ms) { s_toast_t = lv_timer_create(toast_clear, ms, NULL); lv_timer_set_repeat_count(s_toast_t, 1); }
+    if (ms) { s_toast_t = lv_timer_create(toast_clear, ms, NULL); if (s_toast_t) lv_timer_set_repeat_count(s_toast_t, 1); }
 }
 
 static void build(void);
 
-/* r3.2：原型 .wtint 底色（天气类型配色的淡色径向底色，椭圆 120%×90%、中心 (85%,0)、到 75% 处透明）。
- * 是整页背景色的冲淡，不是围绕物体的阴影/光晕；运行时计算 */
-static lv_obj_t *s_tint;
-static uint8_t *s_tint_px;
-static lv_image_dsc_t s_tint_dsc;
+/* A native gradient avoids a full RGB565 surface and 76800 square roots. */
 static void tint_update(wx_kind_t k)
 {
-    if (!s_tint) return;
     lv_color_t c; int pct;
     switch (k) {
     case WX_SUN: c = T.apricot_c; pct = 48; break;
@@ -42,117 +49,221 @@ static void tint_update(wx_kind_t k)
     case WX_RAIN: case WX_THUNDER: case WX_SNOW: c = T.secondary_c; pct = 34; break;
     default: c = T.primary_c; pct = 34; break;   /* night */
     }
-    /* 预先与页面底色混合成不透明 RGB565（四舍五入到最近色阶）：直接用半透明叠加时，RGB565 混合的截断会把
-     * 极淡的外圈整体压暗一个色阶，形成色带。整屏 150 KB，放 PSRAM，离开页面即释放 */
-    if (!s_tint_px) s_tint_px = (uint8_t *)lv_malloc(320 * 240 * 2);
-    if (!s_tint_px) return;
-    lv_color_t bg = T.bg;
-    uint16_t *px = (uint16_t *)s_tint_px;
-    for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) {
-        float dx = (x + .5f - 272) / 384.f, dy = (y + .5f) / 216.f;
-        float t = sqrtf(dx * dx + dy * dy) / .75f;
-        float al = t >= 1 ? 0 : pct / 100.f * (1 - t);
-        /* 主题色已量化为 r5<<3 / g6<<2 / b5<<3，先还原成 8 位真实亮度再混合 */
-        float br = (bg.red >> 3) * 255 / 31.f, bgg = (bg.green >> 2) * 255 / 63.f, bb = (bg.blue >> 3) * 255 / 31.f;
-        float cr = (c.red >> 3) * 255 / 31.f, cg = (c.green >> 2) * 255 / 63.f, cb = (c.blue >> 3) * 255 / 31.f;
-        float r = br + al * (cr - br), g = bgg + al * (cg - bgg), bl = bb + al * (cb - bb);
-        int r5 = (int)(r * 31 / 255 + .5f), g6 = (int)(g * 63 / 255 + .5f), b5 = (int)(bl * 31 / 255 + .5f);
-        px[y * 320 + x] = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
-    }
-    memset(&s_tint_dsc, 0, sizeof s_tint_dsc);
-    s_tint_dsc.header.magic = LV_IMAGE_HEADER_MAGIC; s_tint_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    s_tint_dsc.header.w = 320; s_tint_dsc.header.h = 240; s_tint_dsc.header.stride = 320 * 2;
-    s_tint_dsc.data = s_tint_px; s_tint_dsc.data_size = 320 * 240 * 2;
-    lv_image_cache_drop(&s_tint_dsc);
-    lv_image_set_src(s_tint, &s_tint_dsc);
-    lv_obj_invalidate(s_tint);
+    lv_obj_set_style_bg_color(s_root,lv_color_mix(c,T.bg,pct*3/2),0);
+    lv_obj_set_style_bg_grad_color(s_root,T.bg,0);
+    lv_obj_set_style_bg_grad_stop(s_root,166,0);
+    lv_obj_set_style_bg_grad_dir(s_root,LV_GRAD_DIR_VER,0);
 }
 static time_t now_t(void) { struct tm tm; hal_time_now(&tm); return mktime(&tm); }
 
-/* 磁盘缓存 /data/wx_cache.json：首行「时间戳 城市」，其后为 open-meteo 原始返回（存储页「清理临时缓存」会删除） */
-static void cache_path(char *p, size_t c) { snprintf(p, c, "%s/wx_cache.json", hal_data_dir()); }
-static void cache_write(const char *body)
+/* Keep the existing cache path for storage accounting and reset. Versioned
+ * disposable data, never a user document. Older JSON caches remain readable. */
+typedef struct {
+    uint32_t tag;
+    location_t loc;
+    int64_t at;
+    wx_data_t wx;
+    uint32_t crc;
+} cache_t;
+typedef struct {
+    cache_t data;
+    int status;
+    bool force, done;
+    unsigned generation;
+} wx_job_t;
+static wx_job_t job;
+static unsigned generation;
+static void cache_path(char *p, size_t n) { snprintf(p,n,"%s/wx_cache.json",hal_data_dir()); }
+static bool cache_read(cache_t *d)
 {
-    char p[96]; cache_path(p, sizeof p);
-    FILE *f = fopen(p, "wb"); if (!f) return;
-    fprintf(f, "%lld %s\n", (long long)now_t(), g_set.city); fputs(body, f); fclose(f);
-}
-static bool cache_read(void)
-{
-    char p[96]; cache_path(p, sizeof p);
-    FILE *f = fopen(p, "rb"); if (!f) return false;
-    long long ts = 0; char city[64] = "";
-    if (fscanf(f, "%lld %63[^\n]\n", &ts, city) != 2 || strcmp(city, g_set.city) || !wx_cache_valid((time_t)ts, now_t())) { fclose(f); return false; }
-    long st = ftell(f); fseek(f, 0, SEEK_END); long n = ftell(f) - st; fseek(f, st, SEEK_SET);
-    bool ok = false;
-    if (n > 0 && n < 256 * 1024) {
-        char *b = (char *)malloc((size_t)n + 1);
-        if (b) { size_t r = fread(b, 1, (size_t)n, f); b[r] = 0; wx_data_t w; if (wx_parse_forecast(b, &w)) { s_wx = w; s_fetched = (time_t)ts; snprintf(s_wx_city, sizeof s_wx_city, "%s", city); ok = true; } free(b); }
+    char path[96]; cache_path(path,sizeof path);
+    FILE *f=fopen(path,"rb");
+    if (!f) return false;
+    location_t loc=d->loc;
+    time_t now=d->at;
+    bool ok=false;
+    if (fread(&d->tag,1,sizeof d->tag,f)==sizeof d->tag && d->tag==0x3458574b) {
+        rewind(f);
+        ok=fread(d,1,sizeof *d,f)==sizeof *d &&
+           d->crc==kc_crc32(0,d,offsetof(cache_t,crc)) &&
+           !strncmp(loc.city,d->loc.city,sizeof loc.city) &&
+           d->loc.lat==loc.lat && d->loc.lon==loc.lon && wx_cache_valid(d->at,now) &&
+           d->wx.n_hours>0 && d->wx.n_hours<=24 && d->wx.n_days>0 && d->wx.n_days<=3;
+        for (int i=0;ok && i<d->wx.n_days;i++) ok=(unsigned)d->wx.days[i].wday<7;
+    } else {
+        rewind(f);
+        long long ts; char city[64];
+        if (fscanf(f,"%lld %63[^\n]\n",&ts,city)==2 && !strcmp(city,loc.city) && wx_cache_valid(ts,now)) {
+            long offset=ftell(f);
+            fseek(f,0,SEEK_END);
+            long n=ftell(f)-offset;
+            char *buf=n>0 && n<=32768 ? malloc(n+1) : NULL;
+            if (buf) {
+                fseek(f,offset,SEEK_SET); buf[n]=0;
+                ok=fread(buf,1,n,f)==(size_t)n && wx_parse_forecast(buf,&d->wx);
+                free(buf); d->at=ts;
+            }
+        }
     }
     fclose(f);
+    if (!ok) { d->loc=loc; d->at=now; }
     return ok;
 }
-void weather_cache_clear(void) { char p[96]; cache_path(p, sizeof p); remove(p); }
-static void got(int status, const char *body, size_t len, void *ud)
+void weather_cache_clear(void)
 {
-    (void)len; (void)ud;
-    s_loading = false;
-    wx_data_t w;
-    if (status == 200 && body && wx_parse_forecast(body, &w)) {
-        s_wx = w; s_fetched = now_t(); s_err[0] = 0;
-        cache_write(body);
-        snprintf(s_wx_city, sizeof s_wx_city, "%s", g_set.city);
-        if (s_force) { struct tm tm; hal_time_now(&tm); char b[32]; snprintf(b, sizeof b, "已更新 %02d:%02d", tm.tm_hour, tm.tm_min); toast_say(b, 1600); }
-    } else {
-        snprintf(s_err, sizeof s_err, status <= 0 ? "网络不可用" : "天气服务暂不可用（%d）", status);
-        if (s_force) toast_say("更新失败", 1600);
+    char path[96]; cache_path(path,sizeof path);
+    __atomic_add_fetch(&generation,1,__ATOMIC_RELEASE);
+    remove(path);
+}
+static void worker(void *arg)
+{
+    wx_job_t *j=arg;
+    cache_t *d=&j->data;
+    if (!j->force && cache_read(d)) j->status=200;
+    else {
+        char url[400];
+        wx_build_forecast_url(url,sizeof url,d->loc.lat,d->loc.lon);
+        char *body=hal_http_get_sync(url,&j->status);
+        if (j->status==200 && (!body || !wx_parse_forecast(body,&d->wx))) j->status=-2;
+        free(body);
+        if (j->status==200 && j->generation==__atomic_load_n(&generation,__ATOMIC_ACQUIRE)) {
+            char path[96]; cache_path(path,sizeof path);
+            d->tag=0x3458574b; d->crc=kc_crc32(0,d,offsetof(cache_t,crc));
+            FILE *f=fopen(path,"wb");
+            if (f) { bool ok=fwrite(d,1,sizeof *d,f)==sizeof *d; if (fclose(f) || !ok) remove(path); }
+            if (j->generation!=__atomic_load_n(&generation,__ATOMIC_ACQUIRE)) remove(path);
+        }
     }
-    if (s_root) build();
+    __atomic_store_n(&j->done,true,__ATOMIC_RELEASE);
+}
+static void fetch(bool force);
+static void apply_result(lv_timer_t *t)
+{
+    if (!__atomic_load_n(&job.done,__ATOMIC_ACQUIRE) || nav_transition_active() ||
+        s_drag || (s_sheet && lv_anim_get(s_sheet,NULL)) || (s_hours && lv_obj_is_scrolling(s_hours))) return;
+    lv_timer_delete(t);
+    s_loading=false;
+    if (!matches(&job.data.loc) || job.generation!=__atomic_load_n(&generation,__ATOMIC_ACQUIRE)) {
+        if (s_root) fetch(false);
+        return;
+    }
+    if (job.status==200) {
+        bool changed=!s_fetched || memcmp(&s_wx,&job.data.wx,sizeof s_wx)!=0;
+        s_wx=job.data.wx; s_location=job.data.loc; s_fetched=job.data.at; s_err[0]=0;
+        if (s_root && job.force) {
+            struct tm tm; hal_time_now(&tm); char b[32];
+            snprintf(b,sizeof b,"已更新 %02d:%02d",tm.tm_hour,tm.tm_min); toast_say(b,1600);
+        }
+        if (s_root && (changed || s_sheet)) build();
+    } else {
+        snprintf(s_err,sizeof s_err,"%s",job.status==-2 ? "天气数据异常" : "天气获取失败，请刷新");
+        if (s_root && s_fetched) toast_say("更新失败",1600);
+        if (s_root && !s_fetched) { toast_say("",0); build(); }
+    }
 }
 static void fetch(bool force)
 {
-    if (s_loading) return;
-    if (!force && s_fetched && wx_cache_valid(s_fetched, now_t()) && !strcmp(s_wx_city, g_set.city)) return;
-    if (!force && cache_read()) return;
-    s_loading = true;
-    s_force = force;
-    if (force) toast_say("正在更新", 0);
-    char url[400];
-    wx_build_forecast_url(url, sizeof url, g_set.city_lat, g_set.city_lon);
-    hal_http_get_async(url, got, NULL);
+    if (s_loading || (!force && s_fetched && matches(&s_location) && wx_cache_valid(s_fetched,now_t()))) return;
+    job=(wx_job_t){.data={.loc=current_city(),.at=now_t()},.force=force,
+        .generation=__atomic_load_n(&generation,__ATOMIC_ACQUIRE)};
+    lv_timer_t *timer=lv_timer_create(apply_result,32,NULL);
+    if (!timer || !hal_weather_run(worker,&job)) {
+        if (timer) lv_timer_delete(timer);
+        snprintf(s_err,sizeof s_err,"内存不足，请重试");
+        toast_say(s_err,1600); return;
+    }
+    s_loading=true;
+    if (force) toast_say("正在更新",0);
 }
 
 static void refresh_cb(lv_event_t *e) { (void)e; fetch(true); }
 static void city_cb(lv_event_t *e) { (void)e; nav_go(&PAGE_CITY, NULL, VIA_SUB); }
+static void make_sheet(void);
+static lv_point_t s_p0;
+static int s_start_y, s_last_y;
+static uint32_t s_last_ms;
+static float s_vy;
+static bool s_cancel, s_ignore_click;
 static void sheet_set(bool open)
 {
-    s_sheet_open = open;
-    if (!s_sheet) return;
+    if (!s_fetched) return;
+    if (!s_sheet) make_sheet();
+    s_sheet_open=open;
+    lv_obj_update_layout(s_sheet);
+    int from=lv_obj_get_y(s_sheet), to=open ? 50 : 240;
+    lv_anim_delete(s_sheet,NULL);
+    if (from==to) return;
     lv_anim_t a; lv_anim_init(&a);
-    lv_anim_set_var(&a, s_sheet);
-    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
-    lv_anim_set_values(&a, lv_obj_get_y(s_sheet), open ? 240 - 190 : 240);
-    lv_anim_set_duration(&a, 320);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_var(&a,s_sheet);
+    lv_anim_set_exec_cb(&a,(lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_set_values(&a,from,to);
+    extern int kapi_anim_speed(void);
+    lv_anim_set_duration(&a,(90+LV_ABS(to-from)*3/4)*100/kapi_anim_speed());
+    lv_anim_set_path_cb(&a,lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
-static void more_cb(lv_event_t *e) { (void)e; sheet_set(!s_sheet_open); }
-static lv_point_t s_p0;
+static void more_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e)==s_sheet && s_ignore_click) return;
+    sheet_set(!s_sheet_open);
+}
 static void swipe_ev(lv_event_t *e)
 {
-    lv_event_code_t c = lv_event_get_code(e);
-    lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
-    if (c == LV_EVENT_PRESSED) s_p0 = p;
-    else if (c == LV_EVENT_RELEASED) {
-        int dy = p.y - s_p0.y, dx = p.x - s_p0.x;
-        if (LV_ABS(dy) > 30 && LV_ABS(dy) > LV_ABS(dx)) sheet_set(dy < 0);
+    lv_event_code_t c=lv_event_get_code(e);
+    if (c==LV_EVENT_PRESS_LOST || c==LV_EVENT_INDEV_RESET) {
+        bool interrupted=s_drag;
+        if (interrupted && c==LV_EVENT_INDEV_RESET && lv_event_get_param(e))
+            lv_indev_wait_release(lv_event_get_param(e));
+        s_drag=false; s_ignore_click=true;
+        if (interrupted && s_sheet) sheet_set(s_sheet_open);
+        return;
     }
+    if (!s_fetched || !lv_indev_active()) return;
+    lv_point_t p; lv_indev_get_point(lv_indev_active(),&p);
+    uint32_t now=lv_tick_get();
+    if (c==LV_EVENT_PRESSED) {
+        s_p0=p; s_drag=s_cancel=s_ignore_click=false; s_vy=0;
+        s_last_ms=now; s_last_y=p.y;
+        s_start_y=s_sheet ? lv_obj_get_y(s_sheet) : 240;
+        if (s_sheet) lv_anim_delete(s_sheet,NULL);
+        return;
+    }
+    int dy=p.y-s_p0.y, dx=p.x-s_p0.x;
+    if (!s_drag && LV_ABS(dx)>7 && LV_ABS(dx)>LV_ABS(dy)) s_cancel=true;
+    if (!s_cancel && !s_drag && LV_ABS(dy)>6 && (dy<0 || s_start_y<240)) {
+        s_drag=s_ignore_click=true;
+        if (!s_sheet) make_sheet();
+    }
+    if (s_drag) {
+        int y=LV_CLAMP(50,s_start_y+dy,240);
+        lv_obj_set_y(s_sheet,y);
+        if (now!=s_last_ms && p.y!=s_last_y) {
+            s_vy=(float)(p.y-s_last_y)/(now-s_last_ms);
+            s_last_ms=now; s_last_y=p.y;
+        }
+        if (c==LV_EVENT_RELEASED) {
+            s_drag=false;
+            bool flick=now-s_last_ms<80 && fabsf(s_vy)>.45f && LV_ABS(dy)>14;
+            sheet_set(flick ? s_vy<0 : s_sheet_open ? y<106 : y<184);
+        }
+    } else if (c==LV_EVENT_RELEASED && s_sheet) sheet_set(s_sheet_open);
 }
-
+static void track_swipe(lv_obj_t *o)
+{
+    lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(o,swipe_ev,LV_EVENT_PRESSED,NULL);
+    lv_obj_add_event_cb(o,swipe_ev,LV_EVENT_PRESSING,NULL);
+    lv_obj_add_event_cb(o,swipe_ev,LV_EVENT_RELEASED,NULL);
+    lv_obj_add_event_cb(o,swipe_ev,LV_EVENT_PRESS_LOST,NULL);
+    lv_obj_add_event_cb(o,swipe_ev,LV_EVENT_INDEV_RESET,NULL);
+}
 static const char *WK[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
 
 static void build(void)
 {
+    int scroll=s_hours ? lv_obj_get_scroll_x(s_hours) : 0;
+    s_hours=NULL;
+    if (s_sheet) lv_obj_delete(s_sheet);
     lv_obj_clean(s_body);
     s_sheet = NULL;
     if (!s_fetched) {
@@ -195,7 +306,7 @@ static void build(void)
     lv_obj_t *lo_l = kui_label(s_body, b, F_BODY_M, T.on_surface_var);
     kui_place_baseline(lo_l, x, 140 - Y0);
     /* 逐小时：52px 一列，三行（时间 10.5px / 20px 图标 / 温度 14px），当前小时主题色加粗 */
-    lv_obj_t *hr = lv_obj_create(s_body);
+    lv_obj_t *hr = s_hours = lv_obj_create(s_body);
     lv_obj_remove_style_all(hr);
     lv_obj_set_pos(hr, 0, 159 - Y0); lv_obj_set_size(hr, 320, 68);
     lv_obj_set_style_pad_hor(hr, 10, 0);
@@ -211,14 +322,16 @@ static void build(void)
         bool now = i == 0;
         snprintf(b, sizeof b, "%02d:00", h->hour);
         lv_obj_t *l1 = kui_label(c, now ? "现在" : b, now ? &kobi_font_b11 : F_BODY_S, now ? T.primary : T.on_surface_var);
-        lv_obj_update_layout(l1);
-        kui_place_baseline(l1, (52 - lv_obj_get_width(l1)) / 2, 172 - 160);
+        lv_obj_set_width(l1,52);
+        lv_obj_set_style_text_align(l1,LV_TEXT_ALIGN_CENTER,0);
+        kui_place_baseline(l1,0,12);
         lv_obj_t *wi = kui_wx_icon(c, wx_icon_name(wx_kind(h->code, h->is_day)), 20);
         lv_obj_set_pos(wi, 16, 180 - 160);
         snprintf(b, sizeof b, "%d°", kapi_temp_round(h->temp, g_ext.unit));
         lv_obj_t *l3 = kui_label(c, b, now ? &kobi_font_b14 : &kobi_font_d14, now ? T.primary : T.on_surface);
-        lv_obj_update_layout(l3);
-        kui_place_baseline(l3, (52 - lv_obj_get_width(l3)) / 2, 218 - 160);
+        lv_obj_set_width(l3,52);
+        lv_obj_set_style_text_align(l3,LV_TEXT_ALIGN_CENTER,0);
+        kui_place_baseline(l3,0,58);
     }
     /* 上箭头：展开 3 天 */
     lv_obj_t *more = kui_obj(s_body);
@@ -228,9 +341,15 @@ static void build(void)
     lv_obj_set_style_image_opa(mi, 140, 0);
     lv_obj_center(mi);
     lv_obj_add_event_cb(more, more_cb, LV_EVENT_CLICKED, NULL);
-    /* 3 天面板 */
+    if (scroll>0) { lv_obj_update_layout(hr); lv_obj_scroll_to_x(hr,scroll,LV_ANIM_OFF); }
+    if (s_sheet_open) make_sheet();
+}
+static void make_sheet(void)
+{
+    const wx_data_t *w=&s_wx;
+    char b[96];
     s_sheet = kui_obj(s_root);
-    lv_obj_add_flag(s_sheet, LV_OBJ_FLAG_CLICKABLE);
+    track_swipe(s_sheet);
     lv_obj_set_size(s_sheet, 320, 190 + 28);
     lv_obj_set_pos(s_sheet, 0, s_sheet_open ? 50 : 240);
     lv_obj_set_style_bg_color(s_sheet, T.dark ? T.sc : T.sc_low, 0); lv_obj_set_style_bg_opa(s_sheet, LV_OPA_COVER, 0);
@@ -307,9 +426,7 @@ static void create(lv_obj_t *root, void *param)
     (void)param;
     s_root = root;
     s_sheet_open = false;
-    s_tint = lv_image_create(root);
-    lv_obj_set_pos(s_tint, 0, 0); lv_obj_set_size(s_tint, 320, 240);
-    lv_obj_remove_flag(s_tint, LV_OBJ_FLAG_CLICKABLE);
+    if (!matches(&s_location)) { s_fetched=0; s_err[0]=0; }
     /* 顶栏：返回 · 城市名（纯文字 + 小箭头）· 刷新 */
     lv_obj_t *bar = kui_obj(root);
     lv_obj_set_size(bar, 320, 40);
@@ -337,19 +454,30 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_set_style_margin_right(rb, 2, 0);
     s_body = kui_obj(root);
     lv_obj_set_pos(s_body, 0, 40); lv_obj_set_size(s_body, 320, 200);
-    lv_obj_add_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_body, swipe_ev, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(s_body, swipe_ev, LV_EVENT_RELEASED, NULL);
-    build();
+    track_swipe(s_body);
     fetch(false);
+    build();
 }
-static void destroy(void) { s_tint = NULL; if (s_tint_px) { lv_image_cache_drop(&s_tint_dsc); lv_free(s_tint_px); s_tint_px = NULL; } if (s_toast_t) { lv_timer_delete(s_toast_t); s_toast_t = NULL; } s_root = s_body = s_toast = s_sheet = NULL; }
+static void destroy(void)
+{
+    if (s_toast_t) { lv_timer_delete(s_toast_t); s_toast_t=NULL; }
+    s_drag=false;
+    s_root=s_body=s_hours=s_toast=s_sheet=NULL;
+}
 const kui_page_def_t PAGE_WEATHER = {"weather", create, destroy, false};
 
 /* 模拟器 / 测试注入数据 */
-bool weather_snapshot(wx_data_t *w, time_t *fetched) { if (!s_fetched && !cache_read()) { *fetched = 0; return false; } *w = s_wx; *fetched = s_fetched; return true; }
+bool weather_snapshot(wx_data_t *w,time_t *fetched)
+{
+    if (!s_fetched || !matches(&s_location)) {
+        cache_t d={.loc=current_city(),.at=now_t()};
+        if (s_loading || !cache_read(&d)) { *fetched=0; return false; }
+        *w=d.wx; *fetched=d.at; return true;
+    }
+    *w=s_wx; *fetched=s_fetched; return true;
+}
 void weather_refresh_now(void) { fetch(true); }
-void weather_inject(const wx_data_t *w, time_t at) { s_wx = *w; s_fetched = at; snprintf(s_wx_city, sizeof s_wx_city, "%s", g_set.city); }
+void weather_inject(const wx_data_t *w, time_t at) { s_wx = *w; s_fetched = at; s_location=current_city(); }
 
 /* ======================= 城市选择 ======================= */
 static const struct { const char *n; float la, lo; } CITIES[] = {
