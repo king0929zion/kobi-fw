@@ -195,6 +195,11 @@ const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size
 const char *hal_ota_push_write(const void *d, size_t n);
 const char *hal_ota_push_commit(void);
 void hal_ota_push_abort(void);
+/* r4.3.2 城市搜索（wx_geo_search）：在独立任务（PSRAM 16 KB 栈）里联网，不占 HTTP / UI 任务的栈。
+ * async：结果投递回 UI 线程；n 同 wx_geo_search（-1 网络失败、-2 太短）。sync：只在 HTTP 任务里用，最多等 timeout_ms。 */
+typedef void (*hal_geo_cb_t)(int n, const wx_place_t *res, void *ud);
+void hal_geo_search_async(const char *q, hal_geo_cb_t cb, void *ud);
+int  hal_geo_search_sync(const char *q, wx_place_t *out, int max, int timeout_ms);
 char *hal_http_get_sync(const char *url, int *status);   /* 只在 HTTP 任务里用；模拟器返回 NULL */   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */

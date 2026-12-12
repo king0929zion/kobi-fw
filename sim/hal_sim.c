@@ -293,4 +293,8 @@ const char *hal_ota_push_write(const void *d, size_t n) { (void)d; (void)n; retu
 const char *hal_ota_push_commit(void) { return "模拟器不支持 OTA"; }
 void hal_ota_push_abort(void) {}
 char *hal_http_get_sync(const char *url, int *st) { (void)url; *st = 0; return NULL; }
+/* r4.3.2：模拟器城市搜索 = 同一份 wx_geo_search，HTTP 换成固定样本 */
+static char *sim_geo_get(const char *url, int *st, void *ud) { (void)ud; size_t n = 0; char *b = strstr(url, "geocoding") ? slurp("tests/data/geocode_shanghai.json", &n) : NULL; *st = b ? 200 : -1; return b; }
+void hal_geo_search_async(const char *q, hal_geo_cb_t cb, void *ud) { wx_place_t r[8]; int n = wx_geo_search(q, sim_geo_get, NULL, r, 8); cb(n, r, ud); }
+int hal_geo_search_sync(const char *q, wx_place_t *out, int max, int timeout_ms) { (void)q; (void)out; (void)max; (void)timeout_ms; return 0; }
 const char *hal_data_dir(void) { const char *d = getenv("KOBI_SIM_DATA"); if (!d || !*d) d = "build-sim/data"; mkdir(d, 0755); return d; }   /* r4.0：联调模式可用独立数据目录 */

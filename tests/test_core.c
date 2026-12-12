@@ -30,6 +30,18 @@ static bool bmp_only(uint32_t cp, void *ud) { (void)ud; return cp < 0x10000 && c
 static char got[4096];
 static void on_delta(const char *d, void *ud) { (void)ud; strcat(got, d); }
 
+/* r4.3.2 城市搜索：假 HTTP（按查询词回放真实 open-meteo 响应样本） */
+static int t432_geo_calls; static bool t432_geo_fail;
+static char *t432_geo_get(const char *url, int *st, void *ud)
+{
+    (void)ud; t432_geo_calls++;
+    if (t432_geo_fail) { *st = -1; return NULL; }
+    *st = 200;
+    if (strstr(url, "name=%E4%B8%8A%E6%B5%B7%E5%B8%82&")) return slurp("tests/data/geocode_shanghaishi.json");   /* 上海市 */
+    if (strstr(url, "name=%E4%B8%8A%E6%B5%B7&")) return slurp("tests/data/geocode_shanghai.json");             /* 上海 */
+    if (strstr(url, "name=%E6%9D%AD%E5%B7%9E&")) return slurp("tests/data/geocode_hangzhou.json");             /* 杭州 */
+    return strdup("{\"generationtime_ms\":0.1}");
+}
 /* r4.3.2 计算器大栈执行器：主机上直接调用并计数 */
 #include <pthread.h>
 static int t432_runs; static bool t432_ok = true, t432_big_ok;
@@ -94,6 +106,25 @@ int main(void)
     wx_build_forecast_url(url, sizeof url, 31.2222f, 121.4581f);
     CHECK(strstr(url, "latitude=31.2222&longitude=121.4581") != NULL);
 
+    /* ===== r4.3.2：城市搜索（「上海市」查到美国伊利诺伊州；去后缀、排序、失败区分） ===== */
+    { char v[2][64];
+      CHECK(wx_geo_variants("上海市", v, 2) == 2 && !strcmp(v[0], "上海") && !strcmp(v[1], "上海市"));
+      CHECK(wx_geo_variants("  hangzhou ", v, 2) == 1 && !strcmp(v[0], "hangzhou"));
+      CHECK(wx_geo_variants("杭", v, 2) == 0);                 /* 单字：open-meteo 不返回结果 → 直接提示 */
+      CHECK(wx_geo_variants("香港特别行政区", v, 2) == 2 && !strcmp(v[0], "香港"));
+      CHECK(wx_geo_variants("东区", v, 2) == 1 && !strcmp(v[0], "东区"));   /* 去掉后不足 2 字：不拆 */
+      wx_place_t r[8]; t432_geo_calls = 0;
+      int n = wx_geo_search("上海市", t432_geo_get, NULL, r, 8);
+      CHECK(n >= 2 && !strcmp(r[0].name, "上海") && !strcmp(r[0].cc, "CN") && fabsf(r[0].lat - 31.22f) < .05f && t432_geo_calls == 2);
+      bool us_after = false; for (int i = 1; i < n; i++) if (!strcmp(r[i].cc, "US")) us_after = true; CHECK(us_after);   /* 伊利诺伊州的「上海市」排在后面 */
+      n = wx_geo_search("杭州", t432_geo_get, NULL, r, 8); CHECK(n >= 1 && !strcmp(r[0].name, "杭州") && fabsf(r[0].lon - 120.16f) < .05f);
+      CHECK(wx_geo_search("杭", t432_geo_get, NULL, r, 8) == -2);
+      t432_geo_fail = true; CHECK(wx_geo_search("杭州", t432_geo_get, NULL, r, 8) == -1); t432_geo_fail = false;   /* 网络 / 证书失败 ≠ 没找到 */
+      CHECK(wx_geo_search("nowhere", t432_geo_get, NULL, r, 8) == 0);
+      wx_place_t one[1]; char js2[300]; snprintf(js2, sizeof js2, "{\"results\":[{\"name\":\"%s\",\"latitude\":1,\"longitude\":2,\"admin1\":\"一二三四五六七八九十一二三四五六七\"}]}", "很长很长很长很长很长很长很长很长很长很长很长很长");
+      CHECK(wx_parse_geocode(js2, one, 1) == 1 && strlen(one[0].admin) < 48 && strlen(one[0].admin) % 3 == 0 && strlen(one[0].name) % 3 == 0);   /* 截断不留半个汉字 */
+      char url[400]; wx_build_geocode_url(url, sizeof url, "乌鲁木齐市天山区新华北路一二三四五六七八九十一二三四"); CHECK(strstr(url, "&count=8&language=zh") != NULL);
+    }
     /* ===== 设置 ===== */
     kobi_settings_t s, r;
     kobi_settings_defaults(&s);

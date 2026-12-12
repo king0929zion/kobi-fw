@@ -1052,6 +1052,40 @@ char *hal_http_get_sync(const char *url, int *status)
     return buf;
 }
 
+/* ================= r4.3.2 城市搜索：独立任务 + PSRAM 栈（HTTP 任务 10 KB 栈上直接做 TLS 有溢出风险） ================= */
+#include "freertos/idf_additions.h"
+typedef struct { char q[100]; wx_place_t res[8]; int n; hal_geo_cb_t cb; void *ud; SemaphoreHandle_t done; volatile int refs; } geo_job_t;
+static char *geo_get(const char *url, int *st, void *ud) { (void)ud; *st = 0; char *b = hal_http_get_sync(url, st); if (*st != 200) ESP_LOGW(TAG, "城市搜索：HTTP %d（%s）", *st, b ? "有响应体" : "无响应"); return b; }
+static void geo_ui(void *p) { geo_job_t *j = (geo_job_t *)p; if (j->cb) j->cb(j->n, j->res, j->ud); free(j); }
+static void geo_release(geo_job_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { if (j->done) vSemaphoreDelete(j->done); free(j); } }
+static void geo_task(void *p)
+{
+    geo_job_t *j = (geo_job_t *)p;
+    j->n = wx_geo_search(j->q, geo_get, NULL, j->res, 8);
+    ESP_LOGI(TAG, "城市搜索「%s」→ %d", j->q, j->n);
+    if (j->cb) { if (!hal_ui_post(geo_ui, j)) free(j); }
+    else { xSemaphoreGive(j->done); geo_release(j); }
+    vTaskDeleteWithCaps(NULL);
+}
+static bool geo_spawn(geo_job_t *j) { return xTaskCreateWithCaps(geo_task, "geo", 16 * 1024, j, 4, NULL, MALLOC_CAP_SPIRAM) == pdPASS; }
+void hal_geo_search_async(const char *q, hal_geo_cb_t cb, void *ud)
+{
+    geo_job_t *j = (geo_job_t *)calloc(1, sizeof *j);
+    if (!j) { cb(-1, NULL, ud); return; }
+    snprintf(j->q, sizeof j->q, "%s", q ? q : ""); j->cb = cb; j->ud = ud;
+    if (!geo_spawn(j)) { free(j); cb(-1, NULL, ud); }
+}
+int hal_geo_search_sync(const char *q, wx_place_t *out, int max, int timeout_ms)
+{
+    geo_job_t *j = (geo_job_t *)calloc(1, sizeof *j); if (!j) return -1;
+    snprintf(j->q, sizeof j->q, "%s", q ? q : ""); j->done = xSemaphoreCreateBinary(); j->refs = 2;
+    if (!j->done || !geo_spawn(j)) { if (j->done) vSemaphoreDelete(j->done); free(j); return -1; }
+    int n = -1;
+    if (xSemaphoreTake(j->done, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) { n = j->n; for (int i = 0; i < n && i < max; i++) out[i] = j->res[i]; if (n > max) n = max; }
+    geo_release(j);
+    return n;
+}
+
 /* ================= 初始化 ================= */
 void hal_net_init(void)
 {

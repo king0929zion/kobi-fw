@@ -76,7 +76,7 @@ typedef struct {
     int cur_hour;
     bool simulated;   /* r3.2：数据源标了 "kobi_simulated"（模拟器/演示注入的模拟数据），页面必须标注「模拟数据」 */
 } wx_data_t;
-typedef struct { char name[48]; char admin[48]; char country[32]; float lat, lon; } wx_place_t;
+typedef struct { char name[48]; char admin[48]; char country[32]; float lat, lon; char cc[4]; int32_t pop; } wx_place_t;   /* r4.3.2：cc 国家代码、pop 人口（排序用） */
 
 wx_kind_t   wx_kind(int code, bool is_day);
 const char *wx_text(int code);                 /* 中文天气描述 */
@@ -86,6 +86,13 @@ bool wx_parse_forecast(const char *json, wx_data_t *out);
 int  wx_parse_geocode(const char *json, wx_place_t *out, int max);
 void wx_build_forecast_url(char *out, size_t cap, float lat, float lon);
 void wx_build_geocode_url(char *out, size_t cap, const char *name);
+/* r4.3.2 城市搜索（设备页与 GET /weather/search 共用）：
+ *  - 去掉行政后缀再查（open-meteo 搜「上海市」得到的是美国伊利诺伊州的「上海市」，搜「上海」才对）；原词也查，合并去重；
+ *  - 排序：名字完全匹配 > 中文查询时中国境内 > 人口；
+ *  - 返回条数；-1 = 全部请求失败（网络 / TLS / 非 200），-2 = 查询太短（中文至少 2 个字，拼音 / 英文至少 2 个字母）。 */
+typedef char *(*wx_http_get_fn)(const char *url, int *status, void *ud);
+int  wx_geo_variants(const char *q, char out[][64], int max);
+int  wx_geo_search(const char *q, wx_http_get_fn get, void *ud, wx_place_t *out, int max);
 bool wx_cache_valid(time_t fetched_at, time_t now);   /* 30 分钟缓存 */
 
 /* ===================== AI 对话 ===================== */

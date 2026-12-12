@@ -96,7 +96,7 @@ typedef struct {
     bool (*notify)(const char *app, const char *title, const char *text, bool banner);
     void (*weather_get)(cJSON *o);
     void (*weather_refresh)(void);
-    void (*weather_search)(const char *q, cJSON *items);   /* 设备上在 HTTP 任务里同步完成；模拟器返回空 */
+    int  (*weather_search)(const char *q, cJSON *items);   /* 设备上在 HTTP 任务里同步完成；模拟器返回空。r4.3.2：返回 0 / -1 上游失败 / -2 太短 */
     int  (*selftest_start)(void);
     void (*selftest_get)(cJSON *o);
     void (*coredump)(cJSON *o);

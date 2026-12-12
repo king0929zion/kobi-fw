@@ -117,6 +117,15 @@ done:
     return ok;
 }
 
+/* 截断在多字节字符中间时去掉残缺尾巴（snprintf 按字节截断，残缺 UTF-8 会让 App 的 JSON 解析失败、LVGL 显示乱码） */
+static void u8_trim_tail(char *s)
+{
+    size_t n = strlen(s); if (!n) return;
+    size_t i = n; while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) { s[0] = 0; return; }
+    unsigned char lead = (unsigned char)s[i - 1]; size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (n - (i - 1) < need) s[i - 1] = 0;
+}
 int wx_parse_geocode(const char *json, wx_place_t *out, int max)
 {
     cJSON *root = cJSON_Parse(json);
@@ -135,6 +144,10 @@ int wx_parse_geocode(const char *json, wx_place_t *out, int max)
         if (cJSON_IsString(a1)) snprintf(p->admin, sizeof p->admin, "%s", a1->valuestring);
         if (cJSON_IsString(c)) snprintf(p->country, sizeof p->country, "%s", c->valuestring);
         p->lat = (float)la->valuedouble; p->lon = (float)lo->valuedouble;
+        cJSON *cc = cJSON_GetObjectItem(it, "country_code"), *po = cJSON_GetObjectItem(it, "population");
+        if (cJSON_IsString(cc)) snprintf(p->cc, sizeof p->cc, "%s", cc->valuestring);
+        p->pop = cJSON_IsNumber(po) && po->valuedouble > 0 ? (po->valuedouble > 2e9 ? 2000000000 : (int32_t)po->valuedouble) : 0;
+        u8_trim_tail(p->name); u8_trim_tail(p->admin); u8_trim_tail(p->country);
     }
     cJSON_Delete(root);
     return n;
@@ -149,7 +162,7 @@ void wx_build_forecast_url(char *out, size_t cap, float lat, float lon)
 
 void wx_build_geocode_url(char *out, size_t cap, const char *name)
 {
-    char enc[160]; size_t j = 0;
+    char enc[240]; size_t j = 0;   /* r4.3.2：24 个汉字编码后 216 字节，原来 160 会截断 */
     static const char hex[] = "0123456789ABCDEF";
     for (const unsigned char *p = (const unsigned char *)name; *p && j + 4 < sizeof enc; p++) {
         if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.') enc[j++] = (char)*p;
@@ -162,4 +175,62 @@ void wx_build_geocode_url(char *out, size_t cap, const char *name)
 bool wx_cache_valid(time_t fetched_at, time_t now)
 {
     return fetched_at > 0 && now >= fetched_at && now - fetched_at < 30 * 60;
+}
+
+/* ======================= r4.3.2 城市搜索 ======================= */
+static int u8count(const char *s) { int n = 0; for (; *s; s++) if (((unsigned char)*s & 0xC0) != 0x80) n++; return n; }
+static bool has_cjk(const char *s) { for (; *s; s++) if ((unsigned char)*s >= 0xE0) return true; return false; }
+int wx_geo_variants(const char *q, char out[][64], int max)
+{
+    if (!q || max < 1) return 0;
+    while (*q == ' ') q++;
+    char raw[64]; snprintf(raw, sizeof raw, "%s", q); u8_trim_tail(raw);
+    size_t n = strlen(raw); while (n && raw[n - 1] == ' ') raw[--n] = 0;
+    if (u8count(raw) < 2) return 0;
+    static const char *const SUF[] = {"特别行政区", "自治州", "自治县", "地区", "市", "省", "区", "县", "盟", NULL};
+    int k = 0;
+    if (has_cjk(raw)) for (int i = 0; SUF[i]; i++) {
+        size_t l = strlen(SUF[i]);
+        if (n > l && !strcmp(raw + n - l, SUF[i])) {
+            char st[64]; memcpy(st, raw, n - l); st[n - l] = 0;
+            if (u8count(st) >= 2 && k < max) { snprintf(out[k++], 64, "%s", st); }
+            break;
+        }
+    }
+    if (k < max) snprintf(out[k++], 64, "%s", raw);
+    return k;
+}
+static int geo_score(const wx_place_t *p, char v[][64], int nv, bool cjk)
+{
+    int s = 0;
+    for (int i = 0; i < nv; i++) if (!strcmp(p->name, v[i])) { s += 1000; break; }
+    if (cjk && !strcmp(p->cc, "CN")) s += 500;
+    int lp = 0; for (int32_t x = p->pop; x >= 10; x /= 10) lp++;   /* 人口数量级 0..9 */
+    return s + lp * 10;
+}
+int wx_geo_search(const char *q, wx_http_get_fn get, void *ud, wx_place_t *out, int max)
+{
+    char v[2][64]; int nv = wx_geo_variants(q, v, 2);
+    if (nv <= 0) return -2;
+    wx_place_t tmp[8]; int n = 0, ok_calls = 0;
+    for (int i = 0; i < nv; i++) {
+        char url[400]; wx_build_geocode_url(url, sizeof url, v[i]);
+        int st = 0; char *b = get ? get(url, &st, ud) : NULL;
+        if (!b || st != 200) { free(b); continue; }
+        ok_calls++;
+        int m = wx_parse_geocode(b, tmp, 8); free(b);
+        for (int j = 0; j < m && n < max; j++) {
+            bool dup = false;
+            for (int k = 0; k < n; k++) if (fabsf(out[k].lat - tmp[j].lat) < .01f && fabsf(out[k].lon - tmp[j].lon) < .01f) { dup = true; break; }
+            if (!dup) out[n++] = tmp[j];
+        }
+    }
+    if (!ok_calls) return -1;
+    bool cjk = has_cjk(v[0]);
+    for (int i = 1; i < n; i++) {   /* 插入排序（稳定），分数高在前 */
+        wx_place_t x = out[i]; int sx = geo_score(&x, v, nv, cjk), j = i - 1;
+        while (j >= 0 && geo_score(&out[j], v, nv, cjk) < sx) { out[j + 1] = out[j]; j--; }
+        out[j + 1] = x;
+    }
+    return n;
 }

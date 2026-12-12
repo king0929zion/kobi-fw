@@ -2016,7 +2016,10 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!strcmp(p, "/api/v1/weather/refresh")) { NEED("POST"); if (H->weather_refresh) H->weather_refresh(); cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "refreshing"); rs_json(rs, 202, o); return; }
     if (!strcmp(p, "/api/v1/weather/search")) {
         NEED("GET"); char q[100]; if (!qget(rq->query, "q", q, sizeof q) || u8len(q) < 1 || u8len(q) > 24) { err(rs, 400, "bad_value", "1..24 字", "q"); return; }
-        cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items"); if (H->weather_search) H->weather_search(q, it); rs_json(rs, 200, o); return;
+        cJSON *o = cJSON_CreateObject(), *it = cJSON_AddArrayToObject(o, "items"); int ws = H->weather_search ? H->weather_search(q, it) : 0;
+        if (ws == -2) { cJSON_Delete(o); err(rs, 400, "bad_value", "至少 2 个字", "q"); return; }   /* r4.3.2 */
+        if (ws == -1) { cJSON_Delete(o); err(rs, 502, "upstream", "地理编码服务不可用（网络 / 证书 / 限流），稍后再试", NULL); return; }
+        rs_json(rs, 200, o); return;
     }
     /* ---- 事件 ---- */
     if (!strcmp(p, "/api/v1/events")) {

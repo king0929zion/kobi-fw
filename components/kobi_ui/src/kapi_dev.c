@@ -300,12 +300,11 @@ static void weather_get(cJSON *o)
     cJSON *hs = cJSON_AddArrayToObject(o, "hours"); for (int i = 0; i < w.n_hours; i++) { cJSON *h = cJSON_CreateObject(); cJSON_AddNumberToObject(h, "hour", w.hours[i].hour); cJSON_AddNumberToObject(h, "temp", w.hours[i].temp); cJSON_AddNumberToObject(h, "code", w.hours[i].code); cJSON_AddNumberToObject(h, "prob", w.hours[i].prob); cJSON_AddItemToArray(hs, h); }
     cJSON *ds = cJSON_AddArrayToObject(o, "days"); for (int i = 0; i < w.n_days; i++) { cJSON *d = cJSON_CreateObject(); cJSON_AddNumberToObject(d, "wday", w.days[i].wday); cJSON_AddNumberToObject(d, "min", w.days[i].tmin); cJSON_AddNumberToObject(d, "max", w.days[i].tmax); cJSON_AddNumberToObject(d, "code", w.days[i].code); cJSON_AddItemToArray(ds, d); }
 }
-static void weather_search(const char *q, cJSON *items)   /* HTTP 任务里调用（真机）；模拟器没网返回空 */
+static int weather_search(const char *q, cJSON *items)   /* HTTP 任务里调用（真机，实际联网在 geo 任务）；模拟器返回空 */
 {
-    char url[300]; wx_build_geocode_url(url, sizeof url, q); int st = 0;
-    char *b = hal_http_get_sync(url, &st); if (!b) return;
-    wx_place_t pl[8]; int n = st == 200 ? wx_parse_geocode(b, pl, 8) : 0; free(b);
+    wx_place_t pl[8]; int n = hal_geo_search_sync(q, pl, 8, 15000);
     for (int i = 0; i < n; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "name", pl[i].name); cJSON_AddStringToObject(x, "admin", pl[i].admin); cJSON_AddStringToObject(x, "country", pl[i].country); cJSON_AddNumberToObject(x, "lat", pl[i].lat); cJSON_AddNumberToObject(x, "lon", pl[i].lon); cJSON_AddItemToArray(items, x); }
+    return n < 0 ? n : 0;
 }
 
 /* ---------------- 自检 / 维护 ---------------- */
