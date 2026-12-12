@@ -69,6 +69,11 @@
 - 设备「设置 › 网络与连接 › 手机配网」开启热点：SSID `Kobi-XXXX`，**WPA2-PSK**，密码是 8 位数字，**只显示在设备屏幕上**（每次开启重新生成）。地址 `http://192.168.4.1`。
 - App 用 `WifiNetworkSpecifier`（SSID + 屏幕上的密码）连接热点，随后照常走 §2.2 配对（配对码同样显示在屏幕上），配对成功后 `POST /api/v1/wifi/connect` 下发家里 Wi-Fi（密码按 §2.4 加密）。
 - r3 的 `/api/prov` 表单接口保留给设备内置网页，但同样只在 WPA2 热点上开放。
+- **r4.3.1 配网收尾（重要）**：ESP32-C5 只有一个射频，设备连上家里路由器后，热点会跟着换到路由器的信道（可能是 5 GHz 信道），手机可能短暂掉线。所以：
+  1. `POST /api/v1/wifi/connect` 返回的任务回执（`task`）完成时 `result` 里就带新网络的 `ssid` / `ip` / `rssi`（`state:"connected"`）；同一结果也推 `wifi.changed`。
+  2. 热点**不会**因为连上路由器自动关闭，会保持到 App 调 `POST /api/v1/wifi/prov/done`（设备 3 秒后关热点，返回 `{"ok":true,"apOpen":bool}`）或 10 分钟窗口到期。App 掉线后可以重新连热点读回执，或直接回到家里网络用 mDNS（`_kobi._tcp`）/回执里的 IP 找设备。
+  3. 密码长度错误：`400`，`code:"bad_value"`、`field:"pass"`，文案「Wi-Fi 密码须为 8–64 字节（开放网络不传 pass）」；App 按 `field=="pass"` 判断即可（不新增错误码，兼容 App 1.0.2）。内置网页 `/api/prov` 的表单错误另带 `code`：`ssid_length` / `pass_length` / `need_input` / `bad_base` / `need_model` / `need_key`。
+  4. 设备双频（2.4 / 5 GHz），扫描结果包含两个频段。
 
 ### 2.2 配对：屏幕 6 位码换设备令牌
 

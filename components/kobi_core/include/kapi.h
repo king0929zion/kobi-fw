@@ -132,6 +132,8 @@ typedef struct {
     void (*coredump_erase)(void);
     int  (*secrets)(char **out, int max);                  /* 设备已知秘密明文（Key / Wi-Fi 密码 / 令牌），转储脱敏用；返回条数，调用者逐个 memset+free */
     void (*app_connected)(void);                           /* App「刚连上」：本次开机后某台手机第一次带令牌请求，或距它上次请求 ≥ KAPI_APP_RECONNECT_S（情绪 → 好奇） */
+    /* r4.3.1：App 读到 wifi_connect 回执后调用，设备 3 秒后关配网热点；返回调用时热点是否开着 */
+    bool (*wifi_prov_done)(void);
 } kapi_host_t;
 #define KAPI_APP_RECONNECT_S 600
 

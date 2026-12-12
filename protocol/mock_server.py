@@ -618,6 +618,9 @@ def h_wconn(m, q, b, ctx):
         D.wifi["saved"] = D.wifi["saved"][:5]; D.emit("wifi.changed", D.wifi["current"])
     run_later(1.0, done); return 202, {"connecting": True}
 
+@route("POST", "/api/v1/wifi/prov/done")
+def h_prov_done(m, q, b, ctx): return 200, {"ok": True, "apOpen": False}   # r4.3.1：模拟器没有热点
+
 @route("DELETE", "/api/v1/wifi/saved/(?P<s>.+)")
 def h_wforget(m, q, b, ctx):
     s = unquote(m["s"])

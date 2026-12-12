@@ -201,6 +201,13 @@ void kapi_dev_scan_get(cJSON *o)
     cJSON_AddItemToObject(o, "items", s_scan ? cJSON_Duplicate(s_scan, true) : cJSON_CreateArray());
 }
 static void conn_cb(bool ok, const char *msg, void *ud) { (void)ud; cJSON *c = cJSON_CreateObject(); kapi_dev_wifi_current(c); kapi_emit("wifi.changed", cJSON_Duplicate(c, true)); kapi_task_done("wifi_connect", ok, ok ? NULL : "wifi_failed", msg, c); }
+static void prov_close(lv_timer_t *t) { (void)t; hal_web_stop(); }
+static bool wifi_prov_done(void)
+{
+    bool open = hal_softap_pass()[0] != 0;
+    if (open) { lv_timer_t *t = lv_timer_create(prov_close, 3000, NULL); lv_timer_set_repeat_count(t, 1); }
+    return open;
+}
 static void wifi_conn(const char *ssid, const char *pass) { hal_wifi_connect_async(ssid, pass, conn_cb, NULL); }
 static bool wifi_forget(const char *ssid) { char ss[5][33]; int n = hal_wifi_saved(ss, 5); for (int i = 0; i < n; i++) if (!strcmp(ss[i], ssid)) { hal_wifi_forget(ssid); return true; } return false; }
 static void bt_get(cJSON *o)
@@ -605,7 +612,7 @@ void kapi_dev_init(void)
 #endif
         .kv = kui_kv(), .data_dir = hal_data_dir, .set = &g_set, .ext = &g_ext, .apply = apply, .show_pair_code = pair_code, .paired = paired,
         .info = info, .status = status, .storage = storage, .wifi_get = wifi_get, .wifi_set_on = wifi_on, .wifi_scan_start = scan_start, .wifi_scan_get = kapi_dev_scan_get,
-        .wifi_connect = wifi_conn, .wifi_forget = wifi_forget, .bt_get = bt_get, .bt_unbond = bt_unbond, .emote = emote, .preview_deco = preview,
+        .wifi_connect = wifi_conn, .wifi_prov_done = wifi_prov_done, .wifi_forget = wifi_forget, .bt_get = bt_get, .bt_unbond = bt_unbond, .emote = emote, .preview_deco = preview,
         .alarm_ring = alarm_ring, .alarm_stop = alarm_stop, .ai_test_start = ai_test_start, .ai_test_get = ai_test_get, .notify = notify,
         .weather_get = weather_get, .weather_refresh = weather_refresh_now, .weather_search = weather_search,
         .selftest_start = selftest_api_start, .selftest_get = selftest_api_get, .coredump = coredump, .reboot = reboot, .factory_reset = factory,

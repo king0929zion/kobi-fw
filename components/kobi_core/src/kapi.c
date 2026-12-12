@@ -1808,6 +1808,10 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
         if (pw) { memset(pw, 0, strlen(pw)); free(pw); }
         cJSON_Delete(b); cJSON *o = cJSON_CreateObject(); cJSON_AddTrueToObject(o, "connecting"); tk_attach(o, wt); rs_json(rs, 202, o); return;
     }
+    if (!strcmp(p, "/api/v1/wifi/prov/done")) {   /* r4.3.1：配网收尾——App 已拿到结果（含新 IP），可以关热点了 */
+        NEED("POST"); bool open = H->wifi_prov_done ? H->wifi_prov_done() : false;
+        cJSON *o = ok_obj(); cJSON_AddBoolToObject(o, "apOpen", open); rs_json(rs, 200, o); return;
+    }
     if (seg(p, "/api/v1/wifi/saved", &r) && r) {
         NEED("DELETE"); char s[100]; cpy(s, sizeof s, r); url_decode(s);
         if (H->wifi_forget && H->wifi_forget(s)) rs_json(rs, 200, ok_obj()); else err(rs, 404, "not_found", "没有这个网络", NULL); return;
