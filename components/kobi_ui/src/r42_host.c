@@ -175,7 +175,7 @@ static void tick(lv_timer_t *t)
     (void)t; s_sec++;
     kbub_tick();
     bool busy = nav_desk_active() || desk_touch_down();
-    if (s_sec % KENV_SAMPLE_SEC == 3 || (busy && s_sec % KENV_SAMPLE_SEC == 10)) { if (!busy) kenv_sample(); }   /* 拖动中推迟 7 秒；仍在拖就跳过这一次 */
+    if (!busy && hal_env_poll()) kenv_sample();
     if (!busy && kenv_should_save()) kenv_save();
     if (s_sec % 60 == 5) { sched_source(); weather_source(); }
     if (s_sec % 60 == 30) thought_source();
@@ -190,6 +190,6 @@ void r42_host_init(void)
     kbub_init(&bh);
     ktools_exec_set_ui(ui_tool);
     extern void kapi_r42_reapply(void); kapi_r42_reapply();   /* 设置 → kbub / kenv / ktools（kbub_init 会清掉配置） */
-    kenv_sample();
+    if (hal_env_poll()) kenv_sample();
     if (!s_t) s_t = lv_timer_create(tick, 1000, NULL);
 }

@@ -457,6 +457,10 @@ TEST(t4_ota_metadata)
     CHECK(ota_meta_check(&m, "other-board", "r3", 10 * 1024 * 1024) != NULL);
     CHECK(ota_meta_check(&m, KOBI_BOARD_ID, "r4", 10 * 1024 * 1024) != NULL);
     CHECK(ota_meta_check(&m, KOBI_BOARD_ID, "r3", 1000) != NULL);
+    m.url[0] = 0;
+    CHECK(ota_push_check(&m, KOBI_BOARD_ID, "r3", 10000000) == NULL);
+    CHECK(ota_meta_check(&m, KOBI_BOARD_ID, "r3", 10000000) != NULL);
+    CHECK(ota_push_check(&m, KOBI_BOARD_ID, "r4", 10000000) != NULL);
     CHECK(ota_ver_cmp("r3", "r10") < 0 && ota_ver_cmp("r3.1", "r3") > 0 && ota_ver_cmp("r3", "r3") == 0);
     uint8_t b[8]; CHECK(hex_decode("00ff10", b, 8) == 3 && b[1] == 0xff); CHECK(b64_decode("aGk=", b, 8) == 2 && b[0] == 'h');
     CHECK(!ota_meta_parse("{\"board\":1}", &m));

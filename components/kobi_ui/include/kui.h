@@ -64,6 +64,7 @@ const uint8_t *kobi_wx_argb(const char *kind, int size, bool dark);
 /* ---------------- 全局状态 ---------------- */
 extern kobi_settings_t g_set;
 void kui_settings_save(void);
+void kui_settings_committed(void);
 uint32_t kui_ms(void);           /* 毫秒时钟（lv_tick） */
 float kui_now(void);             /* 秒 */
 float kui_rnd(float a, float b);
@@ -178,6 +179,7 @@ typedef struct kobi_s kobi_t;
 kobi_t *kobi_create(lv_obj_t *parent, int size);
 kobi_t *kobi_create_static(lv_obj_t *parent, int size, int shape, float cx, float cy);
 void    kobi_destroy(kobi_t *k);
+void    kobi_cached(kobi_t *k, bool on);
 void    kobi_set_pos(kobi_t *k, float x, float y, float s);
 void    kobi_get_center(kobi_t *k, float *x, float *y);
 float   kobi_radius(kobi_t *k);

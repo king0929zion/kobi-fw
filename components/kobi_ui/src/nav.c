@@ -29,9 +29,12 @@ static void kanim_tick(lv_timer_t *t)
     kanim_t *a = (kanim_t *)lv_timer_get_user_data(t);
     uint32_t now = lv_tick_get();
     float dt = (now - a->last) / 1000.f; a->last = now;
-    if (dt > .05f) dt = .05f;
+    /* Advance by elapsed time even after a slow SPI frame. spring_step substeps at 240 Hz. */
+    extern int kapi_anim_speed(void);
+    dt = fminf(dt, .12f) * kapi_anim_speed() / 100.f;
     spring_step(&a->sp, dt);
-    bool fin = spring_idle(&a->sp);
+    bool fin = spring_idle(&a->sp) ||
+        (fabsf(a->sp.x - a->sp.t) < .5f / KUI_W && fabsf(a->sp.v) < .08f);
     if (fin) a->sp.x = a->sp.t;
     a->apply(a->sp.x, a->ud);
     if (fin) {
@@ -327,6 +330,8 @@ static void desk_apply_p(float p, void *ud)
 {
     (void)ud;
     D.p = p;
+    /* AI changes scale and needs live rasterization. Other pages translate only. */
+    kobi_cached(KOBI, strcmp(D.tgt->id, "ai") != 0);
     desk_apply(D.tgt->id, p);
     lv_obj_t *d = D.desk_e && D.desk_e->root ? D.desk_e->root : NULL;
     lv_obj_t *g = D.tgt_e && D.tgt_e->root ? D.tgt_e->root : NULL;
@@ -381,6 +386,7 @@ static void desk_finish(void *ud)
         } else unmount(D.tgt_e);
         clean(&s_stack[s_n - 1]);
     }
+    kobi_cached(KOBI, false);
     D.tgt = NULL;
     sync_system();
 }

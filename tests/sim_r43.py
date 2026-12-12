@@ -119,7 +119,7 @@ k = kapis(o)
 check(c, '/kobi/mood 200', len(k) > 0 and k[0][0] == 200 and k[0][1].get('enabled') is True, str(k[:1]))
 check(c, '/chats 200（空列表）', len(k) > 1 and k[1][0] == 200 and isinstance(k[1][1].get('items'), list), str(k[1:2]))
 check(c, '/coredump 无转储 state=none', len(k) > 2 and k[2][0] == 200 and k[2][1].get('state') == 'none', str(k[2:3]))
-check(c, 'hello protoMinor 3 / fw r4.3.1', len(k) > 3 and k[3][1].get('protoMinor') == 3 and k[3][1].get('fw') == 'r4.3.1', str(k[3:4]))
+check(c, 'hello protoMinor 3 / fw r4.3.2', len(k) > 3 and k[3][1].get('protoMinor') == 3 and k[3][1].get('fw') == 'r4.3.2', str(k[3:4]))
 
 # PPM → PNG（便于查看）
 try:

@@ -1010,7 +1010,7 @@ const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size
     s_push_meta.size = size; snprintf(s_push_meta.sha256, sizeof s_push_meta.sha256, "%s", sha); snprintf(s_push_meta.sig, sizeof s_push_meta.sig, "%s", sig);
     s_push_p = esp_ota_get_next_update_partition(NULL);
     if (!s_push_p) return "没有可用的 OTA 分区";
-    const char *e = ota_meta_check(&s_push_meta, KOBI_BOARD_ID, KOBI_FW_VERSION, s_push_p->size); if (e) return e;
+    const char *e = ota_push_check(&s_push_meta, KOBI_BOARD_ID, KOBI_FW_VERSION, s_push_p->size); if (e) return e;
     if (!ota_sig_ok(&s_push_meta)) return "签名校验失败，已拒绝";
     if (esp_ota_begin(s_push_p, OTA_WITH_SEQUENTIAL_WRITES, &s_push_h) != ESP_OK) return "无法开始写入";   /* r4.1：边写边擦（原来先擦 9.5 MB，要在 UI 线程卡十几秒） */
     mbedtls_sha256_init(&s_push_sha); mbedtls_sha256_starts(&s_push_sha, 0); s_push_on = true;

@@ -6,7 +6,6 @@
 #include "kbub.h"
 #include "kprov.h"
 
-static bool s_internal;
 int64_t kapi_now(void) { return NOW(); }
 
 int kapi_internal(const char *method, const char *path, const char *query, const char *body, cJSON **resp)

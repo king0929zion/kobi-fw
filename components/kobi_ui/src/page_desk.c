@@ -256,7 +256,13 @@ static void imu_tick(lv_timer_t *t)
 }
 
 /* ---------- 触摸处理 ---------- */
-typedef struct { bool down, on_kobi, on_bub, moved, lp, dragging, sheet; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
+static float rubber(float v, float lo, float hi)
+{
+    float edge = LV_CLAMP(lo, v, hi);
+    float d = v - edge;
+    return edge + d * 12.f / (36.f + fabsf(d));
+}
+typedef struct { float origin_x, origin_y; bool down, on_kobi, on_bub, moved, lp, dragging, sheet; lv_point_t start, last; uint32_t t0, tl; float vx, vy; const char *tgt; float p0; } touch_t;
 static touch_t TS;
 /* r4.2 桌面气泡（bubble.c）：按在气泡里的手势归气泡，其余不变 */
 extern bool bubble_hit(lv_point_t p); extern void bubble_press(lv_point_t p); extern void bubble_drag(lv_point_t p);
@@ -286,6 +292,7 @@ static void touch_ev(lv_event_t *e)
         TS.down = true; TS.start = pt; TS.last = pt; TS.t0 = now; TS.tl = now;
         if (bubble_hit(pt) && pt.y >= 24) { TS.on_bub = true; bubble_press(pt); return; }
         float cx, cy; kobi_get_center(KOBI, &cx, &cy);
+        TS.origin_x = cx - DESK_X; TS.origin_y = cy - DESK_Y;
         TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 14;
         if (TS.on_kobi) { extern void r43_mood_event(int ev); r43_mood_event(0); }   /* r4.3：摸 Kobi → 情绪（KM_EV_TOUCH） */
         if (!TS.on_kobi) kobi_look(KOBI, (pt.x - cx) / 140, (pt.y - cy) / 100, 1100, .35f);   /* 注意力：看向点按位置 */
@@ -312,7 +319,10 @@ static void touch_ev(lv_event_t *e)
         if (TS.moved && TS.on_kobi) {
             /* 拖 Kobi：Kobi 跟手（有阻尼），对应方向预显目标，不直接切页 */
             kobi_phys_t p = kobi_phys(KOBI);
-            p.ox->t = LV_CLAMP(-60.f, dx * .45f, 60.f); p.oy->t = LV_CLAMP(-50.f, dy * .45f, 30.f);
+            p.ox->x = p.ox->t = rubber(TS.origin_x + dx, -60.f, 60.f);
+            p.oy->x = p.oy->t = rubber(TS.origin_y + dy, -50.f, 30.f);
+            p.ox->v = p.oy->v = 0;
+            kobi_cached(KOBI, true);
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
             if (TS.tgt && raw > 12) pv_show(TS.tgt, raw / KDRAG_GO); else pv_hide();
             return;
@@ -334,6 +344,7 @@ static void touch_ev(lv_event_t *e)
         /* r4.1（评审 2·桌面手势）：「丢失按压」单独处理 —— 输入被其他控件 / 顶部通知接管时不按松手提交导航：
          * 恢复 Kobi 形状与位置、关闭预显、已开始的跟手转场弹回桌面 */
         TS.down = false;
+        if (TS.on_kobi) kobi_cached(KOBI, false);
         if (TS.on_bub) { TS.on_bub = false; bubble_cancel(); s_cancels++; return; }
         if (TS.sheet) { TS.sheet = false; nav_sheet_drag(&PAGE_NOTIF, 3, 0, 0); s_cancels++; return; }
         if (TS.lp) { press_end(); TS.lp = false; }
@@ -344,6 +355,7 @@ static void touch_ev(lv_event_t *e)
         s_cancels++;
     } else if (c == LV_EVENT_RELEASED && TS.down) {
         TS.down = false;
+        if (TS.on_kobi) kobi_cached(KOBI, false);
         if (TS.on_bub) { TS.on_bub = false; bubble_release(pt); return; }
         if (TS.sheet) { TS.sheet = false; nav_sheet_drag(&PAGE_NOTIF, 2, 0, TS.vy); return; }   /* 原型 main.js 顶边下拉：速度不做停顿归零 */
         if (now - TS.tl > NAV_VEL_STALE_MS) TS.vx = TS.vy = 0;   /* 停住再松手不算甩（原型 onDrag） */
@@ -359,7 +371,12 @@ static void touch_ev(lv_event_t *e)
             float dx = pt.x - TS.start.x, dy = pt.y - TS.start.y;
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
             const char *tg = TS.tgt; pv_hide();
-            if (tg && raw >= KDRAG_GO) { nav_desk_begin(tg); nav_desk_drag(.45f); nav_desk_release(.45f, .6f); }
+            if (tg && raw >= KDRAG_GO) { /* Transfer the current displacement without jumping 45% of a page. */
+                float progress = !strcmp(tg, "ai") ? -p.ox->x / (DESK_X - AI_X) :
+                    !strcmp(tg, "apps") ? p.ox->x / 320.f : -p.oy->x / 240.f;
+                progress = LV_CLAMP(0.f, progress, 1.f);
+                p.ox->x = p.oy->x = 0;
+                nav_desk_begin(tg); nav_desk_drag(progress); nav_desk_release(progress, .6f); }
             return;
         }
         if (TS.tgt) {
@@ -418,6 +435,6 @@ static void create(lv_obj_t *root, void *param)
     if (!s_imu_t) { imu_det_init(&s_imu); s_imu_t = lv_timer_create(imu_tick, 100, NULL); } else lv_timer_resume(s_imu_t);
     bubble_ui_attach(root);
 }
-static void destroy(void) { bubble_ui_detach(); s_wall = NULL; pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
+static void destroy(void) { kobi_cached(KOBI, false); bubble_ui_detach(); s_wall = NULL; pv_hide(); if (s_imu_t) lv_timer_pause(s_imu_t); s_root = NULL; s_deco = NULL; }   /* 桌面不可见时不轮询 IMU（AI 页保持聆听状态，不受 IMU 影响） */
 
 const kui_page_def_t PAGE_DESKTOP = {"desktop", create, destroy, false};

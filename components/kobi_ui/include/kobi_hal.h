@@ -44,6 +44,7 @@ bool hal_time_ntp_enabled(void);
 bool hal_rtc_read(struct tm *out);
 
 /* ---------- 传感器 ---------- */
+bool hal_env_poll(void); /* 新样本可用时返回一次 true，包括采样失败 */
 bool hal_env_read(float *temp_c, float *rh);           /* SHTC3 */
 bool hal_imu_read(float *ax, float *ay, float *az);    /* QMI8658，单位 g */
 bool hal_battery_voltage(float *v);

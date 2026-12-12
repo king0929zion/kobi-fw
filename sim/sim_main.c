@@ -101,6 +101,10 @@ bool sim_http_debug(const char *path, const char *query, char *out, size_t cap)
     }
     if (!strcmp(path, "/__sim/time")) { extern int sim_hour, sim_min; sscanf(v, "%d:%d", &sim_hour, &sim_min); step(1200); snprintf(out, cap, "{\"ok\":true}"); return true; }
     if (!strcmp(path, "/__sim/theme")) { kui_set_theme(!strcmp(v, "dark")); step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }   /* 模拟在设备上切换深浅色 */
+    if (!strcmp(path, "/__sim/nvs")) {
+        snprintf(out, cap, "{\"brightness\":%d,\"tz\":%d}", hal_kv_get_i32("bright", -1), hal_kv_get_i32("tz", -9999));
+        return true;
+    }
     if (!strcmp(path, "/__sim/bright")) { g_set.brightness = atoi(v); hal_backlight_set(g_set.brightness); kui_settings_save(); snprintf(out, cap, "{\"ok\":true}"); return true; }   /* 模拟设备控制中心拖亮度 */
     if (!strcmp(path, "/__sim/screenoff")) { kui_screen_off(!strcmp(v, "1")); step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }
     if (!strcmp(path, "/__sim/tap")) { int x = 160, y = 30; sscanf(v, "%d,%d", &x, &y); ptr.x = x; ptr.y = y; ptr_down = true; step(80); ptr_down = false; step(300); snprintf(out, cap, "{\"ok\":true}"); return true; }
@@ -340,6 +344,17 @@ int main(int argc, char **argv)
             printf("FPS %s: %d ms 内刷新 %d 帧（LVGL 定时 %.1f fps），送屏 %.0f 像素/帧，主机渲染 %.2f ms/帧\n", a, x, fr, fr * 1000.0 / x, fr ? flushed_px / (double)fr : 0, fr ? cpu_ms / fr : 0);
         }
         else if (!strcmp(cmd, "shot")) { sscanf(line, "%*s %127s", a); shot(argv[2], a); }
+        else if (!strcmp(cmd, "dragbench")) {
+            extern uint32_t g_kobi_rend_n;
+            uint32_t n0 = g_kobi_rend_n, f0 = sim_frames;
+            flushed_px = 0; cpu_ms = 0;
+            for (int i = 0; i < 60; ++i) {
+                ptr.x = 178 + (i % 20 < 10 ? i % 20 : 20 - i % 20) * 4;
+                step(16);
+            }
+            printf("DRAG frames=%u renders=%u px=%llu cpu_ms=%.2f\n", (unsigned)(sim_frames-f0),
+                   (unsigned)(g_kobi_rend_n-n0), (unsigned long long)flushed_px, cpu_ms);
+        }
         else if (!strcmp(cmd, "stats")) {
             /* 统计接下来 N 毫秒的刷新数据量 → 估算 SPI 带宽占用 */
             sscanf(line, "%*s %d %127s", &x, a);

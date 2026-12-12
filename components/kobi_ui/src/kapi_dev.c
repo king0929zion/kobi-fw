@@ -613,7 +613,7 @@ void kapi_dev_init(void)
 #else
         .random = rnd,
 #endif
-        .kv = kui_kv(), .data_dir = hal_data_dir, .set = &g_set, .ext = &g_ext, .apply = apply, .show_pair_code = pair_code, .paired = paired,
+        .kv = kui_kv(), .data_dir = hal_data_dir, .set = &g_set, .ext = &g_ext, .settings_committed = kui_settings_committed, .apply = apply, .show_pair_code = pair_code, .paired = paired,
         .info = info, .status = status, .storage = storage, .wifi_get = wifi_get, .wifi_set_on = wifi_on, .wifi_scan_start = scan_start, .wifi_scan_get = kapi_dev_scan_get,
         .wifi_connect = wifi_conn, .wifi_prov_done = wifi_prov_done, .wifi_forget = wifi_forget, .bt_get = bt_get, .bt_unbond = bt_unbond, .emote = emote, .preview_deco = preview,
         .alarm_ring = alarm_ring, .alarm_stop = alarm_stop, .ai_test_start = ai_test_start, .ai_test_get = ai_test_get, .notify = notify,

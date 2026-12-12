@@ -4,7 +4,7 @@
 import os, sys, shutil, hashlib, subprocess, json
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B=sys.argv[1] if len(sys.argv)>1 else '/home/sandbox/kobi-build'
-R='r4'; V=os.environ.get('KOBI_V','r4.3.1')   # r4.3.1 热修：res 分区移到 16 MiB 以下（分区表变化，必须 USB 全新安装）、Wi-Fi 驱动初始化、卡顿
+R='r4'; V=os.environ.get('KOBI_V','r4.3.2')
 D=os.environ.get('KOBI_DIST') or os.path.join(ROOT,'dist',R); shutil.rmtree(D,ignore_errors=True); os.makedirs(D)   # 整目录重新生成，不留旧版本文件
 APP_PART=0x520000; RES_OFF=0xA60000; RES_PART=0x5A0000; PTAB='kobi-pt-r431'   # r4.3.1 分区表（与 partitions.csv / kota.c 一致）
 parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_table/partition-table.bin','partition-table.bin'),
@@ -13,6 +13,7 @@ parts=[(0x2000,'bootloader/bootloader.bin','bootloader.bin'),(0x8000,'partition_
 # r4.0.1：先核 PSRAM XIP（开着且放不下即拒绝出包）
 _xc=subprocess.run([sys.executable,os.path.join(ROOT,'tools','check_xip.py'),B],capture_output=True,text=True); print(_xc.stdout,end='')
 if _xc.returncode!=0: sys.exit('check_xip 失败：PSRAM XIP 放不下，拒绝出包')
+if os.path.getsize(os.path.join(B,'kobi_os_fw.bin')) > int(APP_PART*.92): sys.exit('app 超过分区的 92%')
 for off,src,dst in parts: shutil.copy(os.path.join(B,src),os.path.join(D,dst))
 merged=os.path.join(D,f'kobi-os-fw-{V}-merged.bin')
 args=[sys.executable,'-m','esptool','--chip','esp32c5','merge_bin','-o',merged,'--flash_mode','dio','--flash_freq','80m','--flash_size','32MB']
@@ -55,15 +56,14 @@ assert parts[-1][0]+os.path.getsize(os.path.join(D,'kobi-res.bin'))<=0x1000000, 
 covers_nvs=len(m)>=NVS[1]; covers_fat=len(m)>FAT
 print(f'合并镜像覆盖 0x0–{len(m):#x}；NVS(0x9000) {"被覆盖（写成 0xFF，设置/Wi-Fi/绑定清空）" if covers_nvs else "不覆盖"}；FAT(/data @0x1420000) {"被覆盖" if covers_fat else "不覆盖"}')
 # r2→r3 升级：只写 bootloader、分区表、ota_data、app、coredump（空白），保留 NVS 与 FAT
-up_args='（r4.3.1 不提供保数据升级脚本：分区表变化，只支持全新安装）'
-readme=f'''Kobi OS {V} 烧录包（详见 FLASHING.md）
+readme=f'''Kobi OS {V} 全新安装包
 
-【必须 USB 全新安装】{V} 改了分区表：r4.2 / r4.3 的资源分区 res 在 0xE20000–0x1420000，跨过 16 MiB，
-ESP32-C5 的 Flash cache 只能映射 16 MiB 以内，res 永远映射不上（字库降级）。{V} 把 ota_0 / ota_1 / res 全部放到 16 MiB 以下：
+警告：全新安装会清空本机数据。已安装原版 r4.3.1 时请优先使用独立 USB 升级包。
+分区表 kobi-pt-r431 与 r4.3.1 相同。r4.3 及更旧版本需先备份，再全新安装。
   ota_0 0x20000、ota_1 0x540000（各 0x520000 = 5,373,952 B，app 上限按 92% 计 {int(APP_PART*.92):,} B）
   res   0xA60000（0x5A0000 = 5,898,240 B）
   nvs / otadata / phy_init / coredump / storage(/data @0x1420000) 位置大小不变。
-不能 OTA 到 {V}（旧固件会因分区表不符拒绝），也不能只刷 app。
+不要跨分区表单刷 app。
 
 全新安装（清空全部数据）：
    esptool --chip esp32c5 -p <端口> erase-flash
@@ -88,6 +88,13 @@ fz=os.path.join(D,f'kobi-os-fw-{V}-flash.zip')
 with zipfile.ZipFile(fz,'w',zipfile.ZIP_DEFLATED) as z:
     for n in names+FLASH_TOOLS+['SHA256SUMS.txt','README-flash.txt']: z.write(os.path.join(D,n),n)
     z.write(os.path.join(ROOT,'FLASHING.md'),'FLASHING.md')
+with zipfile.ZipFile(os.path.join(D,f'Kobi-{V}-USB-upgrade.zip'),'w',zipfile.ZIP_DEFLATED) as z:
+    for n in ['upgrade.bat','upgrade.py']:
+        z.write(os.path.join(ROOT,'tools','flash',n),n)
+    name=f'kobi-os-fw-{V}-app.bin'
+    z.write(os.path.join(D,name),name)
+    z.writestr('app.sha256',hashlib.sha256(open(os.path.join(D,name),'rb').read()).hexdigest()+'  '+name+'\n')
+    z.write(os.path.join(ROOT,'FLASHING.md'),'FLASHING.md')
 sz=os.path.join(D,f'kobi-fw-{V}-src.zip')
 subprocess.run(['git','-C',ROOT,'archive','--format=zip','-o',sz,'HEAD'],check=True)
 # 源码包核查：不含私钥（只允许 main/ota_pub.pem 公钥）、不含构建目录与本地数据
@@ -105,10 +112,10 @@ rel={'firmware':V,'board':'esp32c5-touch-lcd-2.8','built':datetime.datetime.now(
      'app_partition':APP_PART,'app_partition_used_pct':round(os.path.getsize(os.path.join(D,f'kobi-os-fw-{V}-app.bin'))*100/APP_PART,2),'app_limit_92pct':int(APP_PART*.92),
      'res_size':os.path.getsize(os.path.join(D,'kobi-res.bin')),'res_partition':RES_PART,'res_offset':hex(RES_OFF),
      'tests':open(os.path.join(ROOT,'tests/last_run.txt')).read().strip() if os.path.exists(os.path.join(ROOT,'tests/last_run.txt')) else '',
-     'hardware_verified':False,'changes':os.environ.get('KOBI_CHANGES','r4.3.1 热修：res 分区移到 16 MiB 以下（ptab kobi-pt-r431，ota 0x520000×2、res 0xA60000/0x5A0000，必须 USB 全新安装）；Wi-Fi 驱动初始化失败（内部 SRAM：组件与 Wi-Fi .bss 进 PSRAM、静态缓冲减半、IRAM_OPT 关、Wi-Fi 提前初始化）；卡顿（Kobi 光栅化定点化、亮屏 CPU 满频锁、绘制缓冲 40 行）；串口性能日志；冷启动 CH32V003 重试；配网收尾（回执带 ssid/ip、POST /api/v1/wifi/prov/done 与内置网页 /api/prov/ack 关热点、密码长度明确错误）；版本号 r4.3.1'),
-     'protocol':os.environ.get('KOBI_PROTO','API.md + CHANGES-r4.3.1.md（协议仍 v1.3，protoMinor=3；新增 POST /api/v1/wifi/prov/done，纯增量；App 1.0.2 兼容：0 不兼容 / 3 小差异）'),'known_not_done':json.loads(os.environ.get('KOBI_KNOWN','["未真机验证（r4.3.1 全部修复：Wi-Fi 驱动初始化、res 映射与字库、卡顿与帧率、冷启动亮屏、配网收尾；以及 r4.3 的息屏/情绪/对话摘要/崩溃转储/OTA 拉取与回滚）", "冷启动黑屏的根因是推测（CH32V003 上电时序），只做了重试加固，待冷启动日志确认", "默认 OTA 更新源为私有仓库发布页，设备匿名不可读（docs/OTA.md §1 方案待定）", "拉取通道仍双认（正式 RSA-3072 + 开发 ECDSA），CONFIG_KOBI_OTA_PULL_RELEASE_ONLY 默认关（docs/OTA.md §5）；App 直推仍为开发 ECDSA", "Flash/NVS 加密与 Secure Boot v2 只出路线图", "火山引擎流式 ASR/TTS 未做（整句 HTTP）"]')),
+     'hardware_verified':False,'changes':'交互、温湿度、设置同步、语音、计算器、天气与 OTA 直推校验',
+     'protocol':'1.3 / CHANGES-r4.3.2.md','known_not_done':['未上板验证','默认私有更新源不可匿名下载，未发布在线更新'],
      'merged_covers':f'0x0-{len(m):#x}','merged_overwrites_nvs':covers_nvs,'merged_overwrites_fat':covers_fat,
-     'upgrade_usb_required':True,'ota_from_previous':False,'ptab':PTAB,'upgrade':f'任何旧版本 → {V}：USB 全新安装（erase-flash 后 0x0 写 kobi-os-fw-{V}-merged.bin）；分区表变化，不能 OTA、不能只刷 app。{V} 之后同分区表的版本可 OTA',
+     'upgrade_usb_required':False,'ota_from_previous':True,'ptab':PTAB,'upgrade':'原版 r4.3.1 可使用单独的 USB 升级包或已部署的签名拉取源。旧分区需备份后全新安装。',
      'ota_manifest':'kobi-ota.json' if os.environ.get('KOBI_OTA_MANIFEST') else None,
      'psram_xip':False,'memory_check':_xc.stdout.strip().splitlines(),
      'flash_encryption':False,'secure_boot':False,'ota_signing_key':os.environ.get('KOBI_OTA_KEY','正式 RSA-3072（main/ota_pub_release.pem）+ 开发 ECDSA-P256（main/ota_pub.pem）双公钥过渡，见 docs/OTA.md；私钥不进 git、不进任何产物')}

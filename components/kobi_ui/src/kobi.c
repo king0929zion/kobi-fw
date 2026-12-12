@@ -10,7 +10,7 @@
 typedef struct { float a; spring_t s; bool on; } dent_t;
 
 struct kobi_s {
-    lv_obj_t *img;
+    lv_obj_t *img, *clip;
     lv_image_dsc_t dsc;
     uint32_t *buf;
     rz_t rz;
@@ -28,7 +28,7 @@ struct kobi_s {
     float eye_pos[2][2]; int n_eye;
     lv_timer_t *expr_timer, *look_timer, *tick;
     int bbox_prev[4];
-    bool dirty_pos;
+    bool cached;
     uint32_t last_ms;
 };
 
@@ -84,7 +84,7 @@ static void tick_cb(lv_timer_t *t)
 
 void kobi_tick(kobi_t *k, float dt)
 {
-    if (!k->running || !k->visible) return;
+    if (!k->running || !k->visible || k->cached) return;
     k->clock += dt;
     spring_t *ss[] = {&k->ox, &k->oy, &k->sx, &k->sy, &k->rot, &k->inflate};
     for (int i = 0; i < 6; i++) spring_step(ss[i], dt);
@@ -108,7 +108,9 @@ kobi_t *kobi_create(lv_obj_t *parent, int size)
     k->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
     k->dsc.header.w = cs; k->dsc.header.h = cs; k->dsc.header.stride = cs * 4;
     k->dsc.data = (const uint8_t *)k->buf; k->dsc.data_size = cs * cs * 4;
-    k->img = lv_image_create(parent);
+    k->clip = kui_obj(parent);
+    lv_obj_add_flag(k->clip, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    k->img = lv_image_create(k->clip);
     lv_obj_remove_flag(k->img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(k->img, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_image_set_src(k->img, &k->dsc);
@@ -146,14 +148,34 @@ void kobi_destroy(kobi_t *k)
     if (k->tick) lv_timer_delete(k->tick);
     if (k->expr_timer) lv_timer_delete(k->expr_timer);
     if (k->look_timer) lv_timer_delete(k->look_timer);
-    lv_obj_delete(k->img);
+    lv_obj_delete(k->clip);
     lv_image_cache_drop(&k->dsc);
     rz_free(&k->rz);
     lv_free(k->buf);
     free(k);
 }
 
-void kobi_set_pos(kobi_t *k, float x, float y, float s) { k->x = x; k->y = y; k->s = s; k->dirty_pos = true; }
+/* Only move the visible rectangle. The child keeps the original ARGB stride. */
+static void place(kobi_t *k)
+{
+    const int *b = k->bbox_prev;
+    if (b[0] > b[2]) return;
+    int x = (int)floorf(k->x + k->ox.x - k->cs / 2.f);
+    int y = (int)floorf(k->y + k->oy.x - k->cs / 2.f);
+    lv_obj_set_pos(k->clip, x + b[0], y + b[1]);
+}
+void kobi_cached(kobi_t *k, bool on)
+{
+    if (!k) return;
+    if (on) place(k);
+    else if (k->cached) { k->last_ms = lv_tick_get(); lv_timer_ready(k->tick); }
+    k->cached = on;
+}
+void kobi_set_pos(kobi_t *k, float x, float y, float s)
+{
+    k->x = x; k->y = y; k->s = s;
+    if (k->cached) place(k);
+}
 void kobi_get_center(kobi_t *k, float *x, float *y) { *x = k->x + k->ox.x; *y = k->y + k->oy.x; }
 float kobi_unit_scale(kobi_t *k) { return k->size / 316.f * k->s; }
 float kobi_radius(kobi_t *k) { return k->size * 100.f / 316.f * k->s; }
@@ -161,8 +183,8 @@ void kobi_set_running(kobi_t *k, bool on) { k->running = on; if (on) { k->last_m
 void kobi_set_visible(kobi_t *k, bool on)
 {
     k->visible = on;
-    if (on) { lv_obj_remove_flag(k->img, LV_OBJ_FLAG_HIDDEN); k->last_ms = lv_tick_get(); render(k); }
-    else lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    if (on) { lv_obj_remove_flag(k->clip, LV_OBJ_FLAG_HIDDEN); k->last_ms = lv_tick_get(); render(k); }
+    else lv_obj_add_flag(k->clip, LV_OBJ_FLAG_HIDDEN);
 }
 void kobi_set_shape(kobi_t *k, int idx) { kobi_engine_set_shape(&k->eng, idx, k->clock); }
 void kobi_theme_changed(kobi_t *k) { render(k); }
@@ -438,24 +460,13 @@ static void render_body(kobi_t *k)
     }
 #undef TX
     lv_image_cache_drop(&k->dsc);
-    int ox = (int)lv_obj_get_x(k->img), oy = (int)lv_obj_get_y(k->img);
-    if (ox != ix || oy != iy) {
-        lv_obj_set_pos(k->img, ix, iy);   /* 位置变化：LVGL 自动重绘新旧区域 */
-    } else {
-        /* 只重绘旧/新内容的并集 */
-        int u0 = bb[0], u1 = bb[1], u2 = bb[2], u3 = bb[3];
-        if (k->bbox_prev[0] <= k->bbox_prev[2]) {
-            if (k->bbox_prev[0] < u0) u0 = k->bbox_prev[0];
-            if (k->bbox_prev[1] < u1) u1 = k->bbox_prev[1];
-            if (k->bbox_prev[2] > u2) u2 = k->bbox_prev[2];
-            if (k->bbox_prev[3] > u3) u3 = k->bbox_prev[3];
-        }
-        if (u0 <= u2) {
-            lv_area_t a;
-            lv_obj_get_coords(k->img, &a);
-            lv_area_t r = {a.x1 + u0, a.y1 + u1, a.x1 + u2, a.y1 + u3};
-            lv_obj_invalidate_area(k->img, &r);
-        }
-    }
     memcpy(k->bbox_prev, bb, sizeof bb);
+    if (bb[0] > bb[2] || bb[1] > bb[3]) {
+        lv_obj_set_size(k->clip, 0, 0);
+        return;
+    }
+    lv_obj_set_size(k->clip, bb[2] - bb[0] + 1, bb[3] - bb[1] + 1);
+    lv_obj_set_pos(k->img, -bb[0], -bb[1]);
+    place(k);
+    lv_obj_invalidate(k->clip);
 }

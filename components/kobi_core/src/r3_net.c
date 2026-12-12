@@ -227,7 +227,7 @@ int ota_ver_cmp(const char *a, const char *b)
         if (!isdigit((unsigned char)*a) && !isdigit((unsigned char)*b)) return 0;
     }
 }
-const char *ota_meta_check(const ota_meta_t *m, const char *board, const char *cur, uint32_t part)
+const char *ota_push_check(const ota_meta_t *m, const char *board, const char *cur, uint32_t part)
 {
     if (strcmp(m->board, board)) return "板型不匹配";
     if (ota_ver_cmp(m->version, cur) <= 0) return "已是最新版本";
@@ -235,6 +235,12 @@ const char *ota_meta_check(const ota_meta_t *m, const char *board, const char *c
     if (strlen(m->sha256) != 64) return "缺少镜像哈希";
     for (int i = 0; i < 64; i++) if (!isxdigit((unsigned char)m->sha256[i])) return "镜像哈希格式错误";
     if (strlen(m->sig) < 64) return "缺少签名";
+    return NULL;
+}
+const char *ota_meta_check(const ota_meta_t *m, const char *board, const char *cur, uint32_t part)
+{
+    const char *problem = ota_push_check(m, board, cur, part);
+    if (problem) return problem;
     if (strncmp(m->url, "https://", 8) && strncmp(m->url, "http://", 7)) return "下载地址无效";
     return NULL;
 }

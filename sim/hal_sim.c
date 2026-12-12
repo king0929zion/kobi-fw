@@ -59,6 +59,15 @@ int64_t hal_unix_now(void)
     struct tm t; hal_time_now(&t); t.tm_isdst = -1;
     return (int64_t)mktime(&t) + (int64_t)(time(NULL) - set_real) + sim_skip_s;
 }
+bool hal_env_poll(void)
+{
+    static uint32_t last;
+    static bool started;
+    uint32_t now = lv_tick_get();
+    if (started && now - last < 30000) return false;
+    started = true; last = now;
+    return true;
+}
 bool hal_env_read(float *t, float *h) { if (getenv("KOBI_SIM_NOENV")) return false; *t = 22.4f; *h = 46; return true; }   /* r4.2：KOBI_SIM_NOENV=1 模拟没有温湿度传感器 */
 bool hal_imu_read(float *x, float *y, float *z) { *x = 0; *y = 0; *z = 1; return true; }
 bool hal_battery_voltage(float *v) { *v = 3.98f; return true; }

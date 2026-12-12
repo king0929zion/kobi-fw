@@ -341,7 +341,9 @@ static void sld_ev(lv_event_t *e)
         lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
         lv_area_t a; lv_obj_get_coords(s, &a);
         int v = (p.x - a.x1 - 6) * 100 / LV_MAX(1, d->w - 12);
-        d->v = LV_CLAMP(0, v, 100);
+        v = LV_CLAMP(0, v, 100);
+        if (c == LV_EVENT_PRESSING && d->v == v) return;
+        d->v = v;
         sld_draw(s);
         lv_obj_send_event(s, LV_EVENT_VALUE_CHANGED, NULL);
     } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {

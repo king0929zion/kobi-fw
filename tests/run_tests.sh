@@ -39,7 +39,7 @@ $CC -O0 -g -Wall -Wno-unused-result -Wno-unused-function -DKAPI_TEST -D_GNU_SOUR
 ./build-host/test_r43_api_dbg > build-host/test_r43_api.out 2>&1 || { cat build-host/test_r43_api.out; exit 1; }
 tail -1 build-host/test_r43_api.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
-VSRCS="components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r3_store.c tests/stub_rand.c tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
+VSRCS="components/kobi_core/src/aicfg.c components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r3_store.c tests/stub_rand.c tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -Icomponents/kobi_core/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg
 VPORT=${KV_MOCK_PORT:-18765}
 VLOG=/tmp/kvmock.log

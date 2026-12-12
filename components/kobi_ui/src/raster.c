@@ -11,6 +11,7 @@
 /* ---------------- 弹簧 ---------------- */
 void spring_step(spring_t *s, float dt)
 {
+    if (s->x == s->t && s->v == 0) return;
     float c = 2.f * s->z * sqrtf(s->k);
     int n = (int)ceilf(dt * 240.f); if (n < 1) n = 1;
     float h = dt / n;

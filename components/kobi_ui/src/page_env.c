@@ -12,9 +12,9 @@ static lv_obj_t *s_root, *s_body;
 void env_page_refresh(void);
 static lv_point_precise_t *s_pt, *s_ph;   /* 折线点（堆上，页面销毁时释放） */
 #define CX 22
-#define CY 148
+#define CY 106
 #define CW 276
-#define CH 52
+#define CH 92
 
 static void off_pick(int i, void *ud)
 {
@@ -37,8 +37,23 @@ static void draw_missing(void)
 {
     lv_obj_t *ic = kui_icon(s_body, "drop", 26, T.on_surface_var); lv_obj_set_pos(ic, 147, 30);
     lv_obj_t *t = kui_label(s_body, "没有检测到温湿度传感器", F_TITLE_M, T.on_surface); lv_obj_set_width(t, 276); lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_pos(t, 22, 68);
-    lv_obj_t *d = kui_label(s_body, "板载 SHTC3 连续 3 次读取失败。可能这块板子没有焊这个传感器，或者它坏了。读数恢复后这里会自动显示。", F_BODY_M, T.on_surface_var);
-    lv_obj_set_width(d, 260); lv_label_set_long_mode(d, LV_LABEL_LONG_WRAP); lv_obj_set_style_text_align(d, LV_TEXT_ALIGN_CENTER, 0); lv_obj_set_pos(d, 30, 96);
+    lv_obj_t *d = kui_label(s_body, "读数恢复后会自动显示", F_BODY_M, T.on_surface_var);
+    lv_obj_align(d, LV_ALIGN_TOP_MID, 0, 102);
+}
+static bool history;
+static void switch_view(lv_event_t *e)
+{
+    history = !history;
+    kui_btn_set_text(lv_event_get_target_obj(e), history ? "现在" : "24 小时");
+    env_page_refresh();
+}
+static void reading(const char *text, int cx, lv_color_t color)
+{
+    lv_obj_t *l = kui_label(s_body, text, &kobi_font_d46, color);
+    lv_point_t size; lv_text_get_size(&size, text, &kobi_font_d46, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > 149)
+        lv_obj_set_style_text_font(l, &kobi_font_d38, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, cx - 160, -10);
 }
 static void draw(void)
 {
@@ -50,19 +65,21 @@ static void draw(void)
     if (kenv_state() == KENV_UNKNOWN) { lv_obj_t *l = kui_label(s_body, "正在读取…", F_BODY_M, T.on_surface_var); lv_obj_set_pos(l, 22, 20); return; }
     if (!kenv_now(&t, &h)) { draw_missing(); return; }
     char b[96];
-    /* 当前：大号温度 + 湿度 */
-    snprintf(b, sizeof b, "%.1f°", kapi_temp_conv(t, g_ext.unit)); lv_obj_t *tl = kui_label(s_body, b, &kobi_font_d46, T.on_surface); lv_obj_set_pos(tl, 18, 0);
-    snprintf(b, sizeof b, "%.0f%%", h); lv_obj_t *hl = kui_label(s_body, b, &kobi_font_d46, T.tertiary); lv_obj_align(hl, LV_ALIGN_TOP_RIGHT, -22, 0);
-    lv_obj_t *tc = kui_label(s_body, g_ext.unit ? "室内温度 °F" : "室内温度", F_BODY_S, T.on_surface_var); lv_obj_set_pos(tc, 22, 54);
-    lv_obj_t *hc = kui_label(s_body, "相对湿度", F_BODY_S, T.on_surface_var); lv_obj_align(hc, LV_ALIGN_TOP_RIGHT, -22, 54);
-    /* 舒适度胶囊 */
-    char ct[32]; kenv_comfort_text(t, h, ct, sizeof ct);
-    bool ok = !strcmp(kenv_level_id(t, h), "comfortable");
-    lv_obj_t *chip = kui_obj(s_body); lv_obj_set_size(chip, LV_SIZE_CONTENT, 24); lv_obj_set_style_pad_hor(chip, 12, 0); lv_obj_set_style_radius(chip, 12, 0);
-    lv_obj_set_style_bg_color(chip, ok ? T.primary_c : T.apricot_c, 0); lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-    lv_obj_t *cl = kui_label(chip, ct, F_LABEL, ok ? T.on_primary_c : T.on_apricot_c); lv_obj_center(cl);
-    lv_obj_set_pos(chip, 22, 74);
-    if (kenv_state() == KENV_WARMING) { lv_obj_t *w = kui_label(s_body, "刚开机，补偿还在稳定", F_BODY_S, T.on_surface_var); lv_obj_set_pos(w, 130, 78); }
+    if (!history) {
+        lv_obj_t *tc = kui_label(s_body, g_ext.unit ? "室内温度 °F" : "室内温度 °C", F_BODY_M, T.on_surface_var);
+        lv_obj_t *hc = kui_label(s_body, "相对湿度", F_BODY_M, T.on_surface_var);
+        lv_obj_align(tc, LV_ALIGN_TOP_MID, -77, 30);
+        lv_obj_align(hc, LV_ALIGN_TOP_MID, 77, 30);
+        snprintf(b, sizeof b, "%.1f°", kapi_temp_conv(t, g_ext.unit));
+        reading(b, 83, T.on_surface);
+        snprintf(b, sizeof b, "%.0f%%", h);
+        reading(b, 237, T.tertiary);
+        char ct[40]; kenv_comfort_text(t, h, ct, sizeof ct);
+        snprintf(b, sizeof b, "%s%s", ct, kenv_state() == KENV_WARMING ? " · 补偿还在稳定" : "");
+        lv_obj_t *status = kui_label(s_body, b, F_BODY_M, T.primary);
+        lv_obj_align(status, LV_ALIGN_TOP_MID, 0, 145);
+        return;
+    }
     /* 24 小时趋势 */
     kenv_pt_t *p = malloc(sizeof *p * (KENV_SLOTS + 1)); int n = p ? kenv_points(p, KENV_SLOTS + 1, 24) : 0;
     float tmin, tmax, hmin, hmax;
@@ -83,25 +100,23 @@ static void draw(void)
             lv_obj_set_style_line_width(lt, 3, 0); lv_obj_set_style_line_color(lt, T.primary, 0); lv_obj_set_style_line_rounded(lt, true, 0);
         }
         float a, z, x2, y2; if (kenv_day(&a, &z, &x2, &y2)) snprintf(b, sizeof b, "24 小时 %.1f–%.1f° · %.0f–%.0f%%", kapi_temp_conv(a, g_ext.unit), kapi_temp_conv(z, g_ext.unit), x2, y2);
-        lv_obj_t *mm = kui_label(s_body, b, F_BODY_S, T.on_surface); lv_obj_set_pos(mm, 22, 104);
+        lv_obj_t *mm = kui_label(s_body, b, F_BODY_S, T.on_surface); lv_obj_align(mm, LV_ALIGN_TOP_MID, 0, 22);
         lv_obj_t *l0 = kui_label(s_body, "24 小时前", F_BODY_S, T.on_surface_var); lv_obj_set_pos(l0, CX, CY - 40 + CH + 4);
         lv_obj_t *l1 = kui_label(s_body, "现在", F_BODY_S, T.on_surface_var); lv_obj_align(l1, LV_ALIGN_TOP_RIGHT, -22, CY - 40 + CH + 4);
     } else {
-        lv_obj_t *l = kui_label(s_body, "趋势要攒满 20 分钟才会出现", F_BODY_S, T.on_surface_var); lv_obj_set_pos(l, 22, 128);
+        lv_obj_t *l = kui_label(s_body, "趋势要攒满 20 分钟才会出现", F_BODY_S, T.on_surface_var); lv_obj_center(l);
     }
     free(p);
-    /* 补偿说明（点开调偏移） */
-    lv_obj_t *nt = kui_obj(s_body); lv_obj_set_pos(nt, 14, 174); lv_obj_set_size(nt, 292, 24); lv_obj_add_flag(nt, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_radius(nt, 12, 0); lv_obj_set_style_bg_color(nt, T.on_surface, LV_STATE_PRESSED); lv_obj_set_style_bg_opa(nt, 26, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(nt, off_cb, LV_EVENT_CLICKED, NULL);
-    snprintf(b, sizeof b, "已扣除板载发热 %.1f°（基础偏移 %.1f°，未标定）", -kenv_offset_eff(), g_ext.env_off10 / 10.0);
-    lv_obj_t *nl = kui_label(nt, b, F_BODY_S, T.on_surface_var); lv_obj_set_pos(nl, 8, 4);
 }
 void env_page_refresh(void) { if (s_root) draw(); }
 static void create(lv_obj_t *root, void *param)
 {
     (void)param; s_root = root; s_body = NULL;
-    kui_bar(root, "温湿度", NULL);
+    history = false;
+    lv_obj_t *right;
+    kui_bar(root, "温湿度", &right);
+    kui_btn(right, NULL, "24 小时", BTN_TEXT, switch_view, NULL);
+    kui_ibtn(right, "tune", 20, IB_PLAIN, off_cb, NULL);
     draw();
 }
 static void destroy(void) { s_root = NULL; s_body = NULL; free(s_pt); free(s_ph); s_pt = s_ph = NULL; }

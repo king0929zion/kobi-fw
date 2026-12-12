@@ -328,6 +328,7 @@ static const char *const GROUPS[] = {"device", "display", "kobi", "clock", "ai",
 #define NG_V12 12
 #define NG ((int)(sizeof GROUPS / sizeof GROUPS[0]))
 static bool s_v12 = true;   /* 当前请求是 1.2 客户端（设备内部、快照计算时为 true） */
+static bool s_internal;
 static bool s_v13 = true;   /* r4.3：当前请求是 1.3 客户端 */
 #define NGV (s_v13 ? NG : s_v12 ? NG_V12 : NG_OLD)
 #define FVIS(f) ((s_v12 || !(f)->v12) && (s_v13 || !(f)->v13))
@@ -1599,10 +1600,14 @@ static bool settings_patch(cJSON *patch, kapi_resp_t *rs)
     }
     cJSON_ArrayForEach(g, patch) cJSON_ArrayForEach(it, g) fset(ffind(g->string, it->string), it);
     /* 存盘 */
-    if (H->kv) { kobi_settings_save(H->set, H->kv); kapi_ext_save(H->ext, H->kv); }
-    { kapi_ext_t *x = H->ext; H->set->tz = KAPI_TZ_MIN[x->tz_idx]; }
+    H->set->tz = KAPI_TZ_MIN[H->ext->tz_idx];
+    if (H->kv) {
+        kobi_settings_save(H->set, H->kv);
+        kapi_ext_save(H->ext, H->kv);
+        if (H->settings_committed) H->settings_committed();
+    }
     cJSON *before = cJSON_Duplicate(s_snap, true);
-    diff_emit("app");
+    diff_emit(s_internal ? "device" : "app");
     /* 算出真正变化的组，交给宿主生效 */
     cJSON *ch = cJSON_CreateObject();
     for (int i = 0; i < NG; i++) { cJSON *a = cJSON_GetObjectItem(before, GROUPS[i]), *b = cJSON_GetObjectItem(s_snap, GROUPS[i]); if (!cJSON_Compare(a, b, true)) cJSON_AddTrueToObject(ch, GROUPS[i]); }

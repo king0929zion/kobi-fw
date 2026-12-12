@@ -73,6 +73,7 @@ typedef struct {
     const char *(*data_dir)(void);
     kobi_settings_t *set;                                  /* g_set */
     kapi_ext_t *ext;                                       /* g_ext */
+    void (*settings_committed)(void); /* refresh device-side diff baseline after API writes */
     void (*apply)(const char *group);                      /* App 改了某组设置：立即生效（亮度、主题、时区、语音……） */
     void (*show_pair_code)(const char *code);              /* NULL = 收起 */
     void (*paired)(const char *client_name);

@@ -456,7 +456,44 @@ bool hal_rtc_read(struct tm *o)
 }
 
 /* ================= 传感器 ================= */
-bool hal_env_read(float *t, float *h) { return bsp_environment_get_data(t, h) == ESP_OK; }
+/* Only the worker touches SHTC3. UI consumes a coherent snapshot once per sample. */
+#include "kenv.h"
+typedef struct { float t, h; bool ok; } env_result_t;
+static portMUX_TYPE env_lock = portMUX_INITIALIZER_UNLOCKED;
+static env_result_t env_pending, env_current;
+static bool env_new;
+static TaskHandle_t env_task;
+static void env_worker(void *arg)
+{
+    for (;;) {
+        env_result_t r = {0};
+        r.ok = bsp_environment_get_data(&r.t, &r.h) == ESP_OK;
+        portENTER_CRITICAL(&env_lock);
+        env_pending = r;
+        env_new = true;
+        portEXIT_CRITICAL(&env_lock);
+        vTaskDelay(pdMS_TO_TICKS(KENV_SAMPLE_SEC * 1000));
+    }
+}
+bool hal_env_poll(void)
+{
+    if (!env_task && xTaskCreate(env_worker, "env", 3072, NULL, 2, &env_task) != pdPASS) {
+        env_task = NULL;
+        env_current.ok = false;
+        return true;
+    }
+    portENTER_CRITICAL(&env_lock);
+    bool fresh = env_new;
+    if (fresh) { env_current = env_pending; env_new = false; }
+    portEXIT_CRITICAL(&env_lock);
+    return fresh;
+}
+bool hal_env_read(float *t, float *h)
+{
+    if (!env_current.ok) return false;
+    *t = env_current.t; *h = env_current.h;
+    return true;
+}
 bool hal_imu_read(float *ax, float *ay, float *az)
 {
     bsp_imu_data_t d;
@@ -689,7 +726,7 @@ void hal_res_map(const uint8_t **base, size_t *len)
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "res");
     if (!p) { ESP_LOGE(TAG, "没有 res 分区（分区表不对，请按 FLASHING.md 用 merged.bin 全新安装）"); return; }
     /* r4.3.1：四线 Flash 的 cache 只能映射 16 MiB 以内（24 位地址）。r4.2/r4.3 的 res 在 0xE20000–0x1420000，跨界 → mmap 必然失败 */
-    if (p->address + p->size > 0x1000000) { ESP_LOGE(TAG, "res 分区 0x%lx+0x%lx 超过 16 MiB，无法映射：分区表是旧版，请用 r4.3.1 merged.bin 全新安装", (unsigned long)p->address, (unsigned long)p->size); return; }
+    if (p->address + p->size > 0x1000000) { ESP_LOGE(TAG, "res 分区 0x%lx+0x%lx 超过 16 MiB，无法映射：分区表是旧版，请用 r4.3.2 merged.bin 全新安装", (unsigned long)p->address, (unsigned long)p->size); return; }
     const void *ptr = NULL; esp_partition_mmap_handle_t h;
     esp_err_t r = esp_partition_mmap(p, 0, p->size, ESP_PARTITION_MMAP_DATA, &ptr, &h);
     if (r != ESP_OK) { ESP_LOGE(TAG, "res 分区映射失败 %s", esp_err_to_name(r)); return; }

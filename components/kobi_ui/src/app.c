@@ -11,6 +11,7 @@ static const kv_backend_t KV = {hal_kv_get_str, hal_kv_set_str_nc, hal_kv_get_i3
 static kobi_settings_t s_saved;
 #include "kapi.h"
 extern kapi_ext_t g_ext;
+void kui_settings_committed(void) { s_saved = g_set; }
 void kui_settings_save(void) { kobi_settings_save_diff(&s_saved, &g_set, &KV); s_saved = g_set; kapi_sync("device"); }   /* r4.0：设备侧保存 → 推 settings.changed */
 const kv_backend_t *kui_kv(void) { return &KV; }
 

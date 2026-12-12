@@ -24,8 +24,8 @@ static qmi8658_dev_t imu;
 static pcf85063a_dev_t rtc;
 static i2c_master_dev_handle_t environment;
 static bool rtc_ready, imu_ready, environment_ready, wifi_ready, boot_ready, initialized;
-static StaticSemaphore_t sensor_storage, sd_storage;
-static SemaphoreHandle_t sensor_mutex, sd_mutex;
+static StaticSemaphore_t sensor_storage, env_storage, sd_storage;
+static SemaphoreHandle_t sensor_mutex, env_mutex, sd_mutex;
 static sdmmc_card_t *sdcard;
 static unsigned sd_leases;
 static esp_timer_handle_t boot_timer;
@@ -40,9 +40,10 @@ static bsp_init_status_t status = {
 
 static esp_err_t init_locks(void)
 {
+    if (!env_mutex) env_mutex = xSemaphoreCreateMutexStatic(&env_storage);
     if (!sensor_mutex) sensor_mutex = xSemaphoreCreateMutexStatic(&sensor_storage);
     if (!sd_mutex) sd_mutex = xSemaphoreCreateMutexStatic(&sd_storage);
-    return sensor_mutex && sd_mutex ? ESP_OK : ESP_ERR_NO_MEM;
+    return sensor_mutex && env_mutex && sd_mutex ? ESP_OK : ESP_ERR_NO_MEM;
 }
 const bsp_init_status_t *bsp_get_init_status(void) { return &status; }
 bool bsp_board_i2c_in_use(void) { return expander || rtc.dev_handle || imu.dev_handle || environment; }
@@ -242,7 +243,7 @@ esp_err_t bsp_environment_get_data(float *temperature, float *humidity)
 {
     if (!temperature || !humidity) return ESP_ERR_INVALID_ARG;
     if (!environment_ready) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(sensor_mutex, portMAX_DELAY);
+    xSemaphoreTake(env_mutex, portMAX_DELAY);
     uint8_t wake[] = {0x35,0x17}, measure[] = {0x78,0x66}, sleep[] = {0xb0,0x98}, bytes[6];
     esp_err_t ret = i2c_master_transmit(environment, wake, 2, 100);
     if (ret == ESP_OK) { vTaskDelay(pdMS_TO_TICKS(1)); ret = i2c_master_transmit(environment,measure,2,100); }
@@ -250,7 +251,7 @@ esp_err_t bsp_environment_get_data(float *temperature, float *humidity)
     if (ret == ESP_OK && (crc8(bytes)!=bytes[2] || crc8(bytes+3)!=bytes[5])) ret=ESP_ERR_INVALID_CRC;
     if (ret == ESP_OK) { *temperature=((bytes[0]*256+bytes[1])*175.0f/65535)-45; *humidity=(bytes[3]*256+bytes[4])*100.0f/65535; }
     i2c_master_transmit(environment,sleep,2,100);
-    xSemaphoreGive(sensor_mutex); return ret;
+    xSemaphoreGive(env_mutex); return ret;
 }
 
 /**************************************************************************************************
