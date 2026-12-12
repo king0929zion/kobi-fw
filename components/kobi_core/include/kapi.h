@@ -134,7 +134,15 @@ typedef struct {
     void (*app_connected)(void);                           /* App「刚连上」：本次开机后某台手机第一次带令牌请求，或距它上次请求 ≥ KAPI_APP_RECONNECT_S（情绪 → 好奇） */
     /* r4.3.1：App 读到 wifi_connect 回执后调用，设备 3 秒后关配网热点；返回调用时热点是否开着 */
     bool (*wifi_prov_done)(void);
+    /* ---- r4.3.2 ---- */
+    const char *(*mic_state)(void);                        /* GET /voice/status 的 mic："ok" / "busy" / "codec_fail" / "unknown" */
+    bool (*time_set)(int64_t unix_sec);                    /* POST /time：App 用手机时间对时 */
+    bool (*time_synced)(void);                             /* 时间可信（NTP 同步过或 RTC 有效） */
 } kapi_host_t;
+const char *kapi_voice_missing(void);                      /* r4.3.2：NULL = 语音就绪；否则缺的项（kp_voice_missing） */
+void kapi_voice_recheck(void);                             /* 语音相关配置变了：就绪状态变化时推 voice.ready */
+void kapi_voice_migrate(void);                             /* 开机一次：x_asr / x_tts 未写过时采用 speech.json 的值 */
+void kapi_time_changed(const char *source);                /* 推 time.changed（NTP 首次同步成功时宿主调用） */
 #define KAPI_APP_RECONNECT_S 600
 
 void kapi_init(const kapi_host_t *h);

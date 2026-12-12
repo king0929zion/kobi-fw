@@ -489,6 +489,7 @@ static void persist_rev(void) { if (H->kv) H->kv->set_i32("x_rev", s_rev); }
 /* 与快照比较，生成 changes；有变化时 rev+1、推事件、更新快照。返回 changes 数（不含 provider 也可） */
 static void v12_filter(cJSON *settings);
 static void r42_apply(void);
+static void sp_mirror_active(void);
 static int diff_emit(const char *source)
 {
     bool v = s_v12, v3 = s_v13; s_v12 = s_v13 = true;   /* 快照总是完整的（1.3 视图）；给旧客户端的响应再过滤 */
@@ -504,7 +505,10 @@ static int diff_emit(const char *source)
     if (n) {
         s_rev++; persist_rev();
         cJSON *d = cJSON_CreateObject(); cJSON_AddNumberToObject(d, "rev", s_rev); cJSON_AddStringToObject(d, "source", source); cJSON_AddItemToObject(d, "changes", changes);
+        bool vch = cJSON_GetObjectItem(changes, "voice") || cJSON_GetObjectItem(changes, "ai");
         kapi_emit("settings.changed", d);
+        if (cJSON_GetObjectItem(changes, "voice")) sp_mirror_active();   /* r4.3.2：voice.asrProvider / ttsProvider 改了 → 镜像到 speech.json */
+        if (vch) kapi_voice_recheck();   /* r4.3.2 */
     } else cJSON_Delete(changes);
     cJSON_Delete(s_snap); s_snap = now;
     return n;
@@ -1539,6 +1543,7 @@ static cJSON *caps(void)
     return o;
 }
 
+const char *kapi_voice_missing(void);
 /* ====================================================================== AI 视图 */
 static cJSON *ai_view(void)
 {
@@ -1557,8 +1562,10 @@ static cJSON *ai_view(void)
         cJSON_AddItemToArray(ps, p);
         if (k == 0 && c->p[i].key[0]) vr = true;
     }
-    cJSON_AddBoolToObject(o, "voiceReady", vr);
-    if (vr) cJSON_AddNullToObject(o, "voiceMissing"); else cJSON_AddStringToObject(o, "voiceMissing", "DashScope Key");
+    (void)vr;
+    { const char *vm = kapi_voice_missing();   /* r4.3.2：与设备语音入口同一判定（以前只看 qwen Key） */
+      cJSON_AddBoolToObject(o, "voiceReady", vm == NULL);
+      if (!vm) cJSON_AddNullToObject(o, "voiceMissing"); else cJSON_AddStringToObject(o, "voiceMissing", vm); }
     memset(c, 0, sizeof *c); free(c); return o;
 }
 
@@ -1683,6 +1690,7 @@ bool kapi_path_offthread(const char *path) { return path && !strcmp(path, "/api/
 
 #include "kapi_r42.inc"
 #include "kapi_r43.inc"
+#include "kapi_r432.inc"
 static void route(const kapi_req_t *rq, kapi_resp_t *rs)
 {
     const char *p = rq->path, *r;
@@ -1721,6 +1729,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
           if ((pv == 0 || s_cli_rt[s_cur] - pv >= KAPI_APP_RECONNECT_S) && H->app_connected) H->app_connected(); }
         SK = s_cli[s_cur].seal;
     }
+    if (route_r432(rq, rs, p)) return;
     if (route_r43(rq, rs, p)) return;
     if (route_r42(rq, rs, p, SK)) return;
 

@@ -92,6 +92,7 @@ static void r42_init(void)
     r42_apply();
 }
 
+static void sp_mirror_active(void);   /* r4.3.2，kapi_r432.inc */
 /* ---------- 语音供应商配置（/data/speech.json） ---------- */
 static void sp_load(kp_speech_t *s) { char p[256]; char *j = kfs_read(dpath(p, sizeof p, "speech.json"), 16 * 1024, NULL, NULL); kp_speech_from_json(s, j); free(j); }
 static bool sp_store(const kp_speech_t *s) { char p[256]; char *j = kp_speech_to_json(s); bool ok = j && kfs_write_str(dpath(p, sizeof p, "speech.json"), j) == KFS_OK; free(j); return ok; }
@@ -166,6 +167,7 @@ static void prov_changed(const char *kind)
 {
     cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "kind", kind); cJSON_AddStringToObject(d, "source", s_internal ? "ai" : "app"); kapi_emit("providers.changed", d);
     if (H->changed) H->changed("ai");
+    kapi_voice_recheck();   /* r4.3.2 */
 }
 #define NEEDB(m) do { if (!M(rq, m)) { err(rs, 405, "method_not_allowed", "方法不对", NULL); return true; } } while (0)
 static bool r42_put_llm(const char *id, const kapi_req_t *rq, kapi_resp_t *rs, const uint8_t *SK)
@@ -225,7 +227,7 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
             cpy(c->base, sizeof c->base, P[i].base); cpy(c->model, sizeof c->model, P[i].model); cpy(c->voice, sizeof c->voice, P[i].voice); c->app_id[0] = 0; }
         bool ok = sp_store(s); free(s);
         if (!ok) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
-        if (*act == i) { *act = 0; if (H->kv) kapi_ext_save(H->ext, H->kv); diff_emit("app"); }
+        if (*act == i && i != 0) { *act = 0; if (H->kv) kapi_ext_save(H->ext, H->kv); sp_mirror_active(); diff_emit("app"); if (H->apply) H->apply("voice"); }
         prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
     }
     if (!M(rq, "PUT")) { free(s); err(rs, 405, "method_not_allowed", "方法不对", NULL); return true; }
@@ -250,7 +252,21 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     if (k2) { memset(k2, 0, strlen(k2)); free(k2); }
     free(s);
     if (!sv) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
-    if (vo && i == 0 && H->kv) { kapi_ext_save(H->ext, H->kv); diff_emit("app"); }
+    bool ext_dirty = vo && i == 0;
+    /* r4.3.2：当前服务商没配好而这个已就绪 → 自动设为当前（App 只 PUT 不 PATCH 时设备照旧用 dashscope 的问题） */
+    if (*act != i) {
+        ai_cfg_t *ac = malloc(sizeof *ac); kp_speech_t *s2 = malloc(sizeof *s2);
+        if (ac && s2) {
+            ai_load(ac); sp_load(s2); char k[200], kf[16];
+            bool cur_ok = kp_speech_ready(s2, ac, kind, kp_speech_id(kind, *act), k, sizeof k, kf, sizeof kf);
+            if (*act == 0) cur_ok = kp_ds_key(ac, k, sizeof k);
+            bool me_ok = kp_speech_ready(s2, ac, kind, id, k, sizeof k, kf, sizeof kf); memset(k, 0, sizeof k);
+            if (!cur_ok && me_ok) { *act = i; ext_dirty = true; }
+            memset(ac, 0, sizeof *ac);
+        }
+        free(ac); free(s2);
+    }
+    if (ext_dirty && H->kv) { kapi_ext_save(H->ext, H->kv); sp_mirror_active(); diff_emit(s_internal ? "device" : "app"); if (H->apply) H->apply("voice"); }
     prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
 }
 
@@ -391,6 +407,7 @@ static bool route_r42(const kapi_req_t *rq, kapi_resp_t *rs, const char *p, cons
         if (ai >= 0) H->ext->asr_prov = ai;
         if (ti >= 0) H->ext->tts_prov = ti;
         if ((ai >= 0 || ti >= 0) && H->kv) kapi_ext_save(H->ext, H->kv);
+        if (ai >= 0 || ti >= 0) sp_mirror_active();   /* r4.3.2：speech.json 只做镜像 */
         if (ai >= 0 || ti >= 0) { prov_changed(ai >= 0 ? "asr" : "tts"); if (H->apply) H->apply("voice"); }
         memset(c, 0, sizeof *c); free(c); free(s);
         diff_emit(s_internal ? "ai" : "app"); rs_json(rs, 200, prov_view()); return true;

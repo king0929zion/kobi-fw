@@ -142,6 +142,49 @@ bool kp_speech_ready(const kp_speech_t *s, const ai_cfg_t *ai, int kind, const c
     return ok;
 }
 
+/* ======================= r4.3.2 语音就绪 ======================= */
+const char *kp_speech_id(int kind, int idx)
+{
+    (void)kind;
+    return idx >= 0 && idx < 3 ? KP_ASR_PRESETS[idx].id : KP_ASR_PRESETS[0].id;   /* ASR / TTS 预设 id 顺序相同 */
+}
+bool kp_ds_key(const ai_cfg_t *ai, char *out, size_t cap)
+{
+    if (!cap) return false;
+    out[0] = 0;
+    kp_key_get(KP_ASR, "dashscope", out, cap);
+    if (!out[0]) kp_key_get(KP_TTS, "dashscope", out, cap);
+    if (!out[0]) { const ai_prov_t *q = qwen_prov(ai); if (q) cpy(out, cap, q->key); }
+    return out[0] != 0;
+}
+const char *kp_voice_missing(const kp_voice_sel_t *v, const kp_speech_t *s, const ai_cfg_t *ai)
+{
+    int asr = v->asr >= 0 && v->asr < 3 ? v->asr : 0, tts = v->tts >= 0 && v->tts < 3 ? v->tts : 0;
+    bool need_ds = v->mode != 0 || asr == 0 || tts == 0;
+    char k[200];
+    bool ds = kp_ds_key(ai, k, sizeof k); memset(k, 0, sizeof k);
+    if (need_ds && !ds) return "DashScope Key";
+    if (v->mode != 0) return v->rt_model && v->rt_model[0] ? NULL : "realtime model";
+    const ai_prov_t *p = ai ? ai_cfg_default(ai) : NULL;
+    if (!p || !ai_prov_ready(p)) return "chat";
+    char kf[16];
+    if (asr == 0) { if (!v->stt_model || !v->stt_model[0]) return "stt"; }
+    else { bool ok = s && kp_speech_ready(s, ai, KP_ASR, kp_speech_id(KP_ASR, asr), k, sizeof k, kf, sizeof kf); memset(k, 0, sizeof k); if (!ok) return "stt"; }
+    if (tts == 0) { if (!v->tts_model || !v->tts_model[0] || !v->tts_voice || !v->tts_voice[0]) return "tts"; }
+    else { bool ok = s && kp_speech_ready(s, ai, KP_TTS, kp_speech_id(KP_TTS, tts), k, sizeof k, kf, sizeof kf); memset(k, 0, sizeof k); if (!ok) return "tts"; }
+    return NULL;
+}
+const char *kp_voice_missing_text(const char *m)
+{
+    if (!m) return "";
+    if (!strcmp(m, "DashScope Key")) return "百炼 Key";
+    if (!strcmp(m, "chat")) return "对话模型";
+    if (!strcmp(m, "stt")) return "识别服务";
+    if (!strcmp(m, "tts")) return "合成服务";
+    if (!strcmp(m, "realtime model")) return "实时模型";
+    return m;
+}
+
 /* ======================= 迁移 ======================= */
 int kp_migrate_keys(ai_cfg_t *c)
 {

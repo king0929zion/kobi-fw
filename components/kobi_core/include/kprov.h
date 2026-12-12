@@ -49,6 +49,15 @@ int   kp_speech_index(int kind, const char *id);  /* −1 未知 */
 /* 合成某个语音供应商的最终参数；dashscope 无自己的 Key 时沿用 LLM 通义的 Key（key_from 写 "llm:qwen"） */
 bool  kp_speech_ready(const kp_speech_t *s, const ai_cfg_t *ai, int kind, const char *id, char *key, size_t kcap, char *key_from, size_t kfcap);
 
+/* ---------- r4.3.2：语音就绪判定（设备语音入口、GET /ai voiceReady、GET /voice/status 共用这一处） ----------
+ * mode 0 pipeline / 1 realtime；asr / tts 0 dashscope 1 openai 2 volc（= voice.asrProvider / ttsProvider，唯一真相 NVS x_asr / x_tts）。
+ * 返回 NULL = 就绪；否则第一个缺的："DashScope Key" / "chat" / "stt" / "tts" / "realtime model"。 */
+typedef struct { int mode; const char *stt_model, *tts_model, *tts_voice, *rt_model; int asr, tts; } kp_voice_sel_t;
+const char *kp_voice_missing(const kp_voice_sel_t *v, const kp_speech_t *s, const ai_cfg_t *ai);
+bool kp_ds_key(const ai_cfg_t *ai, char *out, size_t cap);   /* 百炼 Key：dashscope 自己的（ASR → TTS）优先，否则沿用 LLM 通义的 */
+const char *kp_voice_missing_text(const char *missing);       /* 给人看的中文：百炼 Key / 对话模型 / 识别服务 / 合成服务 / 实时模型 */
+const char *kp_speech_id(int kind, int idx);                  /* 0..2 → dashscope / openai / volc；越界 dashscope */
+
 /* ---------- 迁移（r4.1 → r4.2）：ai.json 里的明文 Key 搬进 NVS，并返回需要重写 ai.json ---------- */
 /* ai_cfg_from_json 读到 key 时会留在内存里；本函数把每个非空 key 写进 NVS，返回搬了几个（调用方随后用不含 Key 的格式重写 ai.json） */
 int  kp_migrate_keys(ai_cfg_t *c);
