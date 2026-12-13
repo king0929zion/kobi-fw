@@ -47,8 +47,12 @@ bool hal_rtc_read(struct tm *out);
 /* ---------- 传感器 ---------- */
 bool hal_env_poll(void); /* 新样本可用时返回一次 true，包括采样失败 */
 bool hal_env_read(float *temp_c, float *rh);           /* SHTC3 */
+typedef enum {
+    HAL_IMU_STARTING, HAL_IMU_READY, HAL_IMU_RETRY, HAL_IMU_MISSING, HAL_IMU_DISABLED, HAL_IMU_RESOURCE
+} hal_imu_state_t;
 void hal_imu_stream_set(bool active);
-bool hal_imu_stream_latest(float *ax, float *ay, float *az); /* non-blocking; false when too old */
+/* Non-blocking. Only READY fills axes; seq advances once per real bus sample. */
+hal_imu_state_t hal_imu_stream_latest(float *ax, float *ay, float *az, uint32_t *seq);
 bool hal_imu_read(float *ax, float *ay, float *az);    /* QMI8658，单位 g */
 bool hal_battery_voltage(float *v);
 

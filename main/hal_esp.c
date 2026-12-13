@@ -621,13 +621,11 @@ bool hal_env_read(float *t, float *h)
 }
 bool hal_imu_read(float *ax, float *ay, float *az)
 {
-    bsp_imu_data_t d;
-    if (bsp_imu_get_data(&d) != ESP_OK) return false;
-    *ax = d.accel_x; *ay = d.accel_y; *az = d.accel_z; return true;
+    return bsp_imu_get_accel(ax, ay, az) == ESP_OK;
 }
 
-/* Game IMU sampling must not wait on a shared I2C transaction in the LVGL
- * thread. Single producer; the subscriber gets only fresh snapshots. */
+/* Game I2C/recovery stays on a worker. Old snapshots from prior page sessions
+ * are never published; a brief failed read does not overwrite a recent sample. */
 static portMUX_TYPE maze_imu_lock = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t maze_imu_task;
 static bool maze_imu_enabled;
@@ -635,52 +633,88 @@ static unsigned maze_imu_epoch;
 static struct {
     float x, y, z;
     int64_t ts;
+    uint32_t seq;
+    hal_imu_state_t state;
 } maze_sample;
 
 static void maze_imu_run(void *unused)
 {
     (void)unused;
+    unsigned prev_epoch = 0, failed = 0;
+    bool init = true, recover = false;
     for (;;) {
         portENTER_CRITICAL(&maze_imu_lock);
         bool on = maze_imu_enabled;
         unsigned epoch = maze_imu_epoch;
         portEXIT_CRITICAL(&maze_imu_lock);
         if (!on) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
-        float x, y, z;
-        bool ok = hal_imu_read(&x, &y, &z);
+        if (epoch != prev_epoch) {
+            prev_epoch = epoch; failed = 0; init = true; recover = false;
+        }
+        esp_err_t st = ESP_OK;
+        bool probing = init;
+        if (probing) st = recover ? bsp_imu_recover() : bsp_imu_init();
+        if (st == ESP_OK) init = false;
+        float x = 0, y = 0, z = 0;
+        bool sampling = st == ESP_OK;
+        if (sampling) st = bsp_imu_get_accel(&x, &y, &z);
+        bool ok = st == ESP_OK && (x != 0.f || y != 0.f || z != 0.f);
+        hal_imu_state_t state = ok ? HAL_IMU_READY
+            : (!sampling && st == ESP_ERR_NOT_FOUND ? HAL_IMU_MISSING : HAL_IMU_RETRY);
+        unsigned delay = 25;
+        if (ok) failed = 0;
+        else if (!sampling) delay = state == HAL_IMU_MISSING ? 1200 : 450;
+        else if (++failed >= 4) { failed = 0; init = recover = true; delay = 180; }
+        else delay = 45;
         int64_t now = esp_timer_get_time();
         portENTER_CRITICAL(&maze_imu_lock);
         if (maze_imu_enabled && epoch == maze_imu_epoch) {
+            maze_sample.state = state;
             if (ok) {
-                maze_sample.x = x; maze_sample.y = y; maze_sample.z = z; maze_sample.ts = now;
-            } else maze_sample.ts = 0;
+                maze_sample.x = x; maze_sample.y = y; maze_sample.z = z;
+                maze_sample.ts = now; ++maze_sample.seq;
+            } else if (state == HAL_IMU_MISSING) maze_sample.ts = 0;
         }
         portEXIT_CRITICAL(&maze_imu_lock);
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ok ? 25 : 150));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay));
     }
 }
 
 void hal_imu_stream_set(bool on)
 {
+    if (on && hal_boot_safe_mode()) {
+        portENTER_CRITICAL(&maze_imu_lock);
+        maze_sample.state = HAL_IMU_DISABLED;
+        portEXIT_CRITICAL(&maze_imu_lock);
+        return;
+    }
     if (on && !maze_imu_task &&
-        xTaskCreate(maze_imu_run, "maze_imu", 3072, NULL, 2, &maze_imu_task) != pdPASS) return;
+        xTaskCreate(maze_imu_run, "maze_imu", 4096, NULL, 2, &maze_imu_task) != pdPASS) {
+        portENTER_CRITICAL(&maze_imu_lock);
+        maze_sample.state = HAL_IMU_RESOURCE;
+        portEXIT_CRITICAL(&maze_imu_lock);
+        return;
+    }
     if (!maze_imu_task) return;
     portENTER_CRITICAL(&maze_imu_lock);
     if (maze_imu_enabled != on) {
         maze_imu_enabled = on; ++maze_imu_epoch; maze_sample.ts = 0;
+        maze_sample.state = HAL_IMU_STARTING;
     }
     portEXIT_CRITICAL(&maze_imu_lock);
     xTaskNotifyGive(maze_imu_task);
 }
 
-bool hal_imu_stream_latest(float *x, float *y, float *z)
+hal_imu_state_t hal_imu_stream_latest(float *x, float *y, float *z, uint32_t *seq)
 {
     int64_t ts;
+    hal_imu_state_t state;
     portENTER_CRITICAL(&maze_imu_lock);
-    ts = maze_sample.ts;
-    *x = maze_sample.x; *y = maze_sample.y; *z = maze_sample.z;
+    ts = maze_sample.ts; state = maze_sample.state;
+    *x = maze_sample.x; *y = maze_sample.y; *z = maze_sample.z; *seq = maze_sample.seq;
     portEXIT_CRITICAL(&maze_imu_lock);
-    return ts > 0 && esp_timer_get_time() - ts <= 200000;
+    if (ts > 0 && esp_timer_get_time() - ts <= 100000) return HAL_IMU_READY;
+    return state == HAL_IMU_READY ? HAL_IMU_RETRY : state;
 }
 
 bool hal_battery_voltage(float *v) { uint16_t raw; return bsp_battery_get_voltage(v, &raw) == ESP_OK; }

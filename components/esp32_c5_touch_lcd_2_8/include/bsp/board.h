@@ -58,6 +58,8 @@ esp_err_t bsp_rtc_get_datetime(bsp_sensor_datetime_t *datetime);
 esp_err_t bsp_rtc_set_datetime(const bsp_sensor_datetime_t *datetime);
 /* QMI8658 acceleration, angular velocity and die temperature. */
 esp_err_t bsp_imu_init(void);
+esp_err_t bsp_imu_recover(void); /* Worker only: reprobe and reconfigure a failed sensor. */
+esp_err_t bsp_imu_get_accel(float *x, float *y, float *z); /* g; one bounded I2C read */
 esp_err_t bsp_imu_get_data(bsp_imu_data_t *data);
 /* SHTC3 ambient temperature/humidity; reads block for measurement (~15 ms).
  * Use a worker task. Outputs are Celsius and %RH, updated only on success. */

@@ -308,11 +308,18 @@ int main(int argc, char **argv)
             ai_voice_event(&ev); step(30);
         }
         else if (!strcmp(cmd, "mazeimu")) {
-            extern void sim_maze_imu(bool, float, float, float);
+            extern void sim_maze_imu(hal_imu_state_t, float, float, float);
+            extern void sim_maze_imu_freeze(void);
             float ax, ay, az;
             bool ok = sscanf(line, "%*s %f %f %f", &ax, &ay, &az) == 3;
-            if (ok) sim_maze_imu(true, ax, ay, az);
-            else sim_maze_imu(false, 0, 0, 0);
+            if (ok) sim_maze_imu(HAL_IMU_READY, ax, ay, az);
+            else {
+                sscanf(line, "%*s %127s", a);
+                if (!strcmp(a, "frozen")) sim_maze_imu_freeze();
+                else sim_maze_imu(!strcmp(a, "missing") ? HAL_IMU_MISSING
+                    : !strcmp(a, "safe") ? HAL_IMU_DISABLED
+                    : !strcmp(a, "busy") ? HAL_IMU_RESOURCE : HAL_IMU_RETRY, 0, 0, 0);
+            }
         }
         else if (!strcmp(cmd, "mazestate")) { extern void maze_sim_state(void); maze_sim_state(); }
         else if (!strcmp(cmd, "game2048state")) { extern void game2048_sim_state(void); game2048_sim_state(); }

@@ -196,28 +196,85 @@ esp_err_t bsp_rtc_set_datetime(const bsp_sensor_datetime_t *date)
     esp_err_t ret = pcf85063a_set_time_date(&rtc, v);
     xSemaphoreGive(sensor_mutex); return ret;
 }
-esp_err_t bsp_imu_init(void)
+static esp_err_t imu_clear(void)
 {
-    if (imu_ready) return ESP_OK;
+    imu_ready = false;
+    if (imu.dev_handle) {
+        esp_err_t ret = i2c_master_bus_rm_device(imu.dev_handle);
+        if (ret != ESP_OK) return ret;
+    }
+    memset(&imu, 0, sizeof imu);
+    return ESP_OK;
+}
+
+static esp_err_t imu_setup(bool force)
+{
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "IMU I2C");
     ESP_RETURN_ON_ERROR(init_locks(), TAG, "Board locks");
-    xSemaphoreTake(sensor_mutex, portMAX_DELAY);
-    esp_err_t ret = qmi8658_init(&imu, bsp_i2c_get_handle(), QMI8658_ADDRESS_HIGH);
-    if (ret == ESP_OK) ret = qmi8658_set_accel_odr(&imu, QMI8658_ACCEL_ODR_500HZ);
-    if (ret == ESP_OK) ret = qmi8658_write_register(&imu, QMI8658_CTRL5, 0x03);
-    qmi8658_set_accel_unit_mps2(&imu, true);
-    qmi8658_set_gyro_unit_rads(&imu, false);
-    imu_ready = ret == ESP_OK;
-    if (!imu_ready && imu.dev_handle) { i2c_master_bus_rm_device(imu.dev_handle); memset(&imu,0,sizeof(imu)); }
-    xSemaphoreGive(sensor_mutex); return ret;
+    if (xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(65)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (imu_ready && !force) { xSemaphoreGive(sensor_mutex); return ESP_OK; }
+    esp_err_t ret = imu_clear();
+    if (ret != ESP_OK) { xSemaphoreGive(sensor_mutex); return ret; }
+    esp_err_t last = ESP_ERR_NOT_FOUND;
+    const uint8_t addresses[] = {QMI8658_ADDRESS_HIGH, QMI8658_ADDRESS_LOW};
+    i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
+    for (unsigned i = 0; i < sizeof addresses / sizeof addresses[0]; i++) {
+        ret = i2c_master_probe(bus, addresses[i], 35);
+        if (ret == ESP_OK) {
+            /* Driver checks QMI8658 WHO_AM_I before any configuration write. */
+            ret = qmi8658_init(&imu, bus, addresses[i]);
+            if (ret == ESP_OK) ret = qmi8658_set_accel_odr(&imu, QMI8658_ACCEL_ODR_500HZ);
+            if (ret == ESP_OK) ret = qmi8658_write_register(&imu, QMI8658_CTRL5, 0x03);
+            if (ret == ESP_OK) {
+                qmi8658_set_accel_unit_mps2(&imu, true);
+                qmi8658_set_gyro_unit_rads(&imu, false);
+                imu_ready = true;
+                ESP_LOGI(TAG, "QMI8658 detected at 0x%02X", addresses[i]);
+                xSemaphoreGive(sensor_mutex);
+                return ESP_OK;
+            }
+            esp_err_t clear = imu_clear();
+            if (clear != ESP_OK) { xSemaphoreGive(sensor_mutex); return clear; }
+        }
+        if (ret != ESP_ERR_NOT_FOUND) last = ret;
+    }
+    xSemaphoreGive(sensor_mutex);
+    return last;
 }
+
+esp_err_t bsp_imu_init(void) { return imu_setup(false); }
+esp_err_t bsp_imu_recover(void) { return imu_setup(true); }
+
+esp_err_t bsp_imu_get_accel(float *x, float *y, float *z)
+{
+    if (!x || !y || !z) return ESP_ERR_INVALID_ARG;
+    if (!sensor_mutex) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(45)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    esp_err_t ret = ESP_ERR_INVALID_STATE;
+    if (imu_ready && imu.accel_lsb_div) {
+        /* Read AX/AY/AZ only. Gyro, timestamp and die-temperature errors are
+         * not part of the maze's gravity measurement. The vendor all-data
+         * helper would do three transactions, each with a 1 s timeout. */
+        uint8_t reg = QMI8658_AX_L, raw[6];
+        ret = i2c_master_transmit_receive(imu.dev_handle, &reg, 1, raw, sizeof raw, 35);
+        if (ret == ESP_OK) {
+            float divisor = (float)imu.accel_lsb_div;
+            *x = (float)(int16_t)((uint16_t)raw[0] | (uint16_t)raw[1] << 8) / divisor;
+            *y = (float)(int16_t)((uint16_t)raw[2] | (uint16_t)raw[3] << 8) / divisor;
+            *z = (float)(int16_t)((uint16_t)raw[4] | (uint16_t)raw[5] << 8) / divisor;
+        }
+    }
+    xSemaphoreGive(sensor_mutex);
+    return ret;
+}
+
 esp_err_t bsp_imu_get_data(bsp_imu_data_t *data)
 {
     if (!data) return ESP_ERR_INVALID_ARG;
-    if (!imu_ready) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(sensor_mutex, portMAX_DELAY);
+    if (!sensor_mutex) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(65)) != pdTRUE) return ESP_ERR_TIMEOUT;
     qmi8658_data_t v = {0};
-    esp_err_t ret = qmi8658_read_sensor_data(&imu, &v);
+    esp_err_t ret = imu_ready ? qmi8658_read_sensor_data(&imu, &v) : ESP_ERR_INVALID_STATE;
     if (ret == ESP_OK) *data = (bsp_imu_data_t){v.accelX/9.807f,v.accelY/9.807f,v.accelZ/9.807f,
                                               v.gyroX,v.gyroY,v.gyroZ,v.temperature};
     xSemaphoreGive(sensor_mutex); return ret;

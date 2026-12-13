@@ -20,9 +20,10 @@ static struct {
     km_game g;
     km_cal cal;
     km_vec poses[3], sum, lo, hi, paint_dir;
-    uint32_t last, sample_at, flash_at;
-    int mode, stage, n, missed, settle, px, py;
-    bool sampling, stream, was_visible, flash;
+    uint32_t last, sample_at, flash_at, loss_at, cal_seq;
+    int mode, stage, n, settle, px, py;
+    hal_imu_state_t imu_state, warning_state;
+    bool sampling, stream, was_visible, flash, loss, warning, reconnecting, cal_seq_valid;
 } S;
 
 static lv_obj_t *shape(lv_obj_t *p, int x, int y, int w, int h, int radius, lv_color_t c)
@@ -266,8 +267,8 @@ static void calibration_prompt(const char *text)
 
 static void set_mode(int mode)
 {
-    S.mode = mode; S.stage = S.n = S.missed = 0;
-    S.sampling = false;
+    S.mode = mode; S.stage = S.n = 0;
+    S.sampling = S.warning = S.loss = S.reconnecting = false;
     km_stop(&S.g);
     visible(S.overlay, mode == CAL);
     if (mode == CAL) calibration_prompt(NULL);
@@ -283,9 +284,21 @@ static void recalibrate(lv_event_t *e)
 static void sample_action(lv_event_t *e)
 {
     (void)e;
+    if (S.warning) {
+        kui_user_activity();
+        stream(false);
+        stream(true);
+        S.loss = false;
+        lv_label_set_text(S.cal_text, "正在重新连接体感…");
+        lv_obj_add_state(S.cal_btn, LV_STATE_DISABLED);
+        /* The next failure can update this view even if the status is unchanged. */
+        S.reconnecting = true;
+        return;
+    }
     if (S.mode != CAL || S.sampling) return;
     kui_user_activity();
-    S.sampling = true; S.sample_at = lv_tick_get(); S.n = S.missed = 0; S.sum = (km_vec){0};
+    S.sampling = true; S.sample_at = lv_tick_get(); S.n = 0;
+    S.cal_seq_valid = false; S.sum = (km_vec){0};
     lv_obj_add_state(S.cal_btn, LV_STATE_DISABLED);
     kui_btn_set_text(S.cal_btn, "记录中");
 }
@@ -320,6 +333,26 @@ static void sample(km_vec v)
     kui_toast("放平后开始");
 }
 
+static void imu_warning(hal_imu_state_t state)
+{
+    if (S.warning && S.warning_state == state && !S.reconnecting) return;
+    S.reconnecting = false;
+    S.warning = true; S.warning_state = state;
+    S.sampling = false; S.n = 0;
+    const char *msg;
+    switch (state) {
+    case HAL_IMU_MISSING: msg = "未检测到板载体感"; break;
+    case HAL_IMU_DISABLED: msg = "安全模式已停用体感"; break;
+    case HAL_IMU_RESOURCE: msg = "暂时无法启动体感"; break;
+    default: msg = "体感连接中断，正在重试"; break;
+    }
+    lv_label_set_text(S.cal_text, msg);
+    kui_btn_set_text(S.cal_btn, state == HAL_IMU_DISABLED ? "未启用" : "重试");
+    if (state == HAL_IMU_DISABLED) lv_obj_add_state(S.cal_btn, LV_STATE_DISABLED);
+    else lv_obj_remove_state(S.cal_btn, LV_STATE_DISABLED);
+    visible(S.overlay, true);
+}
+
 static void tick(lv_timer_t *t)
 {
     (void)t;
@@ -333,24 +366,46 @@ static void tick(lv_timer_t *t)
             if (S.sampling) calibration_prompt(NULL);
         }
         S.was_visible = false;
+        S.loss = false;
         return;
     }
     S.was_visible = true;
     if (S.g.won) return;
     km_vec v;
-    bool ok = hal_imu_stream_latest(&v.x, &v.y, &v.z) && km_pose_ok(v);
-    if (!ok) {
+    uint32_t seq;
+    S.imu_state = hal_imu_stream_latest(&v.x, &v.y, &v.z, &seq);
+    if (S.imu_state != HAL_IMU_READY) {
         km_stop(&S.g);
         impact_feedback(now);
-        if (S.missed < 40 && ++S.missed == 40) {
-            if (S.mode == CAL) calibration_prompt("未读到体感，请再试一次");
-            else kui_toast("未读到体感，已暂停");
-        }
+        if (!S.loss) { S.loss = true; S.loss_at = now; }
+        unsigned wait = S.imu_state == HAL_IMU_MISSING || S.imu_state == HAL_IMU_DISABLED
+                     || S.imu_state == HAL_IMU_RESOURCE ? 275 : 1000;
+        if (now - S.loss_at >= wait) imu_warning(S.imu_state);
         return;
     }
-    S.missed = 0;
+    S.loss = false;
+    if (S.warning) {
+        S.warning = S.reconnecting = false;
+        if (S.mode == CAL) calibration_prompt(NULL);
+        else { visible(S.overlay, false); S.settle = 1; kui_toast("体感已恢复，放平继续"); }
+    }
+    if (!km_pose_ok(v)) {
+        /* The IMU did answer. Dynamic acceleration is not a sensor failure. */
+        km_stop(&S.g);
+        impact_feedback(now);
+        if (S.mode == CAL && S.sampling && now-S.sample_at >= 120)
+            calibration_prompt("先稳住机身，再按记录");
+        return;
+    }
     if (S.mode == CAL) {
-        if (S.sampling && now-S.sample_at >= 120) sample(v);
+        if (S.sampling && now-S.sample_at >= 1700) {
+            calibration_prompt("记录未完成，再试一次");
+            return;
+        }
+        if (S.sampling && now-S.sample_at >= 120 && (!S.cal_seq_valid || seq != S.cal_seq)) {
+            S.cal_seq = seq; S.cal_seq_valid = true;
+            sample(v);
+        }
         return;
     }
     float x, y;
@@ -416,10 +471,11 @@ const kui_page_def_t PAGE_MAZE = {"maze", create, destroy, false};
 #ifdef KOBI_SIM
 void maze_sim_state(void)
 {
-    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d selectorPage=%u vx=%.3f vy=%.3f impact=%.3f paintX=%d paintY=%d paint=%d flash=%d\n",
+    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d selectorPage=%u vx=%.3f vy=%.3f impact=%.3f paintX=%d paintY=%d paint=%d flash=%d imu=%d warning=%d warningState=%d n=%d\n",
         S.root != NULL, S.g.level, S.mode, S.stage, S.sampling, S.g.x, S.g.y, S.g.won, S.stream,
         S.menu ? S.menu_page + 1 : 0, S.g.vx, S.g.vy, S.g.impact,
         S.paint ? (int)lv_obj_get_x(S.paint) : 0, S.paint ? (int)lv_obj_get_y(S.paint) : 0,
-        S.paint && !lv_obj_has_flag(S.paint,LV_OBJ_FLAG_HIDDEN),S.flash);
+        S.paint && !lv_obj_has_flag(S.paint,LV_OBJ_FLAG_HIDDEN), S.flash,
+        S.imu_state, S.warning, S.warning_state, S.n);
 }
 #endif
