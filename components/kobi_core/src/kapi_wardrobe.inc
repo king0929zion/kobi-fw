@@ -51,6 +51,15 @@ static void wardrobe_send_state(kapi_resp_t *rs)
 }
 static void wardrobe_refresh(void) { if (H->changed) H->changed("wardrobe"); }
 
+bool kapi_wardrobe_use_custom(int slot, uint32_t seen_rev)
+{
+    if (!seen_rev || slot < 0 || slot >= KW_SLOTS) return false;
+    int old = kw_selected();
+    if (kw_select_if(slot, seen_rev) != KW_OK) return false;
+    if (H && old != slot) wardrobe_refresh();
+    return true;
+}
+
 bool kapi_wardrobe_use_builtin(void)
 {
     if (kw_selected() == KW_NONE) return true;

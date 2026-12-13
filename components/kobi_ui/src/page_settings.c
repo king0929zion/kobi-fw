@@ -139,20 +139,22 @@ static void personal_create(lv_obj_t *root, void *p)
     static const char *const I[] = {"kobi", "badge", "mood", "wave"}, *const N[] = {"角色外观", "角色名称", "性格与语言", "语音"};
     const kui_page_def_t *const P[] = {&PAGE_APPEARANCE, &PAGE_KNAME, &PAGE_PERSONA, &PAGE_VOICE};
     kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
-    /* r3：第 5 张卡「角色装饰」在下方，页面可上下滑动（首屏保持原型的 2×2） */
-    kui_bcard(root, "sparkle", "角色装饰", 'r', &PAGE_DECO, 12, 240 + 4, 296, 56, true);   /* 放在首屏之下（上滑可见），首屏与原型一致 */
+    /* r3：第 5 张卡「衣柜」在下方，页面可上下滑动（首屏保持原型的 2×2） */
+    kui_bcard(root, "sparkle", st("衣柜", "Wardrobe"), 'r', &PAGE_DECO, 12, 240 + 4, 296, 56, true);   /* 放在首屏之下（上滑可见），首屏与原型一致 */
     { extern const kui_page_def_t PAGE_PERSONA_CALL; kui_bcard(root, "badge", "人设与称呼", 't', &PAGE_PERSONA_CALL, 12, 240 + 4 + 64, 296, 56, true); }   /* r4.3 */
     lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_pad_bottom(root, 12, 0);
 }
 const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
 
-/* One live character preview, three decoration shelves, one persisted decoration ID. */
+/* One wardrobe and one effective accessory, with built-ins and synchronized hand-drawn pieces. */
 #include "kobi_deco.h"
 #include "kwardrobe.h"
 
 static kobi_t *s_dk;
-static lv_obj_t *s_dgrid, *s_dname, *s_dtab[3];
+static lv_obj_t *s_dgrid, *s_dname, *s_dtab[4];
+static uint32_t s_drev;
+enum { DECO_CUSTOM_TAB = 3, DECO_CUSTOM_ID = KOBI_DECO_N + 1 };
 static lv_image_dsc_t s_ddsc[KOBI_DECO_N];
 static lv_obj_t *s_dt[KOBI_DECO_BASE + 1];
 static int s_dids[KOBI_DECO_BASE + 1], s_dn, s_dgroup;
@@ -173,25 +175,35 @@ static int deco_group(int id)
 }
 static void deco_update_selection(void)
 {
-    bool custom = kw_selected() != KW_NONE;
+    int slot = kw_selected();
+    const kw_item_t *item = slot == KW_NONE ? NULL : kw_item(slot);
     for (int i = 0; i < s_dn; ++i) {
         lv_obj_t *card = s_dt[i];
-        bool on = !custom && g_set.deco == s_dids[i];
+        bool on = item ? s_dids[i] == DECO_CUSTOM_ID + slot : g_set.deco == s_dids[i];
         lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_high, 0);
         lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_highest, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(card, on ? 2 : 0, 0);
         lv_obj_set_style_border_color(card, T.primary, 0);
     }
-    lv_label_set_text(s_dname, custom ? st("自定义装饰", "Custom sticker")
+    lv_label_set_text(s_dname, item ? item->name
                       : g_set.deco ? deco_label(g_set.deco) : st("不戴装饰", "No decoration"));
 }
 static void deco_pick(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
-    if (id == g_set.deco && kw_selected() == KW_NONE) return;
-    if (!kapi_wardrobe_use_builtin()) { kui_toast(st("切换未保存", "Could not save")); return; }
-    g_set.deco = id;
-    kui_settings_save();
+    if (id >= DECO_CUSTOM_ID) {
+        int slot = id - DECO_CUSTOM_ID;
+        if (!kapi_wardrobe_use_custom(slot, s_drev)) {
+            kui_toast(st("衣柜有变化，请切换标签刷新", "Wardrobe changed; switch tabs to refresh"));
+            return;
+        }
+        s_drev = kw_rev();
+    } else {
+        if (id == g_set.deco && kw_selected() == KW_NONE) return;
+        if (!kapi_wardrobe_use_builtin()) { kui_toast(st("切换未保存", "Could not save")); return; }
+        g_set.deco = id;
+        kui_settings_save();
+    }
     if (KOBI) kobi_set_deco(KOBI, -2);
     if (s_dk) {
         kobi_set_deco(s_dk, -2);
@@ -204,6 +216,34 @@ static void deco_grid(void)
 {
     lv_obj_clean(s_dgrid);
     s_dn = 0;
+    s_drev = kw_rev();
+    if (s_dgroup == DECO_CUSTOM_TAB) {
+        for (int slot = 0; slot < KW_SLOTS; ++slot) {
+            const kw_item_t *it = kw_item(slot);
+            if (!it) continue;
+            lv_obj_t *c = kui_obj(s_dgrid);
+            lv_obj_set_size(c, 79, 48);
+            lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_radius(c, 14, 0);
+            lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+            lv_obj_t *l = kui_label(c, it->name, &kobi_font_r11, T.on_surface);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+            lv_obj_set_width(l, 68);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(l);
+            const int id = DECO_CUSTOM_ID + slot;
+            lv_obj_add_event_cb(c, deco_pick, LV_EVENT_CLICKED, (void *)(intptr_t)id);
+            s_dt[s_dn] = c;
+            s_dids[s_dn++] = id;
+        }
+        if (!s_dn) {
+            lv_obj_t *l = kui_label(s_dgrid, st("在手机衣柜同步手绘装饰", "Sync stickers from the phone"), &kobi_font_b12, T.on_surface_var);
+            lv_obj_set_width(l, 160);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        }
+        deco_update_selection();
+        return;
+    }
     bool season = s_dgroup != 0;
     int first = s_dgroup == 2 ? KOBI_DECO_BASE + KOBI_DECO_XMAS + 1 : KOBI_DECO_BASE + 1;
     int end = s_dgroup == 2 ? KOBI_DECO_N : (s_dgroup == 1 ? KOBI_DECO_BASE + KOBI_DECO_XMAS : KOBI_DECO_BASE);
@@ -251,7 +291,7 @@ static void deco_grid(void)
 }
 static void deco_tabs(void)
 {
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         lv_obj_t *b = s_dtab[i];
         bool on = i == s_dgroup;
         lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -262,7 +302,7 @@ static void deco_tabs(void)
 static void deco_tab_pick(lv_event_t *e)
 {
     int group = (int)(intptr_t)lv_event_get_user_data(e);
-    if (group == s_dgroup) return;
+    if (group == s_dgroup && s_drev == kw_rev()) return;
     s_dgroup = group;
     deco_tabs();
     deco_grid();
@@ -271,13 +311,13 @@ static void deco_create(lv_obj_t *root, void *p)
 {
     (void)p;
     lv_obj_t *right;
-    kui_bar(root, st("角色装饰", "Decorations"), &right);
+    kui_bar(root, st("衣柜", "Wardrobe"), &right);
     lv_obj_set_style_pad_column(right, 1, 0);
-    const char *const tabs[] = {st("日常", "Daily"), st("圣诞", "Xmas"), st("万圣", "Spooky")};
-    for (int i = 0; i < 3; ++i) {
+    const char *const tabs[] = {st("日常", "Daily"), st("圣诞", "Xmas"), st("万圣", "Spooky"), st("手绘", "Made")};
+    for (int i = 0; i < 4; ++i) {
         s_dtab[i] = kui_btn(right, NULL, tabs[i], BTN_TEXT, deco_tab_pick, (void *)(intptr_t)i);
-        lv_obj_set_style_pad_hor(s_dtab[i], 6, 0);
-        lv_obj_set_size(s_dtab[i], 54, 32);
+        lv_obj_set_style_pad_hor(s_dtab[i], 2, 0);
+        lv_obj_set_size(s_dtab[i], 44, 32);
     }
     lv_obj_t *pv = kui_obj(root);
     lv_obj_set_pos(pv, 8, 44);
@@ -291,6 +331,9 @@ static void deco_create(lv_obj_t *root, void *p)
         kobi_set_shape(s_dk, kobi_shape_for_setting(g_set.shape));
     }
     s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface);
+    lv_obj_set_width(s_dname, 102);
+    lv_label_set_long_mode(s_dname, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_dname, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
     s_dgrid = kui_obj(root);
     lv_obj_set_pos(s_dgrid, 136, 44);
@@ -298,7 +341,7 @@ static void deco_create(lv_obj_t *root, void *p)
     lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_column(s_dgrid, 11, 0);
     lv_obj_set_style_pad_row(s_dgrid, 6, 0);
-    s_dgroup = deco_group(g_set.deco);
+    s_dgroup = kw_selected() == KW_NONE ? deco_group(g_set.deco) : DECO_CUSTOM_TAB;
     deco_tabs();
     deco_grid();
 }
@@ -350,8 +393,8 @@ static void appear_create(lv_obj_t *root, void *p)
     (void)p;
     lv_obj_t *right;
     kui_bar(root, st("角色外观", "Appearance"), &right);
-    lv_obj_t *decor = kui_btn(right, NULL, st("装饰", "Decor"), BTN_PTONAL, appear_deco, NULL);
-    lv_obj_set_size(decor, 58, 32);
+    lv_obj_t *decor = kui_btn(right, NULL, st("衣柜", "Wardrobe"), BTN_PTONAL, appear_deco, NULL);
+    lv_obj_set_size(decor, 72, 32);
     s_prev_k = kobi_create(root, 126);
     kobi_set_pos(s_prev_k, 70, 128, 1);
     kobi_set_shape(s_prev_k, kobi_shape_for_setting(g_set.shape));
