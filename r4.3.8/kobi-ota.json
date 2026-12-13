@@ -1,0 +1,19 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.8",
+ "secureVersion": 1,
+ "channel": "preview",
+ "ptab": "kobi-pt-r431",
+ "size": 4199984,
+ "sha256": "565f166a1bd1c68f9a63ac581ca99cd314ecb757e423be989a02b2ba12409724",
+ "url": "https://raw.githubusercontent.com/king0929zion/kobi-fw/6b3dfd41c0d4ecf8eae11c587ddc34cd3689711b/r4.3.8/kobi_os_fw.bin",
+ "notes": "固件与 Android 共用语音模型与音色、连续对话和唤醒设置。",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "kaQSyEnlM/lpz9ml8UC91uRX26Mqy2RhIkFI1/yGjMNnl5VDFiJECjAL+r5rYxbpDEZ7FHvAFs31as94fZgk4++an1VS6eYIlGwUdtIPJCuQ7IdxNAYZiVZwoXgM0AEtvge4d8sFeGSJ+u6ed5qhalYN9MHR3ayQd2c+dR4snk386VjpRPrMnFlIGELQLQzcm2ws4SMjNTphbiXZD7atd59c8VuFoua+J9HWo3V/N4PTrqwLrgnx1SOTUm8iqonuJQXab2SYpYewJKvWsXH/0PER34qEFOH51A2Yu26Yg+gn2GIVkei9LUQBVieHvM8iuKb0AjY7NewEtcSOmiyLjG4hCLoRgJCyHnCjVicgitKQSL8tE9jeCjzIEyHrSBsdXkgufEDEacIS54c8HtusNTOAy5xVV7H0NT5j1lZVB0011eM+18cJtP7JvhtB/SvZcYQuIfeks2ptsC8oUIamP7ECl05/f9IjEITlBKMOt5fFrgM28dXwIMR//GaD2t3z"
+  }
+ ]
+}
