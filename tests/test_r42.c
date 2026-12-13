@@ -822,6 +822,14 @@ static void t_wardrobe(void)
     kapi_init(&HOST);
     CHECK(J13("GET", root, NULL, &o) == 200 && nget(o,"active") == 0 && kw_active(NULL), "重启读回活动贴图"); cJSON_Delete(o);
     CHECK(J13("PUT", active, "{\"slot\":null}", NULL) == 200 && kw_selected() == KW_NONE && kw_item(0), "取下不删除");
+    const uint32_t seen_deco = kw_rev();
+    CHECK(!kapi_wardrobe_use_custom(0, 0) && !kapi_wardrobe_use_custom(0, seen_deco - 1)
+          && !kapi_wardrobe_use_custom(KW_SLOTS, seen_deco) && kw_selected() == KW_NONE,
+          "衣柜拒绝过期快照及无效手绘槽");
+    CHECK(kapi_wardrobe_use_custom(0, seen_deco) && kw_selected() == 0 && kw_active(NULL) && g_set.deco == 9,
+          "机身衣柜从相同目录穿戴手绘，保留内置备用款");
+    CHECK(J13("GET", root, NULL, &o) == 200 && nget(o, "active") == 0 &&
+          cJSON_GetArraySize(cJSON_GetObjectItem(o, "items")) == 1, "App 与机身显示同一个手绘选中项"); cJSON_Delete(o);
     CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && kapi_wardrobe_use_builtin() && kw_item(0) && !kw_active(NULL), "选择机身自带装饰保留自定义素材");
     CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && J13("DELETE", item, NULL, &o) == 200
           && cJSON_IsNull(cJSON_GetObjectItem(o, "active")) && cJSON_GetArraySize(cJSON_GetObjectItem(o,"items")) == 0, "删除活动项原子恢复内置"); cJSON_Delete(o);
