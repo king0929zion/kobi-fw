@@ -679,7 +679,7 @@ static volatile bool s_ota_busy;
 static void ota_task(void *p)
 {
     ota_job_t *j = (ota_job_t *)p;
-    const char *err = NULL;
+    const char *err = NULL; char detail[96] = "";
     const esp_partition_t *nx = esp_ota_get_next_update_partition(NULL);
     esp_ota_handle_t oh = 0; bool begun = false; kota_dl_t dl = {0};
     esp_http_client_config_t c = {.url = s_km->url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .disable_auto_redirect = true};
@@ -688,7 +688,7 @@ static void ota_task(void *p)
     if (!nx) err = "没有可用的更新分区";
     else if (!h) err = "无法下载固件";
     else for (int hop = 0; hop < 5; hop++) {   /* 手动跟随跳转：每一跳都必须仍是 https:// */
-        if (esp_http_client_open(h, 0) != ESP_OK) { err = "无法下载固件"; break; }
+        if (esp_http_client_open(h, 0) != ESP_OK) { err = "无法连接固件下载源；联网后可重试"; break; }
         if (esp_http_client_fetch_headers(h) < 0) { err = "下载地址无响应"; break; }
         code = esp_http_client_get_status_code(h);
         if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) break;
@@ -698,12 +698,12 @@ static void ota_task(void *p)
         if (strncmp(u, "https://", 8)) { err = "下载被跳转到非 HTTPS 地址，已拒绝"; break; }
         code = 0;
     }
-    if (!err && code != 200) err = "下载地址返回错误";
+    if (!err && code != 200) { snprintf(detail, sizeof detail, "固件下载源返回 HTTP %d；未切换启动分区", code); err = detail; }
     if (!err && (err = kota_dl_begin(&dl, s_km)) == NULL) {
         if (esp_ota_begin(nx, OTA_WITH_SEQUENTIAL_WRITES, &oh) != ESP_OK) err = "无法写入更新分区";
         else {
             begun = true;
-            char *buf = (char *)malloc(4096); int last = -1, n;
+            char *buf = (char *)malloc(4096); int last = -1, n = 0;
             if (!buf) err = "内存不足";
             while (!err && (n = esp_http_client_read(h, buf, 4096)) > 0) {
                 if ((err = kota_dl_feed(&dl, buf, (size_t)n)) != NULL) break;
@@ -712,6 +712,7 @@ static void ota_task(void *p)
                 if (pct != last && pct % 2 == 0) { last = pct; ota_post(j->cb, j->ud, 1, pct, "下载中"); }
             }
             free(buf);
+            if (!err && (n < 0 || dl.got < dl.want)) err = "下载中断，旧固件未更改；恢复网络后可重试";
             const char *e2 = kota_dl_end(&dl);   /* 长度 + SHA-256 */
             if (!err) err = e2;
             if (!err) { begun = false; if (esp_ota_end(oh) != ESP_OK) err = "镜像校验失败"; }
