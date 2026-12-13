@@ -9,16 +9,10 @@
 
 | 项 | 值 |
 |---|---|
-| 默认（占位） | 发布页 `https://github.com/king0929zion/kobi-fw/releases`，设备实际请求 `…/releases/latest/download/kobi-ota.json` |
-| 问题 | `king0929zion/kobi-fw` 是**私有仓库**，设备匿名请求得到 404，检查更新必然失败（更新页如实显示「更新源不可读（HTTP 404）：私有仓库设备无法匿名读取」） |
-| 修改 | 设备：设置 › 系统更新 › 更改更新源（必须 `https://`，留空恢复默认）；App：`PUT /api/v1/ota/source {"url": "https://…"}`，`{"url": null}` 恢复默认 |
+| 默认 | https://raw.githubusercontent.com/king0929zion/kobi-fw/ota/kobi-ota.json，只接受有效发布签名；手动版本清单见 GitHub Release |
+| 恢复与自定义 | 设备「设置 › 系统更新」；App PUT /api/v1/ota/source，url 为 null 恢复默认。旧官方 CDN 地址映射到新默认；手动固定版本与其他自定义地址保留。 |
 
-可选方案（只列出，不擅自执行）：
-- A. 另建**公开**仓库只放发布附件（如 `kobi-fw-releases`），源码仍私有；默认地址改为它的 `releases/latest/download/kobi-ota.json`。成本最低。
-- B. 自有域名的 HTTPS 静态托管（对象存储 / Pages），清单与镜像放同一目录。
-- C. 保持私有：只用 App 局域网直推（`/api/v1/ota/begin…`）或 USB。
-
-无论哪种，**安全性不依赖托管方**：设备只认签名，托管方或中间人改了清单或镜像都会被拒绝；最多能做到「不给更新」。
+**安全性不依赖托管方**：设备只认签名，托管方或中间人改了清单或镜像都会被拒绝；最多能做到「不给更新」。
 
 ## 2. 清单 v2（`kobi-ota.json`）
 

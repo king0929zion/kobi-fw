@@ -1062,7 +1062,7 @@ static void upd_draw(bool checking)
         hal_ota_check_async(kapi_ota_url(), ota_cb, NULL);   /* r4.2：总有更新源（未设置时用默认占位源） */
         return;
     }
-    const bool def = !g_set.ota_url[0];
+    const bool def = !strcmp(kapi_ota_url(), KOBI_OTA_DEFAULT_URL);
     lv_obj_t *h = kui_obj(s_ub); lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT); lv_obj_set_style_margin_top(h, 4, 0);
     lv_obj_set_flex_flow(h, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(h, 10, 0);
     kui_icon(h, "update", 26, T.primary);
@@ -1084,7 +1084,7 @@ static void upd_draw(bool checking)
     lv_obj_t *r = kui_row(l, "globe", def ? "更新源（默认）" : "更新源（自定义）", NULL, false, upd_url, NULL);
     (void)r;
     kui_list_done(l);
-    lv_obj_t *u = kui_label(s_ub, def ? KOBI_OTA_DEFAULT_URL : g_set.ota_url, F_BODY_S, T.on_surface_var);
+    lv_obj_t *u = kui_label(s_ub, kapi_ota_url(), F_BODY_S, T.on_surface_var);
     lv_obj_set_width(u, lv_pct(100)); lv_label_set_long_mode(u, LV_LABEL_LONG_WRAP); lv_obj_set_style_margin_top(u, 6, 0); lv_obj_set_style_pad_hor(u, 4, 0);
     const char *note = "检查更新不会安装。下载前检查板型、版本和签名；新版本启动失败时自动回到旧版本。";
     lv_obj_t *n = kui_label(s_ub, note, F_BODY_M, T.on_surface_var);
