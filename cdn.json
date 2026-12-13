@@ -1,19 +1,19 @@
 {
  "sigv": 2,
  "board": "esp32c5-touch-lcd-2.8",
- "version": "r4.3.11",
+ "version": "r4.3.12",
  "secureVersion": 1,
  "channel": "preview",
  "ptab": "kobi-pt-r431",
- "size": 4280832,
- "sha256": "31cee436f26d03a0e7a73465c0a485ef01d3d6b7caf5933dce590ad815a8ebf1",
- "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@044b48e96b2cadfdb9565b256b6c2890c6a08f28/r4.3.11/kobi_os_fw.bin",
- "notes": "手绘衣柜、装饰贴合、气泡随文伸缩、AI收尾和离线计时。",
+ "size": 4283088,
+ "sha256": "5db33dfa6689a58e7b06870352fc6e91add348725cc599eed7ee4005312d4f30",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@95f32651dc0aff01afd84a54522cc612daff3e44/r4.3.12/kobi_os_fw.bin",
+ "notes": "衣柜槽位与设备设置增加版本保护，配合安卓安全续接。",
  "sigs": [
   {
    "alg": "rsa-pss-3072",
    "kid": "5992bff34543d6ed",
-   "sig": "AbjZ5xWx+EVOGY5buB0rdyOu6PezdaUyMSPcmbh8Q5kXa9cxyZKP7nAE2EaahXroyzRjiRYquhU+jEKKN/22t0wOcSrc6XKYk1/BGUw+uvNyTGoy8D86AQICXuCMzvAo/kk2vutSPpYss0RlP2y0KEMyAeQdGVb5KcT/pM5gsDi6XCwt5nGbBS8BgdJNq9kVsBIWi5fmPEknb/QtM/FcEcrW1NVIyMbNDon59OhvHylAz1aRnCslFXrZU2Ze0K9oAOex9b6L19kSOB8TEmP1ZJRZzADgQMaSjBSRqHJRvFqva0fO9xXLaJCMhMwi3O27/c5b9VzAfAcTYSxDglegO6DNsFzU6PsbnTecgFkYW2DCh1UpKTTsb2cNmHtW/mos4p31EFL4BE4QjVR+N67QAe/szK8VZaIxBYMfwTNKOEX0oThRCI7Y76iTO9i5gW2E+bqO0LmxHpYCwjZdmHAs/aI9dYco+WJhel+EeSLpcjSvdHxQHrF5wpMXVizQAR5g"
+   "sig": "366N5sS0LgaUjk60CVrQPf+UPNoPVqP18mukfSAlBxX8Z50UXFaBCNb750+wk0ra6b8CXOKLLlf9luZWagIE9WOg0X1ziQrtVuP5bn5VRbQW1HufeJu2fT8HoQVmNqzn339vzkqRYA6JEM6S8KiQKSn8dG55IXyq3ooocfEi489JFoBYCKSCO4RwXI2CGc99r136eWM1AfJZrEtNfSRlxj3SUt0zDdJYDszEDX7o8I5a6k9TF5vrzQlhoe/347Vj+4Q27/sg+oRQlHSdSvBIeGu3gSmhFXwXi9KHNCORo3YdEWY1DZdc4xJvUW7zlgZVi44VOi0TfEeBUufOCCwsK+QmQPrW4rAC2X08QrFwfuPj1MCYz/ONC1Zl8/gVYUyA0lHlpNV0j0EcImk9KeEMJ3GqB4J6ydEF8Qm0RrbYt0kcZnbz87pvXofuGAxt8/E0w0Lf7vt5h6K0IpQYze7U7VzZhN/j7CLt/p1uBuIGv/bDgX7pLKXFHyaAAU0GI35y"
   }
  ]
 }
