@@ -596,6 +596,64 @@ bool hal_imu_read(float *ax, float *ay, float *az)
     if (bsp_imu_get_data(&d) != ESP_OK) return false;
     *ax = d.accel_x; *ay = d.accel_y; *az = d.accel_z; return true;
 }
+
+/* Game IMU sampling must not wait on a shared I2C transaction in the LVGL
+ * thread. Single producer; the subscriber gets only fresh snapshots. */
+static portMUX_TYPE maze_imu_lock = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t maze_imu_task;
+static bool maze_imu_enabled;
+static unsigned maze_imu_epoch;
+static struct {
+    float x, y, z;
+    int64_t ts;
+} maze_sample;
+
+static void maze_imu_run(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        portENTER_CRITICAL(&maze_imu_lock);
+        bool on = maze_imu_enabled;
+        unsigned epoch = maze_imu_epoch;
+        portEXIT_CRITICAL(&maze_imu_lock);
+        if (!on) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+        float x, y, z;
+        bool ok = hal_imu_read(&x, &y, &z);
+        int64_t now = esp_timer_get_time();
+        portENTER_CRITICAL(&maze_imu_lock);
+        if (maze_imu_enabled && epoch == maze_imu_epoch) {
+            if (ok) {
+                maze_sample.x = x; maze_sample.y = y; maze_sample.z = z; maze_sample.ts = now;
+            } else maze_sample.ts = 0;
+        }
+        portEXIT_CRITICAL(&maze_imu_lock);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ok ? 25 : 150));
+    }
+}
+
+void hal_imu_stream_set(bool on)
+{
+    if (on && !maze_imu_task &&
+        xTaskCreate(maze_imu_run, "maze_imu", 3072, NULL, 2, &maze_imu_task) != pdPASS) return;
+    if (!maze_imu_task) return;
+    portENTER_CRITICAL(&maze_imu_lock);
+    if (maze_imu_enabled != on) {
+        maze_imu_enabled = on; ++maze_imu_epoch; maze_sample.ts = 0;
+    }
+    portEXIT_CRITICAL(&maze_imu_lock);
+    xTaskNotifyGive(maze_imu_task);
+}
+
+bool hal_imu_stream_latest(float *x, float *y, float *z)
+{
+    int64_t ts;
+    portENTER_CRITICAL(&maze_imu_lock);
+    ts = maze_sample.ts;
+    *x = maze_sample.x; *y = maze_sample.y; *z = maze_sample.z;
+    portEXIT_CRITICAL(&maze_imu_lock);
+    return ts > 0 && esp_timer_get_time() - ts <= 200000;
+}
+
 bool hal_battery_voltage(float *v) { uint16_t raw; return bsp_battery_get_voltage(v, &raw) == ESP_OK; }
 
 /* ================= BLE（NimBLE，r3：绑定持久化到 NVS、关闭时停主机、扫描不阻塞 UI） ================= */

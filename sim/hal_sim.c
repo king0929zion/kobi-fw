@@ -70,6 +70,18 @@ bool hal_env_poll(void)
 }
 bool hal_env_read(float *t, float *h) { if (getenv("KOBI_SIM_NOENV")) return false; *t = 22.4f; *h = 46; return true; }   /* r4.2：KOBI_SIM_NOENV=1 模拟没有温湿度传感器 */
 bool hal_imu_read(float *x, float *y, float *z) { *x = 0; *y = 0; *z = 1; return true; }
+static bool maze_sim_active, maze_sim_ok = true;
+static float maze_sim_x, maze_sim_y, maze_sim_z = 1;
+void sim_maze_imu(bool ok, float x, float y, float z) {
+    maze_sim_ok = ok; maze_sim_x = x; maze_sim_y = y; maze_sim_z = z;
+}
+void hal_imu_stream_set(bool active) { maze_sim_active = active; }
+bool hal_imu_stream_latest(float *x, float *y, float *z) {
+    if (!maze_sim_active || !maze_sim_ok) return false;
+    *x = maze_sim_x; *y = maze_sim_y; *z = maze_sim_z;
+    return true;
+}
+
 bool hal_battery_voltage(float *v) { *v = 3.98f; return true; }
 
 /* ---------- Wi-Fi / BLE：模拟器样本 ---------- */

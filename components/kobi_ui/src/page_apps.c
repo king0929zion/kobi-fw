@@ -17,6 +17,7 @@ static const app_t APPS[] = {
     {"store", "Kobi Store", "bag", "gem", 'p', &PAGE_STORE},
     {"vmemo", "语音备忘", "mic", "cookie9", 's', &PAGE_VMEMO},
     {"env", "温湿度", "drop", "cookie12", 's', &PAGE_ENV},   /* r4.2：新应用补在末尾（apps_order.txt 已有补尾逻辑，旧顺序不乱） */
+    {"maze", "重力迷宫", "maze", "cookie9", 't', &PAGE_MAZE},
 };
 #define NAPPS (int)(sizeof APPS / sizeof APPS[0])
 
@@ -208,6 +209,25 @@ static void item_ev(lv_event_t *e)
         lv_async_call(rebuild_async, NULL);   /* 不能在自身事件里删除对象 */
     }
 }
+static lv_obj_t *maze_icon(lv_obj_t *parent, lv_color_t color)
+{
+    static const uint8_t segments[][4] = {
+        {1,1,20,3}, {1,1,3,20}, {18,1,3,15}, {1,18,20,3},
+        {7,4,3,10}, {7,12,8,3}, {13,7,3,5}, {12,5,4,4},
+    };
+    lv_obj_t *icon = kui_obj(parent);
+    lv_obj_set_size(icon, 22, 22);
+    for (unsigned i = 0; i < sizeof segments / sizeof segments[0]; ++i) {
+        const uint8_t *s = segments[i];
+        lv_obj_t *line = kui_obj(icon);
+        lv_obj_set_pos(line, s[0], s[1]);
+        lv_obj_set_size(line, s[2], s[3]);
+        lv_obj_set_style_radius(line, 2, 0);
+        lv_obj_set_style_bg_color(line, color, 0);
+        lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    }
+    return icon;
+}
 static void build_items(void)
 {
     if (!s_track) return;
@@ -234,7 +254,7 @@ static void build_items(void)
         lv_obj_t *bgs = lv_image_create(shp);
         lv_image_set_src(bgs, m3_shape_img(a->shape, 46));
         lv_obj_set_style_image_recolor(bgs, bg, 0); lv_obj_set_style_image_recolor_opa(bgs, LV_OPA_COVER, 0);
-        lv_obj_t *ic = kui_icon(shp, a->icon, 22, fg);
+        lv_obj_t *ic = a->page == &PAGE_MAZE ? maze_icon(shp, fg) : kui_icon(shp, a->icon, 22, fg);
         lv_obj_center(ic);
         s_shp[i] = shp;
         lv_obj_t *nm = kui_label(it, a->name, &kobi_font_r11, T.on_surface);

@@ -256,6 +256,14 @@ int main(int argc, char **argv)
             kv_event_t ev = {.type = (kv_ev_type_t)ty, .state = (kv_state_t)st, .text = t2[0] ? t2 : NULL, .err = (kv_err_t)st};
             ai_voice_event(&ev); step(30);
         }
+        else if (!strcmp(cmd, "mazeimu")) {
+            extern void sim_maze_imu(bool, float, float, float);
+            float ax, ay, az;
+            bool ok = sscanf(line, "%*s %f %f %f", &ax, &ay, &az) == 3;
+            if (ok) sim_maze_imu(true, ax, ay, az);
+            else sim_maze_imu(false, 0, 0, 0);
+        }
+        else if (!strcmp(cmd, "mazestate")) { extern void maze_sim_state(void); maze_sim_state(); }
         else if (!strcmp(cmd, "go")) {
             sscanf(line, "%*s %127s", a);
             if (!strcmp(a, "ai") || !strcmp(a, "apps") || !strcmp(a, "control")) {
