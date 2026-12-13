@@ -1,0 +1,19 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.10",
+ "secureVersion": 1,
+ "channel": "preview",
+ "ptab": "kobi-pt-r431",
+ "size": 4265648,
+ "sha256": "d56c5150f31403dbdc08510bd86379518c8eb8f9bee1e3cdcbcc6a1f98ca6122",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@dfee3e8664543f2d45d81b9df5641f9fe43565e7/r4.3.10/kobi_os_fw.bin",
+ "notes": "语音传输稳定性、重力迷宫物理和角色节日装饰。",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "g4cKQwzdYxAS1r4tb1TYYgYTMoNX4DWHtTzmeY0v2UzORsMEPKN5knNpNueZhpdal+SBP8KE0JcORSsSsPFncesVBifMu0G+dr3zcmWC4sDewbHp7XPM5uxVDFZer0D3zBkv9Gl/FzvpjHsPeBzUVjEYlFTc+227WULh3be41ar6ZlAAv3nr4sOv6VWigbeIcSr5Qjn6eyLND+9yHpJi4pRE/qYL9otHnsRQp3YRgToi/asSeTphg3yIyj9M5BzTmkayB1xAbSMkfuKnpA/UxgRZtJ95Lm6V6wCK5ufDBcX/CfDfpgNtT0uZIfPQJGPbzVnx4Q6IFeX8sKW8dwcSXvqDZMQPi6HnAfvkG3PaNGh/Wnbb91HUTod+foy9Nt8rXtyNdBqjdYE5ZyvJH2Oa1RvmNctQpUOEX/M0yXRkrTVCZXLzQ4Rb2VHGQXj4qiGG4UOqDZlTS8ZTn20eUgEVzyZu+ZBrWgWecHJg50zYt72yT1MG4llkkn7es60b8eZq"
+  }
+ ]
+}
