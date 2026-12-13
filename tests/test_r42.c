@@ -828,9 +828,40 @@ static void t_wardrobe(void)
     free(body); free(enc); free(raw);
 }
 
+static void t_settings_precondition(void)
+{
+    fresh("settings_rev"); g_now = T0; cJSON *o = NULL;
+    CHECK(pair("revision-phone"), "settings CAS 配对");
+    CHECK(J13("GET", "/api/v1/capabilities", NULL, &o) == 200 &&
+          cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "settingsRev")), "CAS 能力可发现");
+    cJSON_Delete(o);
+    CHECK(J13("GET", "/api/v1/settings", NULL, &o) == 200, "读取显示时的 revision");
+    int initial = (int)nget(o, "rev"); cJSON_Delete(o);
+    char match[48]; snprintf(match, sizeof match, "ifRev=%d", initial);
+    const char *put = "{\"display\":{\"brightness\":48}}";
+    CHECK(call("PATCH", "/api/v1/settings", match, put, 0, false, NULL, &o) == 200 &&
+          g_set.brightness == 48 && nget(o, "rev") > initial, "仅当前 revision 可修改");
+    int current = (int)nget(o, "rev"); cJSON_Delete(o);
+    CHECK(call("PATCH", "/api/v1/settings/display", match, "{\"brightness\":27}", 0, false, NULL, &o) == 409 &&
+          seq(ecode(o), "settings_conflict") && nget(cJSON_GetObjectItem(o, "error"), "currentRev") == current &&
+          g_set.brightness == 48, "旧快照不能覆盖新值");
+    cJSON_Delete(o);
+    CHECK(call("PATCH", "/api/v1/settings", "ifRev=0001", put, 0, false, NULL, &o) == 400, "拒绝非规范 revision");
+    cJSON_Delete(o);
+    CHECK(call("PATCH", "/api/v1/settings", "ifRev=1&ifRev=2", put, 0, false, NULL, &o) == 400, "拒绝重复 revision");
+    cJSON_Delete(o);
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"display\":{\"brightness\":63}}", NULL) == 200 &&
+          g_set.brightness == 63, "老客户端不带 revision 仍兼容");
+    snprintf(match, sizeof match, "ifRev=%d", current);
+    CHECK(call("PATCH", "/api/v1/settings", match, put, 0, false, NULL, &o) == 409 && g_set.brightness == 63,
+          "旧客户端写入后也更新 revision");
+    cJSON_Delete(o);
+}
+
 int main(void)
 {
     tz("CST-8"); srand(42);
+    t_settings_precondition();
     if (system("mkdir -p build-host/r42")) {}
     t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_board_phone_voice(); t_bubble(); t_env(); t_wardrobe();
     printf("r4.2 验收：通过 %d 项，失败 %d 项\n", passes, fails);

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 static const kapi_host_t *H;
@@ -1552,6 +1553,7 @@ static cJSON *caps(void)
                  cJSON_AddBoolToObject(ft, "otaPull", H->ota_pull_check != NULL); cJSON_AddBoolToObject(ft, "diag", true); }
     if (s_v13) { cJSON_AddBoolToObject(ft, "power", true); cJSON_AddBoolToObject(ft, "persona", true); cJSON_AddBoolToObject(ft, "chats", H->chatlog != NULL);
                  cJSON_AddBoolToObject(ft, "chatSummary", true); cJSON_AddBoolToObject(ft, "mood", true); cJSON_AddBoolToObject(ft, "coredumpUpload", H->coredump_raw != NULL); }
+    cJSON_AddBoolToObject(ft, "settingsRev", true);
     cJSON *lm = cJSON_AddObjectToObject(o, "limits");
     for (int i = 0; i < NC; i++) cJSON_AddNumberToObject(lm, CD[i].name, CD[i].max);
     cJSON_AddNumberToObject(lm, "bodyMax", KAPI_BODY_MAX); cJSON_AddNumberToObject(lm, "chunkMax", KAPI_CHUNK_MAX);
@@ -1600,6 +1602,41 @@ static bool M(const kapi_req_t *rq, const char *m) { return !strcmp(rq->method, 
 static void apply_groups(cJSON *changes)
 {
     cJSON *g; cJSON_ArrayForEach(g, changes) if (H->apply) H->apply(g->string);
+}
+/* Revision precondition for paired clients that opt in. Serialized by the same
+ * API dispatch as settings_patch. No conditional parameter means legacy behavior. */
+static bool settings_rev_guard(const kapi_req_t *rq, kapi_resp_t *rs)
+{
+    const char *q = rq->query;
+    int expected = 0; bool seen = false;
+    for (const char *p = q; p && *p;) {
+        const char *end = strchr(p, '&');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n >= 5 && !memcmp(p, "ifRev", 5) && (n == 5 || p[5] == '=')) {
+            if (seen || n < 7 || p[6] < '1' || p[6] > '9') goto malformed;
+            for (size_t i = 6; i < n; ++i) {
+                if (p[i] < '0' || p[i] > '9' || expected > (INT_MAX - (p[i] - '0')) / 10) goto malformed;
+                expected = expected * 10 + p[i] - '0';
+            }
+            seen = true;
+        }
+        p = end ? end + 1 : NULL;
+    }
+    if (!seen) return true;
+
+    /* Catch device-side edits made immediately before this network request. */
+    diff_emit("device");
+    if (s_rev == expected) return true;
+    cJSON *o = cJSON_CreateObject(), *e = cJSON_AddObjectToObject(o, "error");
+    cJSON_AddStringToObject(e, "code", "settings_conflict");
+    cJSON_AddStringToObject(e, "message", "设备设置已变化，已保留设备上的设置");
+    cJSON_AddNumberToObject(e, "currentRev", s_rev);
+    rs_json(rs, 409, o);
+    return false;
+
+malformed:
+    err(rs, 400, "bad_value", "ifRev 必须是一个正整数", "ifRev");
+    return false;
 }
 /* 解析并应用设置补丁：{"group":{k:v}}。全有或全无 */
 static bool settings_patch(cJSON *patch, kapi_resp_t *rs)
@@ -1805,12 +1842,12 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (seg(p, "/api/v1/settings", &r)) {
         if (!r) {
             if (M(rq, "GET")) { rs_json(rs, 200, settings_resp()); return; }
-            if (M(rq, "PATCH")) { cJSON *b = parse_body(rq, rs, true); if (!b) return; if (settings_patch(b, rs)) rs_json(rs, 200, settings_resp()); cJSON_Delete(b); return; }
+            if (M(rq, "PATCH")) { if (!settings_rev_guard(rq, rs)) return; cJSON *b = parse_body(rq, rs, true); if (!b) return; if (settings_patch(b, rs)) rs_json(rs, 200, settings_resp()); cJSON_Delete(b); return; }
             err(rs, 405, "method_not_allowed", "方法不对", NULL); return;
         }
         if (!group_ok(r)) { err(rs, 404, "not_found", "没有这个设置组", NULL); return; }
         if (M(rq, "GET")) { rs_json(rs, 200, group_resp(r)); return; }
-        if (M(rq, "PATCH")) { cJSON *b = parse_body(rq, rs, true); if (!b) return; cJSON *pt = cJSON_CreateObject(); cJSON_AddItemToObject(pt, r, b); if (settings_patch(pt, rs)) rs_json(rs, 200, group_resp(r)); cJSON_Delete(pt); return; }
+        if (M(rq, "PATCH")) { if (!settings_rev_guard(rq, rs)) return; cJSON *b = parse_body(rq, rs, true); if (!b) return; cJSON *pt = cJSON_CreateObject(); cJSON_AddItemToObject(pt, r, b); if (settings_patch(pt, rs)) rs_json(rs, 200, group_resp(r)); cJSON_Delete(pt); return; }
         err(rs, 405, "method_not_allowed", "方法不对", NULL); return;
     }
     /* ---- Wi-Fi / 蓝牙 ---- */
