@@ -2,6 +2,7 @@
  * OpenAI 兼容流式对话（独立序号与取消、错误分类、中断判定）、STT/TTS（JSON 库）、OTA（签名校验、回滚）、配网/网页管理 HTTP 服务。 */
 #include "hal_priv.h"
 #include "kv_core.h"
+#include "kwardrobe.h"
 #include "bsp/esp-bsp.h"
 #include <string.h>
 #include <strings.h>
@@ -826,6 +827,13 @@ static void api_run(kjob_t *j) { kapi_handle(&j->rq, &j->rs); }
 static esp_err_t api_any(httpd_req_t *r)
 {
     if (r->content_len > KAPI_BODY_MAX) { httpd_resp_set_status(r, "413 Payload Too Large"); httpd_resp_set_type(r, "application/json"); httpd_resp_sendstr(r, "{\"error\":{\"code\":\"too_large\",\"message\":\"请求体超过 512 KiB\"}}"); return ESP_OK; }
+    static const char wardrobe[] = "/api/v1/wardrobe";
+    size_t pre = sizeof wardrobe - 1;
+    if (r->content_len > KW_BODY_MAX && !strncmp(r->uri, wardrobe, pre)
+        && (r->uri[pre] == 0 || r->uri[pre] == '/' || r->uri[pre] == '?')) {
+        httpd_resp_set_status(r, "413 Payload Too Large"); httpd_resp_set_type(r, "application/json");
+        httpd_resp_sendstr(r, "{\"error\":{\"code\":\"too_large\",\"message\":\"Wardrobe request too large\"}}"); return ESP_OK;
+    }
     kjob_t *j; kcall_t *c = kjob_new(&j);
     if (!c) { httpd_resp_set_status(r, "503 Service Unavailable"); httpd_resp_set_type(r, "application/json"); httpd_resp_sendstr(r, "{\"error\":{\"code\":\"busy\",\"message\":\"设备内存不足\"}}"); return ESP_OK; }
     snprintf(j->path, sizeof j->path, "%s", r->uri); char *qm = strchr(j->path, '?');

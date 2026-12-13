@@ -79,6 +79,7 @@ static void changed(const char *w)
     if (all || !strcmp(w, "calendar")) calendar_reload();
     if (all || !strcmp(w, "ai")) { kui_ai_remote_reload(); kvui_cfg_changed(); }
     if (!strcmp(w, "speech")) kvui_cfg_changed();
+    if (!strcmp(w, "wardrobe") && KOBI) kobi_set_deco(KOBI, -2);
     if (all) { draw_reload(); chats_reload(); ltm_reload(); }
     if (all || !strcmp(w, "alarms") || !strcmp(w, "stars") || !strcmp(w, "dreams")) {
         const char *top = nav_top_id();

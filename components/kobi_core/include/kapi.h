@@ -148,6 +148,8 @@ void kapi_time_changed(const char *source);                /* 推 time.changed�
 #define KAPI_APP_RECONNECT_S 600
 
 void kapi_init(const kapi_host_t *h);
+/* Selecting a local built-in decoration is also an explicit request to take off the custom layer. */
+bool kapi_wardrobe_use_builtin(void);
 int  kapi_client_count(void);                            /* 已配对手机数（0..4） */
 
 typedef struct {

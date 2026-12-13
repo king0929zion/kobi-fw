@@ -13,6 +13,8 @@ $CC -std=c11 -O2 -g -Wall -Wextra -Werror -Icomponents/kobi_core/include tests/t
 ./build-host/test_kmaze
 $CC -std=c11 -O2 -g -Wall -Wextra -Werror -Icomponents/kobi_core/include tests/test_k2048.c components/kobi_core/src/k2048.c -o build-host/test_k2048
 ./build-host/test_k2048
+$CC -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -g -Wall -Wextra -Wno-misleading-indentation -Icomponents/kobi_core/include -I$CJSON tests/test_wardrobe.c components/kobi_core/src/kwardrobe.c components/kobi_core/src/r3_store.c $CJSON/cJSON.c -o build-host/test_wardrobe
+./build-host/test_wardrobe
 SRCS="tests/test_core.c components/kobi_core/src/settings.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/calc.c components/kobi_core/src/aicfg.c components/kobi_core/src/chatlog.c components/kobi_core/src/pinyin.c components/kobi_core/src/pinyin_data.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c tests/stub_rand.c $CJSON/cJSON.c"
 # -O0 + UBSan（zig cc 默认开启 UB 检查）。注：本沙箱（aarch64 容器）里 zig 优化级别构建的程序启动即 Illegal instruction，与被测代码无关，见 NOTES
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_core/include -I$CJSON $SRCS -lm -lpthread -o build-host/test_core_dbg
@@ -23,7 +25,7 @@ $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_core/include -I$CJSON $R3S
 mkdir -p build-host/r3data
 ./build-host/test_r3_dbg
 # r4.1 验收（评审《Kobi 需要修复与改进》固件侧场景，每个用例名带评审章节号）：进程内驱动真实 kapi，可控时钟 + 单文件写失败注入
-R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r41_logic.c components/kobi_core/src/settings.c components/kobi_core/src/aicfg.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/chatlog.c components/kobi_core/src/calc.c components/kobi_core/src/ktools.c components/kobi_core/src/ktools_exec.c components/kobi_core/src/kenv.c components/kobi_core/src/kbub.c components/kobi_core/src/kprov.c components/kobi_core/src/kr43.c $CJSON/cJSON.c"
+R41SRCS="tests/test_r41.c components/kobi_core/src/kapi.c components/kobi_core/src/kwardrobe.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r41_logic.c components/kobi_core/src/settings.c components/kobi_core/src/aicfg.c components/kobi_core/src/r3_store.c components/kobi_core/src/r3_net.c components/kobi_core/src/r3_life.c components/kobi_core/src/weather.c components/kobi_core/src/aichat.c components/kobi_core/src/chatlog.c components/kobi_core/src/calc.c components/kobi_core/src/ktools.c components/kobi_core/src/ktools_exec.c components/kobi_core/src/kenv.c components/kobi_core/src/kbub.c components/kobi_core/src/kprov.c components/kobi_core/src/kr43.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -DKAPI_TEST -Icomponents/kobi_core/include -I$CJSON $R41SRCS -lm -lpthread -o build-host/test_r41_dbg
 ./build-host/test_r41_dbg > build-host/test_r41.out 2>&1 || { cat build-host/test_r41.out; exit 1; }
 tail -1 build-host/test_r41.out

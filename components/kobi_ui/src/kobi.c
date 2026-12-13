@@ -352,6 +352,7 @@ static void capsule(float w, float h, float *xy, int *n)
 
 /* ---------------- 角色装饰合成（RGB565A8 贴纸 → ARGB8888 画布，双线性采样，非预乘 src-over，无阴影） ---------------- */
 #include "kobi_deco.h"
+#include "kwardrobe.h"
 int kobi_deco_current(kobi_t *k) { return k->deco >= -1 ? k->deco : g_set.deco - 1; }
 void kobi_set_deco(kobi_t *k, int idx) { k->deco = idx; render(k); }
 static inline void deco_px(const kobi_deco_t *d, int x, int y, float *r, float *g, float *b, float *a)
@@ -419,8 +420,18 @@ static void deco_season_anchor(const float *body, unsigned seasonal, float *x, f
 static void deco_draw(kobi_t *k, const float *body, float sx, float sy, float cr, float sr, float px, float lx0, float ly0, int *bb)
 {
     int di = kobi_deco_current(k);
-    if (di < 0 || di >= KOBI_DECO_N) return;
-    const kobi_deco_t *d = &KOBI_DECOS[di];
+    const kobi_deco_t *d;
+    const kw_item_t *item = NULL;
+    const uint8_t *bitmap = k->deco < -1 ? kw_active(&item) : NULL;
+    kobi_deco_t custom;
+    if (bitmap && item) {
+        custom = (kobi_deco_t){ .map = bitmap, .w = KW_SIDE, .h = KW_SIDE, .w_units = item->width,
+                               .ax = .5f, .ay = .5f, .px = item->x, .py = item->y, .rot = item->rotation };
+        d = &custom; di = -1;
+    } else {
+        if (di < 0 || di >= KOBI_DECO_N) return;
+        d = &KOBI_DECOS[di];
+    }
     float anchor_x = d->px, anchor_y = d->py, scale_adjust = 1.f;
     if (di >= KOBI_DECO_BASE)
         deco_season_anchor(body, (unsigned)(di - KOBI_DECO_BASE), &anchor_x, &anchor_y, &scale_adjust);

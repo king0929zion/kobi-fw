@@ -149,6 +149,7 @@ const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
 
 /* One live character preview, three decoration shelves, one persisted decoration ID. */
 #include "kobi_deco.h"
+#include "kwardrobe.h"
 static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7}; /* cercle, galet, nuage, squircle, capsule, goutte */
 static kobi_t *s_dk;
 static lv_obj_t *s_dgrid, *s_dname, *s_dtab[3];
@@ -172,20 +173,23 @@ static int deco_group(int id)
 }
 static void deco_update_selection(void)
 {
+    bool custom = kw_selected() != KW_NONE;
     for (int i = 0; i < s_dn; ++i) {
         lv_obj_t *card = s_dt[i];
-        bool on = g_set.deco == s_dids[i];
+        bool on = !custom && g_set.deco == s_dids[i];
         lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_high, 0);
         lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_highest, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(card, on ? 2 : 0, 0);
         lv_obj_set_style_border_color(card, T.primary, 0);
     }
-    lv_label_set_text(s_dname, g_set.deco ? deco_label(g_set.deco) : st("不戴装饰", "No decoration"));
+    lv_label_set_text(s_dname, custom ? st("自定义装饰", "Custom sticker")
+                      : g_set.deco ? deco_label(g_set.deco) : st("不戴装饰", "No decoration"));
 }
 static void deco_pick(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
-    if (id == g_set.deco) return;
+    if (id == g_set.deco && kw_selected() == KW_NONE) return;
+    if (!kapi_wardrobe_use_builtin()) { kui_toast(st("切换未保存", "Could not save")); return; }
     g_set.deco = id;
     kui_settings_save();
     if (KOBI) kobi_set_deco(KOBI, -2);

@@ -1,6 +1,7 @@
 /* Kobi 设备管理协议 v1 —— 设备端实现（见 kapi.h 与 /workspace/kobi-protocol/API.md）。 */
 #include "kapi.h"
 #include "kobi_deco_catalog.h"
+#include "kwardrobe.h"
 #include "kprov.h"
 #include "kr43.h"
 #include "kenv.h"
@@ -1544,6 +1545,7 @@ static cJSON *caps(void)
     static const char *const QM[] = {"qwen-plus", "qwen-max", "qwen-turbo", "qwen3-235b-a22b"}, *const DM[] = {"deepseek-chat", "deepseek-reasoner"};
     cJSON_AddItemToObject(x, "qwen", cJSON_CreateStringArray(QM, 4)); cJSON_AddItemToObject(x, "deepseek", cJSON_CreateStringArray(DM, 2));
     cJSON *ft = cJSON_AddObjectToObject(o, "features");
+    cJSON_AddBoolToObject(ft, "wardrobe", true);
     cJSON_AddBoolToObject(ft, "wake", true); cJSON_AddBoolToObject(ft, "realtime", !H->deepseek_speech_only); cJSON_AddBoolToObject(ft, "ota", H->ota_begin != NULL);
     cJSON_AddBoolToObject(ft, "sd", true); cJSON_AddBoolToObject(ft, "bt", true); cJSON_AddBoolToObject(ft, "battery", false); cJSON_AddBoolToObject(ft, "mdns", true);
     if (s_v12) { cJSON_AddBoolToObject(ft, "tools", true); cJSON_AddBoolToObject(ft, "env", kenv_state() != KENV_MISSING); cJSON_AddBoolToObject(ft, "bubbles", true); cJSON_AddBoolToObject(ft, "providers", true);
@@ -1710,6 +1712,7 @@ bool kapi_path_offthread(const char *path) { return path && !strcmp(path, "/api/
 #include "kapi_r42.inc"
 #include "kapi_r43.inc"
 #include "kapi_r432.inc"
+#include "kapi_wardrobe.inc"
 static void route(const kapi_req_t *rq, kapi_resp_t *rs)
 {
     const char *p = rq->path, *r;
@@ -1748,6 +1751,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
           if ((pv == 0 || s_cli_rt[s_cur] - pv >= KAPI_APP_RECONNECT_S) && H->app_connected) H->app_connected(); }
         SK = s_cli[s_cur].seal;
     }
+    if (route_wardrobe(rq, rs, p)) return;
     if (route_r432(rq, rs, p)) return;
     if (route_r43(rq, rs, p)) return;
     if (route_r42(rq, rs, p, SK)) return;
@@ -2365,6 +2369,7 @@ void kapi_handle(const kapi_req_t *rq, kapi_resp_t *rs)
 void kapi_init(const kapi_host_t *h)
 {
     H = h;
+    kw_init(h->data_dir ? h->data_dir() : NULL);
     { uint8_t r[4]; kapi_rand(r, 4); snprintf(s_boot, sizeof s_boot, "%02x%02x%02x%02x", r[0], r[1], r[2], r[3]); }
     memset(s_tk, 0, sizeof s_tk); s_tkn = 0; s_pwin_exp = 0; s_lock_until = 0; memset(s_gfail, 0, sizeof s_gfail); s_last_tick_ts = 0;
     rs_recover();

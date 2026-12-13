@@ -137,6 +137,7 @@ static bool has_event(uint32_t since, const char *type, const char *k, const cha
 }
 
 #include "ktools.h"
+#include "kwardrobe.h"
 #include "kprov.h"
 #include "kbub.h"
 #include "kenv.h"
@@ -779,11 +780,59 @@ static void t_env(void)
     for (int i = 0; i < 240; i++) { kenv_sample(); E_now += 30; } CHECK(E_alerts == 1, "2 小时内不重复");
 }
 
+static void t_wardrobe(void)
+{
+    CASE("衣橱：配对鉴权、严格接口、上传下载、激活停用、事务失败、重启与撤销");
+    const char *root = "/api/v1/wardrobe", *item = "/api/v1/wardrobe/items/0", *active = "/api/v1/wardrobe/active";
+    cJSON *o = NULL;
+    fresh("wardrobe"); g_now = T0;
+    CHECK(J13("GET", root, NULL, NULL) == 401 && J13("GET", item, NULL, NULL) == 401, "匿名无法读列表和图片");
+    CHECK(J13("PUT", active, "{\"slot\":null}", NULL) == 401, "匿名无法写");
+    CHECK(kapi_internal("GET", root, NULL, NULL, &o) == 403, "不向 AI 内部路由开放素材"); cJSON_Delete(o);
+    CHECK(pair("wardrobe-owner"), "配对");
+    CHECK(J13("GET", "/api/v1/capabilities", NULL, &o) == 200
+          && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "wardrobe")), "能力提示"); cJSON_Delete(o);
+    CHECK(J13("GET", root, NULL, &o) == 200 && cJSON_IsNull(cJSON_GetObjectItem(o, "active"))
+          && cJSON_IsArray(cJSON_GetObjectItem(o, "items")), "空衣橱"); cJSON_Delete(o);
+    CHECK(J13("GET", item, NULL, NULL) == 404 && J13("GET", "/api/v1/wardrobe/items/6", NULL, NULL) == 404, "空槽和越界槽均 404");
+    CHECK(J13("POST", item, NULL, NULL) == 405 && J13("PUT", active, "{\"slot\":true}", NULL) == 400, "拒绝不支持方法、布尔值");
+    CHECK(J13("PUT", active, "{\"slot\":{\"slot\":0}}", NULL) == 400 && J13("PUT", active, "{\"slot\":null}{}", NULL) == 400, "拒绝嵌套 JSON/尾数据");
+    CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 404, "未上传不能激活");
+    char *body = malloc(KW_BODY_MAX), *enc = malloc(KW_B64_CHARS+1);
+    uint8_t *raw = malloc(KW_BMP_BYTES);
+    CHECK(body && enc && raw, "测试内存"); if (!body || !enc || !raw) { free(body); free(enc); free(raw); return; }
+    for (int x = 0; x < KW_BMP_BYTES; x++) raw[x] = (uint8_t)x;
+    CHECK(kc_b64enc(raw, KW_BMP_BYTES, enc, KW_B64_CHARS+1, false) == KW_B64_CHARS, "标准 base64");
+    snprintf(body, KW_BODY_MAX, "{\"name\":\"冬青\\u0000夹\",\"x\":-110,\"y\":-125,\"width\":160,\"rotation\":-180,\"bitmap\":\"%s\"}", enc);
+    CHECK(J13("PUT", item, body, NULL) == 400, "拒绝内嵌 NUL 字");
+    snprintf(body, KW_BODY_MAX, "{\"name\":\"冬青夹\",\"x\":-111,\"y\":-125,\"width\":160,\"rotation\":-180,\"bitmap\":\"%s\"}", enc);
+    CHECK(J13("PUT", item, body, NULL) == 400, "拒绝越界坐标");
+    snprintf(body, KW_BODY_MAX, "{\"name\":\"冬青夹\",\"x\":-110,\"y\":-125,\"width\":160,\"rotation\":-180,\"bitmap\":\"%s\"}", enc);
+    CHECK(J13("PUT", item, body, &o) == 200 && cJSON_IsNull(cJSON_GetObjectItem(o, "active"))
+          && cJSON_GetArraySize(cJSON_GetObjectItem(o, "items")) == 1, "上传不自动激活"); cJSON_Delete(o);
+    CHECK(J13("GET", item, NULL, &o) == 200 && sget(o, "bitmap") && !strcmp(sget(o,"bitmap"), enc)
+          && !strcmp(sget(o, "name"), "冬青夹") && nget(o, "y") == -125 && !cJSON_GetObjectItem(o, "slot"), "单项读取元数据/像素字节一致"); cJSON_Delete(o);
+    CHECK(J13("PUT", active, "{\"slot\":0}", &o) == 200 && cJSON_IsNumber(cJSON_GetObjectItem(o, "active"))
+          && nget(o, "active") == 0 && !cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(o,"items"),0), "bitmap"), "选中 0；列表不含图片"); cJSON_Delete(o);
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"kobi\":{\"deco\":9}}", NULL) == 200 && kw_selected() == 0, "更新内置装饰不让自定义意外下线");
+    kfs_fail_match = "wardrobe.bin";
+    CHECK(J13("DELETE", item, NULL, NULL) == 507 && kw_selected() == 0 && kw_item(0), "删除事务失败不能丢选项或素材");
+    kfs_fail_match = NULL;
+    kapi_init(&HOST);
+    CHECK(J13("GET", root, NULL, &o) == 200 && nget(o,"active") == 0 && kw_active(NULL), "重启读回活动贴图"); cJSON_Delete(o);
+    CHECK(J13("PUT", active, "{\"slot\":null}", NULL) == 200 && kw_selected() == KW_NONE && kw_item(0), "取下不删除");
+    CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && kapi_wardrobe_use_builtin() && kw_item(0) && !kw_active(NULL), "选择机身自带装饰保留自定义素材");
+    CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && J13("DELETE", item, NULL, &o) == 200
+          && cJSON_IsNull(cJSON_GetObjectItem(o, "active")) && cJSON_GetArraySize(cJSON_GetObjectItem(o,"items")) == 0, "删除活动项原子恢复内置"); cJSON_Delete(o);
+    CHECK(J13("DELETE", "/api/v1/pair", NULL, NULL) == 200 && J13("GET", root, NULL, NULL) == 401, "撤销令牌即失去衣橱访问");
+    free(body); free(enc); free(raw);
+}
+
 int main(void)
 {
     tz("CST-8"); srand(42);
     if (system("mkdir -p build-host/r42")) {}
-    t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_board_phone_voice(); t_bubble(); t_env();
+    t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_board_phone_voice(); t_bubble(); t_env(); t_wardrobe();
     printf("r4.2 验收：通过 %d 项，失败 %d 项\n", passes, fails);
     return fails ? 1 : 0;
 }
