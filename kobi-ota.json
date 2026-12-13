@@ -1,18 +1,19 @@
 {
  "sigv": 2,
  "board": "esp32c5-touch-lcd-2.8",
- "version": "r4.3.5",
+ "version": "r4.3.7",
  "secureVersion": 1,
- "channel": "stable",
+ "channel": "preview",
  "ptab": "kobi-pt-r431",
- "size": 4187248,
- "sha256": "2aa5f4d2042d0718bfda8fc398d1dd27c55b7b38da66db6ac1ff23b329d52d2f",
- "url": "https://raw.githubusercontent.com/king0929zion/kobi-fw/ota/r4.3.5/kobi_os_fw.bin",
+ "size": 4197072,
+ "sha256": "e149b6317bada1d1b55fc066c30482c637571c3fd5e2766b4ba135f450f8e178",
+ "url": "https://raw.githubusercontent.com/king0929zion/kobi-fw/7689e1e2abe7a1af3b426eb50ed5456c1cf6851d/r4.3.7/kobi_os_fw.bin",
+ "notes": "全屏重力迷宫：三关可选，不计时。预发布，首次游玩需校准。",
  "sigs": [
   {
    "alg": "rsa-pss-3072",
    "kid": "5992bff34543d6ed",
-   "sig": "TMEHAbovY8Dj+D1gjO4dWDvD2ERazrw7OelRYHUibwZvQyiqw5tqZsZoBFs6OXu8daDqP1tv+w5n7Oy3k59uQPYyzhLexeSZLUXVnriIC4CwwAmL5KhKHMeqLLxykqnzTDCNO4UIwKuzxjecUStboC93rAr+fGHaPUvLGoNek7SDenlnhjmh8c6Xrc1RRXmrLYJsUh1UUPKFPUU1qCtpBndP9xCFIq2I+z79eUVr2vQwLQdr05fB+JDS1D1YQYuaIJShHFpgGiwN4N3k5ZXfX/Gyi0Syyp2t3QNkCrwRDlgpMQHzc1i/x5tVRi+E9viiScNTdjpAepLV+b9tpATNE0w06mcle8i9rFUfkqo8iyvMEI2dvZluEwvsf9+uZEhtoC2nkwifXDWXsClEjp9A7m3OWQV+W94fvGuQnhBn/iSQHyeI0keEjcB2rYGqmipj0+Ic4jyYX5cnQbkahCIvgg+BPnXU2nnnfYWh7+HbF2UJ+NyqEC/WHfntOS3F1C+L"
+   "sig": "4qSAu1F8cJXFzjmDsfk2Fqe2XcqD0UBcd4wwpvUazYZ4UwGnua2rPKg9G2g8vJgYyNs/wbWCj1dximI7vi8osUgOlFKVC1yPubvUe7AEhlo75dQfRjAsNqAHW2gU2aZXWSVSqELQZHlFQEF9rbJ/Z2dFz6/suh5uylWw5WH8XvPSCS92FzZTkjekEWWi8LJ2LYEsL3PGGykBv8lpSjgW/tSjNcfEFVoMjqGoYmK252+IF1caRi0zzttdSMwu5BlWCibsLAGM4awyUWgnfk4LUp0ld9qX62edl4WDnrbLoxiNWPD2V3gVtgNwu31BVS6aE7YWF8nIj0fSBNrEdWZnFh7PECwQJwwfcS5e2pVnAVGsORGfR5VijyQLbbUYqacnWLbrIvgSUFm238YHy9wDmAHwYFuYBDnoKdZcuZ9BoCdcMfrYol84MQfrg9NPUSF9R+P46vMbGxxVZ8uB5j49vAsf5dNJqaZL14NNsvwlZGGUKQBX/WVtRrDa3he0HT9o"
   }
  ]
 }
