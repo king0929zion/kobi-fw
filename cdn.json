@@ -1,19 +1,19 @@
 {
  "sigv": 2,
  "board": "esp32c5-touch-lcd-2.8",
- "version": "r4.3.9",
+ "version": "r4.3.10",
  "secureVersion": 1,
  "channel": "preview",
  "ptab": "kobi-pt-r431",
- "size": 4209024,
- "sha256": "18b7d9d431d243dfc811c6eef82dcd1ae1e81e175f892a29c098b95ae26ba598",
- "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@c1d83f4f059f99a573249f583ab7553b92b11604/r4.3.9/kobi_os_fw.bin",
- "notes": "新增2048、九关重力迷宫，恢复Bento主设置，修复删除键并细化语音错误。",
+ "size": 4265648,
+ "sha256": "d56c5150f31403dbdc08510bd86379518c8eb8f9bee1e3cdcbcc6a1f98ca6122",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@dfee3e8664543f2d45d81b9df5641f9fe43565e7/r4.3.10/kobi_os_fw.bin",
+ "notes": "语音传输稳定性、重力迷宫物理和角色节日装饰。",
  "sigs": [
   {
    "alg": "rsa-pss-3072",
    "kid": "5992bff34543d6ed",
-   "sig": "WuGqPxLbEU+33fiWle6KP2OR3d4ZNsHeRIKGEzVbpeJVOD0up6gX0bq2l6P/6u0mhgpa6tTEuhrIFdxE8u4ZD9G5PupdILxUnc75d3craXBAFdKe2HWBIm8CNiAOGYJI5IlLSEkxS46XX+0rtfpHe8koHhhmyKRHcCsnlmkWWU1FnBNWhydZjhIr7WezMk2xZhH/jZviXCdXWHDbovo4z3QY6Vcp2n5YtAjgB24mV9ugipcQ1doXe7oU7KDl8+9aJQDtY4/PY2wC1nQivJQ4itxgEKhdqzQ7xKO0qlJeGmuSPlhVk5/Dwxv8bNbsr4M6gZAkbXSdN7lDTyWm0cew6X9+u7JmIevoZZ6zYvOgBK+1ID8BiY7JHa4NFzG+FwdRhUlWS7rxdh10KI1wv+4KD5gZTCD8g+8LXdSCXHdMjIR41SkIZi72fjIVtiy/iKLdpm0XarbtScMkof7Vxo/6RTupWbjCr1XtyXMbmwWevPA87o/aXAd2spTimjnW4E9q"
+   "sig": "g4cKQwzdYxAS1r4tb1TYYgYTMoNX4DWHtTzmeY0v2UzORsMEPKN5knNpNueZhpdal+SBP8KE0JcORSsSsPFncesVBifMu0G+dr3zcmWC4sDewbHp7XPM5uxVDFZer0D3zBkv9Gl/FzvpjHsPeBzUVjEYlFTc+227WULh3be41ar6ZlAAv3nr4sOv6VWigbeIcSr5Qjn6eyLND+9yHpJi4pRE/qYL9otHnsRQp3YRgToi/asSeTphg3yIyj9M5BzTmkayB1xAbSMkfuKnpA/UxgRZtJ95Lm6V6wCK5ufDBcX/CfDfpgNtT0uZIfPQJGPbzVnx4Q6IFeX8sKW8dwcSXvqDZMQPi6HnAfvkG3PaNGh/Wnbb91HUTod+foy9Nt8rXtyNdBqjdYE5ZyvJH2Oa1RvmNctQpUOEX/M0yXRkrTVCZXLzQ4Rb2VHGQXj4qiGG4UOqDZlTS8ZTn20eUgEVzyZu+ZBrWgWecHJg50zYt72yT1MG4llkkn7es60b8eZq"
   }
  ]
 }
