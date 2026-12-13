@@ -418,7 +418,7 @@ def main():
     open(LOG, 'w').close()
     s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(('127.0.0.1', port)); s.listen(16)
-    print('READY', port, flush=True)
+    print('READY', s.getsockname()[1], flush=True)
     while True:
         c, _ = s.accept()
         threading.Thread(target=client, args=(c,), daemon=True).start()

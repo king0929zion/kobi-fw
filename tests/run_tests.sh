@@ -47,16 +47,22 @@ tail -1 build-host/test_r43_api.out
 # r4 语音：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景
 VSRCS="components/kobi_core/src/aicfg.c components/kobi_core/src/kprov.c components/kobi_core/src/kapi_crypto.c components/kobi_core/src/r3_store.c tests/stub_rand.c tests/test_voice.c tests/kv_port_posix.c components/kobi_voice/src/kv_util.c components/kobi_voice/src/kv_net.c components/kobi_voice/src/kv_proto.c components/kobi_voice/src/kv_pipe.c components/kobi_voice/src/kv_i18n.c $CJSON/cJSON.c"
 $CC -O0 -g -Wall -Wno-unused-result -Icomponents/kobi_voice/include -Icomponents/kobi_core/include -I$CJSON $VSRCS -lm -lpthread -o build-host/test_voice_dbg
-VPORT=${KV_MOCK_PORT:-18765}
-VLOG=/tmp/kvmock.log
-rm -f "$VLOG"
+VPORT=${KV_MOCK_PORT:-0}
+VLOG=$(mktemp "${TMPDIR:-/tmp}/kobi-voice.XXXXXXXX")
 PY=${PYTHON:-python3}
-$PY tests/mock_voice_server.py $VPORT $VLOG > build-host/mock_voice.out 2>&1 &
+$PY tests/mock_voice_server.py "$VPORT" "$VLOG" > build-host/mock_voice.out 2>&1 &
 MOCK=$!
-trap 'kill $MOCK 2>/dev/null || true' EXIT   # r4.0：set -e 下 trap 里 kill 失败会让整个脚本退出 1（全部通过也报失败）
-i=0; while [ $i -lt 50 ] && ! grep -q READY build-host/mock_voice.out 2>/dev/null; do sleep 0.1; i=$((i+1)); done
-./build-host/test_voice_dbg $VPORT
-kill $MOCK 2>/dev/null || true
+cleanup_voice() { kill "$MOCK" 2>/dev/null || true; rm -f "$VLOG"; }
+trap cleanup_voice EXIT
+i=0; while [ "$i" -lt 50 ] && ! grep -q '^READY ' build-host/mock_voice.out; do
+    kill -0 "$MOCK" 2>/dev/null || { cat build-host/mock_voice.out; exit 1; }
+    sleep 0.1; i=$((i+1))
+done
+VPORT=$(awk '/^READY [0-9]+$/ {print $2; exit}' build-host/mock_voice.out)
+[ -n "$VPORT" ] || { cat build-host/mock_voice.out; exit 1; }
+./build-host/test_voice_dbg "$VPORT" "$VLOG"
+cleanup_voice
+trap - EXIT
 # r4.0 设备管理协议：主机单测 + 三方一致性（mock / 主机 kapi / 模拟器）+ 模拟器端到端
 sh tests/run_api.sh
 # r4.2 正式 OTA（kota：签名正确/错误/降级/HTTP/分区表/哈希/回滚）+ 资源分区 KRES（缺失/损坏/截断/不完整降级）
