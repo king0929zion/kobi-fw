@@ -13,16 +13,16 @@ enum { CAL = 0, TILT = 1 };
 static unsigned selected_level;
 
 static struct {
-    lv_obj_t *root, *board, *ball, *levels, *overlay, *cal_text, *cal_btn;
+    lv_obj_t *root, *board, *ball, *paint, *levels, *overlay, *cal_text, *cal_btn;
     lv_obj_t *menu, *menu_grid, *menu_status, *menu_prev, *menu_next;
     unsigned menu_page;
     lv_timer_t *timer;
     km_game g;
     km_cal cal;
-    km_vec poses[3], sum, lo, hi;
-    uint32_t last, sample_at;
+    km_vec poses[3], sum, lo, hi, paint_dir;
+    uint32_t last, sample_at, flash_at;
     int mode, stage, n, missed, settle, px, py;
-    bool sampling, stream, was_visible;
+    bool sampling, stream, was_visible, flash;
 } S;
 
 static lv_obj_t *shape(lv_obj_t *p, int x, int y, int w, int h, int radius, lv_color_t c)
@@ -55,6 +55,38 @@ static void ball_draw(void)
     if (x != S.px || y != S.py) { S.px = x; S.py = y; lv_obj_set_pos(S.ball, x, y); }
 }
 
+/* A painted dot rotates with actual ball displacement (no fake time-based
+ * motion). There is only one extra small LVGL object and no redraw of the maze. */
+static void roll_paint(float dx, float dy)
+{
+    float length2 = dx*dx + dy*dy;
+    if (length2 < .000002f) return;
+    float length = sqrtf(length2), ux=-dy/length, uy=dx/length;
+    float angle=length/KM_BALL_R, sn=sinf(angle), cs=cosf(angle);
+    km_vec p=S.paint_dir;
+    float along=(ux*p.x+uy*p.y)*(1.f-cs);
+    S.paint_dir=(km_vec){p.x*cs+uy*p.z*sn+ux*along,
+                         p.y*cs-ux*p.z*sn+uy*along,
+                         p.z*cs+(ux*p.y-uy*p.x)*sn};
+    visible(S.paint,S.paint_dir.z > .06f);
+    if (S.paint_dir.z > .06f) {
+        int x=5+(int)lroundf(4.2f*S.paint_dir.x);
+        int y=5+(int)lroundf(4.2f*S.paint_dir.y);
+        lv_obj_set_pos(S.paint,x,y);
+    }
+}
+static void impact_feedback(uint32_t now)
+{
+    if (S.g.impact > 2.8f) {
+        S.flash_at=now;
+        if (!S.flash) lv_obj_set_style_bg_color(S.ball,lv_color_mix(T.on_primary,T.primary,58),0);
+        S.flash=true;
+    } else if (S.flash && now-S.flash_at >= 85) {
+        S.flash=false;
+        lv_obj_set_style_bg_color(S.ball,T.primary,0);
+    }
+}
+
 static void draw_board(void)
 {
     lv_obj_clean(S.board);
@@ -76,7 +108,9 @@ static void draw_board(void)
     lv_obj_set_style_border_width(goal, 1, 0);
     shape(S.board, gx-2, gy-2, 5, 5, LV_RADIUS_CIRCLE, T.on_tertiary_c);
     S.ball = shape(S.board, 0, 0, 12, 12, LV_RADIUS_CIRCLE, T.primary);
-    shape(S.ball, 3, 2, 3, 3, LV_RADIUS_CIRCLE, T.on_primary);
+    S.paint=shape(S.ball,3,2,3,3,LV_RADIUS_CIRCLE,T.on_primary);
+    S.paint_dir=(km_vec){-.46f,-.55f,.697f};
+    S.flash=false;
     S.px = S.py = -1;
     ball_draw();
 }
@@ -307,6 +341,7 @@ static void tick(lv_timer_t *t)
     bool ok = hal_imu_stream_latest(&v.x, &v.y, &v.z) && km_pose_ok(v);
     if (!ok) {
         km_stop(&S.g);
+        impact_feedback(now);
         if (S.missed < 40 && ++S.missed == 40) {
             if (S.mode == CAL) calibration_prompt("未读到体感，请再试一次");
             else kui_toast("未读到体感，已暂停");
@@ -326,8 +361,11 @@ static void tick(lv_timer_t *t)
         return;
     }
     if (fabsf(x) + fabsf(y) > .13f) kui_user_activity();
+    float before_x=S.g.x, before_y=S.g.y;
     km_step(&S.g, x, y, dt);
     ball_draw();
+    roll_paint(S.g.x-before_x,S.g.y-before_y);
+    impact_feedback(now);
     if (S.g.won) {
         stream(false);
         lv_obj_set_style_bg_color(S.ball, T.on_tertiary_c, 0);
@@ -378,8 +416,10 @@ const kui_page_def_t PAGE_MAZE = {"maze", create, destroy, false};
 #ifdef KOBI_SIM
 void maze_sim_state(void)
 {
-    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d selectorPage=%u\n",
+    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d selectorPage=%u vx=%.3f vy=%.3f impact=%.3f paintX=%d paintY=%d paint=%d flash=%d\n",
         S.root != NULL, S.g.level, S.mode, S.stage, S.sampling, S.g.x, S.g.y, S.g.won, S.stream,
-        S.menu ? S.menu_page + 1 : 0);
+        S.menu ? S.menu_page + 1 : 0, S.g.vx, S.g.vy, S.g.impact,
+        S.paint ? (int)lv_obj_get_x(S.paint) : 0, S.paint ? (int)lv_obj_get_y(S.paint) : 0,
+        S.paint && !lv_obj_has_flag(S.paint,LV_OBJ_FLAG_HIDDEN),S.flash);
 }
 #endif

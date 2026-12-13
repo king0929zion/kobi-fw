@@ -43,7 +43,13 @@ mazestate
 mazeimu 0 0 1
 wait 225
 mazeimu 0 0.58 0.815
-wait 1200
+wait 168
+mazestate
+shot rolling
+wait 364
+mazestate
+shot wall-impact
+wait 668
 mazestate
 mazeimu off
 wait 410
@@ -128,14 +134,18 @@ assert result.returncode == 0, result.stderr
 rows = []
 for ln in result.stdout.splitlines():
     if ln.startswith('MAZE '):
-        rows.append(dict(re.findall(r'(\w+)=([\d.]+)', ln)))
-assert len(rows)==18, rows
-(initial, pose1, pose2, calibrated, against, loss, menu, first, middle, themed,
+        rows.append(dict(re.findall(r'(\w+)=(-?[\d.]+)', ln)))
+assert len(rows)==20, rows
+(initial, pose1, pose2, calibrated, rolling, impact, against, loss, menu, first, middle, themed,
  second_page, blank, last, last_marker, dismissed, first_again, level2, closed) = rows
 assert initial['live']=='1' and initial['mode']=='0'
 assert pose1['stage']=='1' and pose2['stage']=='2'
 assert calibrated['mode']=='1' and calibrated['stream']=='1'
+assert float(rolling['x']) > 1.7 and float(rolling['vx']) > 2.5
+assert rolling['paint'] == '1' and rolling['paintX'] != calibrated['paintX'], rolling
+assert float(impact['impact']) > 4.0 and float(impact['vx']) < 0 and impact['flash']=='1', impact
 assert 3.6 < float(against['x']) < 3.74 and abs(float(against['y'])-1.5)<.03
+assert float(against['vx']) == 0.0 and against['flash']=='0'
 assert loss['x']==against['x'] and loss['y']==against['y']
 assert menu['stream']=='0' and menu['selectorPage']=='1'
 assert first['level']=='0' and first['selectorPage']=='0' and float(first['x'])==1.5, first

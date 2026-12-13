@@ -108,30 +108,73 @@ static float speed_at(float tilt)
     return g.vx;
 }
 
+static km_game test_ball(float x, float y)
+{
+    return (km_game){.x=x,.y=y,.gx=-4,.gy=-4,.level=0};
+}
+
 static void test_tuning(void)
 {
     float moderate = speed_at(.25f), firm = speed_at(.45f);
-    /* Compared with the old measured speeds at 960 ms of 3.18 / 5.72 cells/s. */
-    assert(moderate > 3.86f && moderate < 4.0f);
-    assert(firm > 6.99f && firm < 7.15f);
+    /* r4.3.9: 3.92 and 7.05 at 960 ms. More control at small tilt, without slowing hard tilts. */
+    assert(moderate > 3.67f && moderate < 3.80f);
+    assert(firm > 7.52f && firm < 7.68f);
     printf("Tilt 0.25g / 0.45g: %.2f / %.2f cells/s\n", moderate, firm);
 
-    km_game wall;
-    km_start(&wall,0);
-    wall.x=3.6f; wall.vx=7.8f; wall.ax=.65f;
-    km_step(&wall,.65f,0,30000);
+    km_game wall = test_ball(3.6f,1.5f);
+    wall.vx=7.8f; wall.ax=.65f;
+    km_step(&wall,.65f,0,18);
     clear_ball(&wall);
-    assert(wall.x>3.71f && wall.x<3.721f && wall.vx==0.f);
-    km_game corner;
-    km_start(&corner,0);
-    corner.x=3.32f; corner.y=1.6f; corner.vx=7.8f; corner.vy=7.8f;
-    corner.ax=corner.ay=.65f;
-    for (unsigned i=0; i<100; ++i) {
-        km_step(&corner,.65f,.65f, i % 3 ? 6 : 30000);
-        clear_ball(&corner);
-        assert(corner.y<=7.721f);
-        if (corner.y < 7.f) assert(corner.x<=3.721f);
+    assert(wall.x>3.718f && wall.x<=3.72f && wall.vx < -1.4f && wall.vx > -1.7f && wall.impact > 7.6f);
+    printf("Hard head-on wall: rebound %.2f cells/s (previous 0.00)\n",wall.vx);
+    for (unsigned i=0; i<280; ++i) { km_step(&wall,.65f,0,60000); clear_ball(&wall); }
+    assert(wall.x > 3.718f && wall.x <= 3.72f && fabsf(wall.vx) < .01f);
+
+    km_game gentle=test_ball(3.7188f,1.5f);
+    gentle.vx=.34f;
+    km_step(&gentle,0,0,6);
+    clear_ball(&gentle);
+    assert(gentle.vx==0.f && gentle.x<3.72f && gentle.impact < .35f);
+
+    km_game corner = test_ball(3.25f,1.7f);
+    corner.vx=-3.f; corner.vy=5.5f;
+    for (unsigned i=0; i<10; ++i) { km_step(&corner,-.32f,.33f,12); clear_ball(&corner); }
+    assert(corner.x>3.28f && corner.y>1.87f && corner.vy>1.2f);
+    printf("Convex corner: %.2f cells/s down the bend after 120 ms (previous 0.00, stuck)\n",corner.vy);
+
+    km_game seam=test_ball(7.4f,7.7198f);
+    for (unsigned i=0; i<60; ++i) { km_step(&seam,.36f,.36f,8); clear_ball(&seam); }
+    assert(seam.x>8.54f && seam.vx>4.4f && seam.y>7.718f && fabsf(seam.vy)<.08f);
+
+    km_game axis=test_ball(8.8f,7.5f), diagonal=axis;
+    for (unsigned i=0; i<26; ++i) {
+        km_step(&axis,.44f,0,6); km_step(&diagonal,.44f*.70710678f,.44f*.70710678f,6);
+        clear_ball(&axis); clear_ball(&diagonal);
     }
+    assert(fabsf(hypotf(diagonal.vx,diagonal.vy)-axis.vx)<.0001f);
+    diagonal=test_ball(8.8f,7.5f); diagonal.vx=diagonal.vy=7.8f;
+    km_step(&diagonal,.65f,.65f,6); clear_ball(&diagonal);
+    assert(fabsf(hypotf(diagonal.vx,diagonal.vy)-8.25f)<.0001f);
+    puts("Diagonal cap: 8.25 cells/s total (previous per-axis cap allowed 11.03)");
+}
+
+static void test_settling(void)
+{
+    km_game g=test_ball(8.8f,7.5f);
+    g.vx=3.2f;
+    for (unsigned i=0; i<200; ++i) { km_step(&g,0,0,6); clear_ball(&g); }
+    assert(g.vx==0.f && g.x>9.56f && g.x<9.70f);
+    float x=g.x;
+    unsigned seed=24031;
+    for (unsigned j=0; j<2400; ++j) {
+        seed=seed*1664525u+1013904223u;
+        float a=(int)((seed>>13)%69)-34;
+        seed=seed*1664525u+1013904223u;
+        float b=(int)((seed>>13)%69)-34;
+        km_step(&g,.001f*a,.001f*b,25);
+    }
+    assert(g.x==x && g.y==7.5f && g.vx==0.f && g.vy==0.f);
+    puts("Flat coast: full stop by 1.2s; no drift during 60s near-neutral jitter.");
 }
 int main(void)
 {
@@ -142,12 +185,17 @@ int main(void)
     km_project(&c,f,&x,&y); assert(fabsf(x)+fabsf(y)<.001f);
     km_project(&c,r,&x,&y); assert(x>.43f && fabsf(y)<.01f);
     km_project(&c,d,&x,&y); assert(y>.51f && fabsf(x)<.01f);
+    km_project(&c,(km_vec){0,.44f*1.12f,.898f*1.12f},&x,&y);
+    assert(fabsf(x-.44f)<.001f && fabsf(y)<.001f);
+    km_project(&c,(km_vec){0,.5f,.8660254f},&x,&y);
+    assert(fabsf(x-.5f)<.0001f && fabsf(y)<.0001f); /* 30-degree input -> sin(30)=0.5 */
     assert(!km_calibrate(&c,f,f,d) && !km_calibrate(&c,f,r,r));
     assert(!km_pose_ok((km_vec){NAN,0,1}) && !km_pose_ok((km_vec){0,0,0}));
     assert(km_calibrate(&c,f,(km_vec){0,-.44f,.898f},(km_vec){.52f,0,.854f}));
     km_project(&c,(km_vec){0,-.44f,.898f},&x,&y);
     assert(x>.43f && fabsf(y)<.01f);
     test_tuning();
+    test_settling();
     test_unique_layouts();
     assert(layout_hash(0)==0xd2cd2c05u && layout_hash(1)==0x4ef4fc99u && layout_hash(2)==0xd4f47a3du);
     int last = 0, last_turns = 0;

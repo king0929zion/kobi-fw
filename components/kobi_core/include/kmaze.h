@@ -9,6 +9,7 @@ typedef struct { float x, y, z; } km_vec;
 typedef struct { km_vec flat, right, down; } km_cal;
 typedef struct {
     float x, y, vx, vy, ax, ay, gx, gy;
+    float impact;       /* Peak wall-normal approach speed in the last frame, cells/s. */
     unsigned level;
     bool won;
 } km_game;
