@@ -133,11 +133,17 @@ with tempfile.TemporaryDirectory(prefix='kobi-sim-wardrobe-') as data:
         req('PUT', path+'/active', {'slot': None, 'ifRev':before}, expect=409)
         req('DELETE', path+f'/items/0?ifRev={before}', expect=409)
         req('GET', '/__sim/page?id=deco')
-        menu = screenshot('board-settings')
-        req('GET', '/__sim/tap?v=160,64')  # local Daily / None: custom removed, image retained
+        menu = screenshot('board-settings')  # active hand-drawn piece opens its shelf
+        req('GET', '/__sim/tap?v=159,20')  # Daily
+        req('GET', '/__sim/tap?v=160,64')  # daily None: do not erase the drawing
         assert req('GET', path)['active'] is None
         assert req('GET', path+'/items/0') == item
-        reboot_rev = req('PUT', path+'/active', {'slot':0})['rev']
+        req('GET', '/__sim/tap?v=294,20')  # Hand-drawn, same wardrobe
+        req('GET', '/__sim/tap?v=170,66')  # rewear the actual synced piece on the device
+        on_board = req('GET', path)
+        assert on_board['active'] == 0
+        assert req('GET', path+'/items/0') == item
+        reboot_rev = on_board['rev']
         samples.append(('On-device decorations', menu))
     finally: stop(sim)
 
