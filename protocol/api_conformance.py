@@ -6,6 +6,8 @@
 import base64, hashlib, json, os, socket, struct, sys, time, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ks1, spec
+DS_ONLY = os.getenv("KOBI_DEEPSEEK_ONLY") == "1"
+SPEECH_IDS = ["deepseek"] if DS_ONLY else ["dashscope","openai","volc","deepseek"]
 
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8787"
@@ -122,10 +124,10 @@ def v12():
     # §1 能力（旧客户端看不到新能力与新预设）
     st, j = r("GET", "/api/v1/capabilities")
     step("1.2 capabilities features", st, j, 200, lambda j: all(j["features"].get(k) is True for k in ("tools", "bubbles", "providers", "diag")) and isinstance(j["features"].get("env"), bool) and isinstance(j["features"].get("otaPull"), bool))
-    step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == ["dashscope", "openai", "volc", "deepseek"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
+    step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == SPEECH_IDS and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
     st, j = req("GET", "/api/v1/capabilities")
     step("旧客户端 capabilities 不含 1.2", st, j, 200, lambda j: "tools" not in j["features"] and "bubble.freq" not in j["enums"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""])
-    st, j = r("GET", "/api/v1/info"); step("info fw r4.3.4", st, j, 200, lambda j: j["fw"] == "r4.3.4")
+    st, j = r("GET", "/api/v1/info"); step("info fw r4.3.5", st, j, 200, lambda j: j["fw"] == "r4.3.5")
     # §6.1 设置
     d12 = spec.default_settings(True)
     st, j = r("GET", "/api/v1/settings")
@@ -191,7 +193,7 @@ def v12():
     # §4 供应商（Key 只回掩码）
     KEY = "sk-test-conformance-zhipu-7f3a"
     st, j = r("GET", "/api/v1/providers"); step("providers 预设", st, j, 200, lambda j: {p["id"] for p in j["presets"]["llm"]} == set(spec.AI_PRESETS + spec.AI_PRESETS12) and len(j["presets"]["llm"]) == 11
-         and [p["id"] for p in j["presets"]["asr"]] == ["dashscope", "openai", "volc", "deepseek"] and j["llm"]["active"] == "")
+         and [p["id"] for p in j["presets"]["asr"]] == SPEECH_IDS and j["llm"]["active"] == "")
     st, j = r("PUT", "/api/v1/providers/llm/nope", {"model": "m"}); step("LLM 未知预设 404", st, j, 404, E("not_found"))
     st, j = r("PUT", "/api/v1/providers/xyz/abc", {"model": "m"}); step("未知类别 404", st, j, 404, E("not_found"))
     st, j = r("PUT", "/api/v1/providers/llm/custom", {"model": "m"}); step("custom 缺 baseUrl（1.2）", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
@@ -205,12 +207,12 @@ def v12():
     st, j = r("PATCH", "/api/v1/providers", {"llm": "zhipu"}); step("切换 LLM", st, j, 200, lambda j: j["llm"]["active"] == "zhipu")
     st, j = r("PATCH", "/api/v1/providers", {"llm": "gemini"}); step("切到未保存的 LLM 409", st, j, 409, lambda j: j["error"]["code"] == "not_configured" and j["error"]["field"] == "llm")
     st, j = r("PATCH", "/api/v1/providers", {"foo": "x"}); step("providers 未知字段", st, j, 400, lambda j: j["error"]["code"] == "unknown_field" and j["error"]["field"] == "foo")
-    st, j = r("PUT", "/api/v1/providers/asr/openai", {"appId": "a1"}); step("ASR openai 不能填 appId", st, j, 400, lambda j: j["error"]["field"] == "appId")
-    st, j = r("PUT", "/api/v1/providers/asr/volc", {"baseUrl": "https://x.example"}); step("ASR volc 不能改地址", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
+    st, j = r("PUT", "/api/v1/providers/asr/openai", {"appId": "a1"}); step("ASR openai 不能填 appId", st, j, 400, lambda j: j["error"]["code"] == "unsupported" if DS_ONLY else j["error"]["field"] == "appId")
+    st, j = r("PUT", "/api/v1/providers/asr/volc", {"baseUrl": "https://x.example"}); step("ASR volc 不能改地址", st, j, 400, lambda j: j["error"]["code"] == "unsupported" if DS_ONLY else j["error"]["field"] == "baseUrl")
     st, j = r("PUT", "/api/v1/providers/tts/nope", {"model": "m"}); step("TTS 未知供应商 404", st, j, 404, E("not_found"))
-    st, j = r("PUT", "/api/v1/providers/asr/volc", {"appId": "app-1"}); step("保存火山 ASR（无 Key）", st, j, 200, lambda j: any(x["id"] == "volc" and x["appId"] == "app-1" and x["hasKey"] is False and x["ready"] is False for x in j["asr"]["items"]))
+    st, j = r("PUT", "/api/v1/providers/asr/volc", {"appId": "app-1"}); step("保存火山 ASR（无 Key）", st, j, 400 if DS_ONLY else 200, lambda j: j["error"]["code"] == "unsupported" if DS_ONLY else any(x["id"] == "volc" and x["appId"] == "app-1" and x["hasKey"] is False and x["ready"] is False for x in j["asr"]["items"]))
     st, j = r("PATCH", "/api/v1/providers", {"asr": "volc"}); step("切到没 Key 的 ASR 409", st, j, 409, lambda j: j["error"]["code"] == "not_configured" and j["error"]["field"] == "asr")
-    st, j = r("DELETE", "/api/v1/providers/asr/volc"); step("删除火山 ASR", st, j, 200, lambda j: all(x["id"] != "volc" for x in j["asr"]["items"]))
+    st, j = r("DELETE", "/api/v1/providers/asr/volc"); step("删除火山 ASR", st, j, 404 if DS_ONLY else 200, lambda j: j["error"]["code"] == "not_found" if DS_ONLY else all(x["id"] != "volc" for x in j["asr"]["items"]))
     st, j = r("DELETE", "/api/v1/providers/asr/volc"); step("重复删除 404", st, j, 404, E("not_found"))
     st, j = r("POST", "/api/v1/providers/test", {"kind": "video"}); step("测试连接 kind 非法", st, j, 400, lambda j: j["error"]["field"] == "kind")
     st, j = r("GET", "/api/v1/providers"); step("任何视图都不含 Key 明文", st, j, 200, lambda j: KEY not in json.dumps(j))
@@ -271,7 +273,7 @@ def v13():
     st, j = r("GET", "/api/v1/chats/search?q=%E4%BD%A0%E5%A5%BD"); step("搜索（无结果）", st, j, 200, lambda j: j["items"] == [] and j["truncated"] is False)
     st, j = r("GET", "/api/v1/chats/search?q=a&limit=51"); step("搜索 limit 51", st, j, 400, lambda j: j["error"]["field"] == "limit")
     st, b, hd = req("GET", "/api/v1/chats/export", headers=V13H, raw=True); jj = json.loads(b) if st == 200 else None
-    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3.4" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
+    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3.5" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
     st, j = r("POST", "/api/v1/chats"); step("POST /chats 405", st, j, 405, E("method_not_allowed"))
     st, j = r("DELETE", "/api/v1/chats"); step("清空缺确认头", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "X-Kobi-Confirm")
     st, j = r("DELETE", "/api/v1/chats", headers={"X-Kobi-Confirm": "clear-all"}); step("清空", st, j, 204)
@@ -289,7 +291,7 @@ def main():
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
     BOOT = j.get("boot")
     # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
-    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3.4" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3.5" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
          and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))
@@ -315,7 +317,7 @@ def main():
         st, j = req("GET", "/api/v1/" + p); step(p, st, j, 200)
     st, caps = req("GET", "/api/v1/capabilities")
     def enums_ok(c):
-        bad = [f"{g}.{k}" for g, fs in spec.S.items() for k, t, cc, d, _ in fs if (t == "enum" or (t == "int" and isinstance(cc, list))) and c["enums"].get(f"{g}.{k}") != cc]
+        bad = [f"{g}.{k}" for g, fs in spec.S.items() for k, t, cc, d, _ in fs if (t == "enum" or (t == "int" and isinstance(cc, list))) and c["enums"].get(f"{g}.{k}") != (["pipeline"] if DS_ONLY and (g,k)==("voice","mode") else cc)]
         if bad: print("    枚举不同：", [(b, c["enums"].get(b)) for b in bad])
         return not bad
     step("capabilities 枚举对齐 spec", 200, caps, 200, enums_ok)
@@ -337,6 +339,7 @@ def main():
     for g, fs in spec.S.items():
         for k, t, c, d, _ in fs:
             if g == "ai" and k == "provider": continue
+            if DS_ONLY and (g,k)==("voice","mode"): c = ["pipeline"]
             good = bad = None
             if t == "bool": good, bad = (not d), 1
             elif t == "int" and isinstance(c, tuple): good, bad = c[1], c[1] + 1
@@ -347,7 +350,7 @@ def main():
             elif t == "obj" and c == "city": good, bad = {"name": "杭州", "lat": 30.2936, "lon": 120.1614}, {"name": "x", "lat": 91, "lon": 0}
             elif t == "obj": good, bad = {c[0]: True}, {"nope": True}
             st, j = req("PATCH", f"/api/v1/settings/{g}", {k: good}); step(f"{g}.{k} 合法", st, j, 200, lambda j: j["values"][k] == good or (t == "obj" and all(j["values"][k][x] == good[x] for x in good)))
-            st, j = req("PATCH", f"/api/v1/settings/{g}", {k: bad}); step(f"{g}.{k} 非法", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == f"{g}.{k}")
+            st, j = req("PATCH", f"/api/v1/settings/{g}", {k: bad}); step(f"{g}.{k} 非法", st, j, 400, lambda j: j["error"]["code"] == ("unsupported" if DS_ONLY and (g,k)==("voice","mode") else "bad_value") and j["error"]["field"] == f"{g}.{k}")
     st, j = req("PATCH", "/api/v1/settings/display", {"brightness": 7}); step("brightness 下限 7 拒绝", st, j, 400, E("bad_value"))
     st, j = req("PATCH", "/api/v1/settings/display", {"theme": "auto"}); step("theme auto 不支持", st, j, 400, E("unsupported"))
     st, j = req("PATCH", "/api/v1/settings/clock", {"face": "analog"}); step("指针表盘不支持", st, j, 400, E("unsupported"))
@@ -367,7 +370,7 @@ def main():
     st, j = req("PUT", "/api/v1/ai/providers/deepseek", {"model": "deepseek-chat", "key": {"alg": "ks1", "n": "AAAAAAAAAAAAAAAA", "c": "AA==", "t": "AAAAAAAAAAAAAAAAAAAAAA=="}}); step("Key 解密失败", st, j, 400, lambda j: j["error"]["field"] == "key")
     st, j = req("PUT", "/api/v1/ai/providers/deepseek", {"model": "deepseek-chat", "key": ks1.seal(SEAL, "sk-test-conformance-0001")})
     step("保存 DeepSeek", st, j, 200, lambda j: j["provider"] == "deepseek" and j["providers"][0]["hasKey"] and "key" not in json.dumps(j["providers"]) and "sk-test" not in json.dumps(j))
-    st, j = req("GET", "/api/v1/ai"); step("GET ai 不回 Key", st, j, 200, lambda j: "sk-test" not in json.dumps(j) and j["voiceReady"] is False)
+    st, j = req("GET", "/api/v1/ai"); step("GET ai 不回 Key", st, j, 200, lambda j: "sk-test" not in json.dumps(j) and j["voiceReady"] is DS_ONLY)
     st, j = req("PUT", "/api/v1/ai/providers/custom", {"model": "m"}); step("custom 缺 baseUrl", st, j, 400, lambda j: j["error"]["field"] == "baseUrl")
     st, j = req("PUT", "/api/v1/ai/providers/nope", {"model": "m"}); step("未知预设 404", st, j, 404)
     st, j = req("GET", "/api/v1/settings/ai"); step("ai.provider 自动设为默认", st, j, 200, lambda j: j["values"]["provider"] == "deepseek")

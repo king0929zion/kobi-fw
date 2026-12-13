@@ -65,6 +65,7 @@ static void wifi_ev(void *a, esp_event_base_t base, int32_t id, void *data)
 {
     (void)a; (void)data;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (data) ESP_LOGW(TAG,"STA disconnect reason=%d", ((wifi_event_sta_disconnected_t *)data)->reason);
         if (s_manual) { xEventGroupSetBits(s_wev, EV_FAIL); return; }
         xSemaphoreTake(s_wmx, portMAX_DELAY);
         bool was = s_wr.st == WR_CONNECTED;
@@ -100,6 +101,9 @@ static void wifi_start(void)
     if (s_wifi_started) return;
     if (bsp_wifi_start() != ESP_OK) return;
     s_wifi_started = true;
+    /* Keep the LAN control socket responsive even when the display clock drops. */
+    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (ps != ESP_OK) ESP_LOGW(TAG,"WiFi PS: %s", esp_err_to_name(ps));
     esp_wifi_set_storage(WIFI_STORAGE_RAM);   /* r3：凭据只存 /data/wifi.json，驱动不再另存 */
     xSemaphoreTake(s_wmx, portMAX_DELAY);
     s_try = 0;
@@ -226,7 +230,13 @@ static void get_task(void *p)
     esp_http_client_handle_t h = esp_http_client_init(&c);
     j->status = -1;
     if (h && j->auth[0]) esp_http_client_set_header(h, "Authorization", j->auth);
-    if (h && esp_http_client_perform(h) == ESP_OK) j->status = esp_http_client_get_status_code(h);
+    esp_err_t result = h ? esp_http_client_perform(h) : ESP_ERR_NO_MEM;
+    if (result == ESP_OK) j->status = esp_http_client_get_status_code(h);
+    else {
+        ESP_LOGW(TAG,"GET failure %s",esp_err_to_name(result));
+        if (result==ESP_ERR_NO_MEM) j->status=-3;
+        else if (result==ESP_ERR_TIMEOUT) j->status=-4;
+    }
     if (j->rb.over) j->status = -2;
     if (h) esp_http_client_cleanup(h);
     hal_ui_post(get_ui, j);
@@ -235,10 +245,11 @@ static void get_task(void *p)
 static void get_start(const char *url, const char *bearer, hal_http_cb_t cb, void *ud)
 {
     get_job_t *j = (get_job_t *)calloc(1, sizeof(get_job_t));
+    if (!j) { cb(-3,NULL,0,ud); return; }
     snprintf(j->url, sizeof j->url, "%s", url); j->cb = cb; j->ud = ud;
     rb_init(&j->rb, rb_budget_for(url));
     if (bearer && *bearer) snprintf(j->auth, sizeof j->auth, "Bearer %s", bearer);
-    xTaskCreate(get_task, "hget", 8192, j, 5, NULL);
+    if (xTaskCreate(get_task, "hget", 8192, j, 5, NULL) != pdPASS) { rb_free(&j->rb); free(j); cb(-3,NULL,0,ud); }
 }
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud) { get_start(url, NULL, cb, ud); }
 void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t cb, void *ud) { get_start(url, bearer, cb, ud); }
@@ -581,6 +592,7 @@ static void ota_meta_got(int st, const char *body, size_t len, void *ud)
     if (st != 200 || !body) {
         char m[96];
         if (st == 404 || st == 401 || st == 403) snprintf(m, sizeof m, "更新源不可读（HTTP %d）：私有仓库设备无法匿名读取", st);
+        else if (st==-3 || st==-4) snprintf(m,sizeof m,"%s",st==-3?"可用内存不足":"更新源访问超时");
         else snprintf(m, sizeof m, "%s", st == -2 ? "更新信息过大" : "无法获取更新信息（网络）");
         cb(-1, 0, m, uud); return;
     }
@@ -1079,7 +1091,8 @@ static void geo_release(geo_job_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __AT
 static void geo_task(void *p)
 {
     geo_job_t *j = (geo_job_t *)p;
-    j->n = wx_geo_search(j->q, geo_get, NULL, j->res, 8);
+    j->n = wx_city_local(j->q, j->res, 8);
+    if (!j->n) j->n = wx_geo_search(j->q, geo_get, NULL, j->res, 8);
     ESP_LOGI(TAG, "城市搜索「%s」→ %d", j->q, j->n);
     if (j->cb) { if (!hal_ui_post(geo_ui, j)) free(j); }
     else { xSemaphoreGive(j->done); geo_release(j); }

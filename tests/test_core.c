@@ -114,6 +114,13 @@ int main(void)
       CHECK(wx_geo_variants("香港特别行政区", v, 2) == 2 && !strcmp(v[0], "香港"));
       CHECK(wx_geo_variants("东区", v, 2) == 1 && !strcmp(v[0], "东区"));   /* 去掉后不足 2 字：不拆 */
       wx_place_t r[8]; t432_geo_calls = 0;
+      CHECK(wx_city_local("长沙",r,8)>=2 && !strcmp(r[0].name,"长沙市") && !strcmp(r[1].name,"长沙县"));
+      CHECK(wx_city_local("湖南省长沙市",r,8)>=1 && !strcmp(r[0].name,"长沙市") && fabsf(r[0].lat-28.2f)<.05f);
+      CHECK(wx_city_local("长沙市岳麓区",r,8)==1 && !strcmp(r[0].name,"岳麓区"));
+      CHECK(wx_city_local("Chang Sha",r,1)==1 && !strcmp(r[0].name,"长沙市"));
+      CHECK(wx_city_local("朝阳区",r,8)>=2 && strcmp(r[0].admin,r[1].admin));
+      CHECK(wx_city_local("Xi'an",r,8)>=1 && !strcmp(r[0].name,"西安市"));
+      CHECK(wx_city_local("杭",r,8)==0 && wx_city_local("Paris",r,8)==0);
       int n = wx_geo_search("上海市", t432_geo_get, NULL, r, 8);
       CHECK(n >= 2 && !strcmp(r[0].name, "上海") && !strcmp(r[0].cc, "CN") && fabsf(r[0].lat - 31.22f) < .05f && t432_geo_calls == 2);
       bool us_after = false; for (int i = 1; i < n; i++) if (!strcmp(r[i].cc, "US")) us_after = true; CHECK(us_after);   /* 伊利诺伊州的「上海市」排在后面 */

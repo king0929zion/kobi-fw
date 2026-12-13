@@ -607,6 +607,7 @@ void kapi_dev_init(void)
     kapi_ext_load(&g_ext, kui_kv());
     { int from = kapi_migrate(&g_set, &g_ext, kui_kv()); if (from < KAPI_SCHEMA) LV_LOG_USER("kapi: NVS migrate schema %d -> %d (tz_idx=%d)", from, KAPI_SCHEMA, g_ext.tz_idx); }
     HOST = (kapi_host_t){
+        .deepseek_speech_only = true,
         .now = now_s, .localtime = lt,
 #ifndef KOBI_SIM
         .random = rnd_hw,

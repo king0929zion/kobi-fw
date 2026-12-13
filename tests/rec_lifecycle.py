@@ -4,6 +4,7 @@ from pathlib import Path
 
 src=Path('main/hal_esp.c').read_text()
 rec=src[src.index('#include <stdatomic.h>',src.index('/* ================= 录音')):src.index('typedef struct { char path[128]; hal_result_cb_t')]
+rec=src[src.index('static bool audio_write('):src.index('void hal_play_pcm(')]+rec
 pre=r"""
 #include <stdint.h>
 #include <stdlib.h>
@@ -38,7 +39,13 @@ static int xTaskCreate(void (*w)(void*),const char*n,int s,void*p,int a,void*h) 
 static void vTaskDelete(void*p) { worker=NULL; }
 static void vTaskDelay(unsigned t) { ticks+=t; if(worker && !delayed) worker(NULL); }
 static unsigned xTaskGetTickCount(void) { return ticks; }
-static int esp_codec_dev_read(int c,int16_t*b,size_t n) { memset(b,1,n);return 0; }
+static int esp_codec_dev_read(int c,int16_t*b,size_t n) { for(size_t i=0;i<n/2;i++) b[i]=i%2 ? -1 : 257;return 0; }
+static int written;
+static int esp_codec_dev_write(int c,int16_t*b,size_t n) {
+    assert(n<=480 && n%4==0);
+    for(size_t i=0;i<n/2;i+=2) { assert(b[i]==written && b[i+1]==written); written++; }
+    return 0;
+}
 static int kfs_write(const char*p,uint8_t*d,size_t n) {
     assert(n==720044 && !memcmp(d,"RIFF",4) && !memcmp(d+36,"data",4));
     assert(d[44]==1 && d[n-1]==1);
@@ -48,6 +55,9 @@ static int kfs_write(const char*p,uint8_t*d,size_t n) {
 post=r"""
 static void idle(void){ assert(!owned && available && rec_state==REC_IDLE && !s_wav && !worker); }
 int main(void) {
+    int16_t mono[253]; for(int i=0;i<253;i++) mono[i]=i;
+    assert(audio_write(mono,253) && written==253);
+    assert(audio_read(mono,253)); for(int i=0;i<253;i++) assert(mono[i]==257);
     alloc_fail=1; assert(!hal_rec_start()); idle(); alloc_fail=0;
     task_fail=1; assert(!hal_rec_start()); idle(); task_fail=0;
     for(int i=0;i<100;i++) {

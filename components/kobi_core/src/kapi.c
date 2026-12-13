@@ -401,6 +401,11 @@ typedef struct { const kf_t *f; cJSON *v; } staged_t;
 static bool fcheck(const kf_t *f, const cJSON *v, kerr_t *e)
 {
     char fld[48]; snprintf(fld, sizeof fld, "%s.%s", f->g, f->k);
+    if (H->deepseek_speech_only && !strncmp(fld,"voice.",6) && cJSON_IsString(v)) {
+        if ((!strcmp(fld,"voice.mode") && strcmp(v->valuestring,"pipeline")) ||
+            ((!strcmp(fld,"voice.asrProvider") || !strcmp(fld,"voice.ttsProvider")) && strcmp(v->valuestring,"deepseek")))
+            return ferr(e,400,"unsupported",fld,"仅支持 DeepSeek 语音管线");
+    }
     if (f->unsup && cJSON_IsString(v)) for (int i = 0; f->unsup[i]; i++) if (!strcmp(f->unsup[i], v->valuestring)) return ferr(e, 400, "unsupported", fld, "设备不支持这个取值");
     switch (f->t) {
     case FT_BOOL: return cJSON_IsBool(v) || ferr(e, 400, "bad_value", fld, "需要 true/false");
@@ -1507,6 +1512,10 @@ static cJSON *caps(void)
     for (int i = 0; i < NF; i++) {
         const kf_t *f = &F[i]; char k[48]; snprintf(k, sizeof k, "%s.%s", f->g, f->k);
         if (!FVIS(f)) continue;   /* r4.2 收尾：旧客户端看不到新版本字段（与 GET /settings 一致） */
+        if (H->deepseek_speech_only && (!strcmp(k,"voice.mode") || !strcmp(k,"voice.asrProvider") || !strcmp(k,"voice.ttsProvider"))) {
+            cJSON_AddItemToArray(cJSON_AddArrayToObject(en,k), cJSON_CreateString(!strcmp(k,"voice.mode") ? "pipeline" : "deepseek"));
+            continue;
+        }
         if (f->t == FT_PROVIDER && !s_v12) { cJSON_AddItemToObject(en, k, cJSON_CreateStringArray(f->ev, 6)); continue; }   /* 旧客户端只见 v1/v1.1 的 6 个值（CHANGES-r4.2 §4.6） */
         if (f->t == FT_INT && f->iv) cJSON_AddItemToObject(en, k, cJSON_CreateIntArray(f->iv, f->niv));
         else if (f->t == FT_ENUM || f->t == FT_ENUMS || f->t == FT_PROVIDER) cJSON_AddItemToObject(en, k, cJSON_CreateStringArray(f->ev, f->nev));

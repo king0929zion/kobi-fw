@@ -242,7 +242,7 @@ bool hal_audio_open(void)
     if (!s_codec) s_codec = bsp_audio_codec_speaker_init();
     if (!s_codec) return false;
     if (s_codec_open) return true;
-    esp_codec_dev_sample_info_t fs = {.bits_per_sample = 16, .channel = 1, .sample_rate = SR};
+    esp_codec_dev_sample_info_t fs = {.bits_per_sample = 16, .channel = 2, .sample_rate = SR};
     if (esp_codec_dev_open(s_codec, &fs) != ESP_CODEC_DEV_OK) return false;
     esp_codec_dev_set_in_gain(s_codec, 30.0f);
     esp_codec_dev_set_out_vol(s_codec, s_vol);
@@ -250,7 +250,32 @@ bool hal_audio_open(void)
     return true;
 }
 void hal_volume_set(int p) { s_vol = p; if (s_codec && s_codec_open) esp_codec_dev_set_out_vol(s_codec, p); }
-void hal_play_pcm(const int16_t *pcm, size_t samples) { esp_codec_dev_write(s_codec, (void *)pcm, samples * 2); }
+/* The board uses two I2S slots. The service and recorder are mono.
+ * Keep codec format fixed, feed identical audio into both slots, and
+ * select the ES8311 left ADC slot on capture. No per-utterance buffer. */
+static bool audio_write(const int16_t *src,size_t n)
+{
+    int16_t frame[2*120];
+    while (n) {
+        size_t k=n>120?120:n;
+        for (size_t i=0;i<k;i++) frame[2*i]=frame[2*i+1]=src[i];
+        if (esp_codec_dev_write(s_codec,frame,k*4)!=ESP_CODEC_DEV_OK) return false;
+        src+=k; n-=k;
+    }
+    return true;
+}
+static bool audio_read(int16_t *dst,size_t n)
+{
+    int16_t frame[2*120];
+    while (n) {
+        size_t k=n>120?120:n;
+        if (esp_codec_dev_read(s_codec,frame,k*4)!=ESP_CODEC_DEV_OK) return false;
+        for (size_t i=0;i<k;i++) dst[i]=frame[2*i];
+        dst+=k; n-=k;
+    }
+    return true;
+}
+void hal_play_pcm(const int16_t *pcm, size_t samples) { if(!audio_write(pcm,samples)) ESP_LOGE(TAG,"PCM write failed"); }
 /* 13：提示音补播 —— 音频被录音或朗读占用时，在 8 秒内每 300 ms 重试一次，不再直接丢弃 */
 static volatile int s_beep_pending;
 static void beep_task(void *arg)
@@ -305,7 +330,7 @@ static void rec_task(void *p)
     (void)p;
     int16_t buf[480];
     while (s_recording) {
-        if (esp_codec_dev_read(s_codec, buf, sizeof buf) != ESP_CODEC_DEV_OK) { vTaskDelay(1); continue; }
+        if (!audio_read(buf,480)) { vTaskDelay(1); continue; }
         double e = 0; int pk = 0;
         for (int i = 0; i < 480; i++) { e += (double)buf[i] * buf[i]; int a = abs(buf[i]); if (a > pk) pk = a; }
         s_level = fminf(1.f, sqrtf((float)(e / 480)) / 6000.f);
@@ -956,14 +981,20 @@ static bool kva_acq(int t)
     return true;
 }
 static void kva_rel(void) { xSemaphoreGive(g_audio_mx); }
-static int kva_read(int16_t *b, int n, int t) { (void)t; return esp_codec_dev_read(s_codec, b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
+static int kva_read(int16_t *b, int n, int t) { (void)t; return audio_read(b,n) ? n : -1; }
 static bool amp_ok;
-static int kva_write(const int16_t *b, int n) { return amp_ok && esp_codec_dev_write(s_codec, (void *)b, n * 2) == ESP_CODEC_DEV_OK ? n : -1; }
+static int kva_write(const int16_t *b, int n) { return amp_ok && audio_write(b,n) ? n : -1; }
 static void kva_pow(bool on)
 {
-    amp_ok = bsp_board_pa_set(on) == ESP_OK;
-    if (!amp_ok) ESP_LOGE(TAG,"PA switch failed");
-    if (on && amp_ok) vTaskDelay(pdMS_TO_TICKS(12));
+    amp_ok = false;
+    if (!on) { if (bsp_board_pa_set(false)!=ESP_OK) ESP_LOGW(TAG,"PA off failed"); return; }
+    if (s_vol<=0 || esp_codec_dev_set_out_vol(s_codec,s_vol)!=ESP_CODEC_DEV_OK ||
+        esp_codec_dev_set_out_mute(s_codec,false)!=ESP_CODEC_DEV_OK) {
+        ESP_LOGW(TAG,"Speaker muted or DAC unavailable (volume %d)",s_vol); return;
+    }
+    amp_ok = bsp_board_pa_set(true)==ESP_OK;
+    if (!amp_ok) ESP_LOGE(TAG,"PA enable failed");
+    else vTaskDelay(pdMS_TO_TICKS(30));
 }
 void hal_voice_init(void)
 {

@@ -234,3 +234,64 @@ int wx_geo_search(const char *q, wx_http_get_fn get, void *ud, wx_place_t *out, 
     }
     return n;
 }
+
+/* Keep names and coordinates in flash. Limit ranking to eight indices. */
+typedef struct { const char *name, *py, *area; uint16_t lat, lon; } city_t;
+static const city_t cn[] = {
+#include "city_cn.inc"
+};
+
+static void city_key(char *out, size_t cap, const char *in, bool strip)
+{
+    size_t i = 0;
+    while (*in && i + 1 < cap) {
+        if (!strncmp(in,"’",3)) { in += 3; continue; }
+        if (strip && (!strncmp(in,"市",3) || !strncmp(in,"省",3))) { in += 3; continue; }
+        unsigned char c = *in++;
+        if (c == ' ' || c == 39 || c == '-') continue;
+        out[i++] = c >= 'A' && c <= 'Z' ? c + 32 : c;
+    }
+    out[i] = 0;
+}
+
+int wx_city_local(const char *q, wx_place_t *out, int max)
+{
+    if (!q || !out || max < 1) return 0;
+    if (max > 8) max = 8;
+    char key[100], shortkey[100];
+    city_key(key,sizeof key,q,false);
+    city_key(shortkey,sizeof shortkey,q,true);
+    if (u8count(key) < 2 || !*shortkey) return 0;
+    int rank[8], ids[8], n = 0;
+    bool cn_query = has_cjk(key);
+    for (unsigned i = 0; i < sizeof cn / sizeof cn[0]; i++) {
+        const city_t *c = cn + i;
+        const char *name = cn_query ? c->name : c->py;
+        int r = 0;
+        if (!strcmp(name,key)) r = 4;
+        else if (!strncmp(name,key,strlen(key))) r = strlen(name)==strlen(key)+3 && cn_query ? 3 : 1;
+        else if (cn_query) {
+            char area[64], base[64], joined[128];
+            city_key(area,sizeof area,c->area,true);
+            city_key(base,sizeof base,name,true);
+            snprintf(joined,sizeof joined,"%s%s",area,base);
+            const char *part = strstr(joined,shortkey);
+            if (part && part < joined + strlen(area) && part + strlen(shortkey) > joined + strlen(area))
+                r = !part[strlen(shortkey)] ? 4 : 2;
+        }
+        if (!r) continue;
+        int k = n;
+        while (k && rank[k-1] < r) {
+            if (k < max) { rank[k]=rank[k-1]; ids[k]=ids[k-1]; }
+            k--;
+        }
+        if (k < max) { rank[k]=r; ids[k]=i; if (n<max) n++; }
+    }
+    for (int i = 0; i < n; i++) {
+        const city_t *c = cn + ids[i];
+        out[i]=(wx_place_t){.lat=c->lat/100.f, .lon=c->lon/100.f, .country="中国", .cc="CN"};
+        snprintf(out[i].name,sizeof out[i].name,"%s",c->name);
+        snprintf(out[i].admin,sizeof out[i].admin,"%s",c->area);
+    }
+    return n;
+}

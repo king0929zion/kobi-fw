@@ -92,6 +92,7 @@ void wx_build_geocode_url(char *out, size_t cap, const char *name);
  *  - 返回条数；-1 = 全部请求失败（网络 / TLS / 非 200），-2 = 查询太短（中文至少 2 个字，拼音 / 英文至少 2 个字母）。 */
 typedef char *(*wx_http_get_fn)(const char *url, int *status, void *ud);
 int  wx_geo_variants(const char *q, char out[][64], int max);
+int  wx_city_local(const char *q, wx_place_t *out, int max);
 int  wx_geo_search(const char *q, wx_http_get_fn get, void *ud, wx_place_t *out, int max);
 bool wx_cache_valid(time_t fetched_at, time_t now);   /* 30 分钟缓存 */
 

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.3.4"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = "r4.3.5"; BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -1098,7 +1098,7 @@ SP_NAME = {"asr": {"deepseek": "DeepSeek", "dashscope": "通义 Paraformer", "op
 D_SP = {"asr": {}, "tts": {}}      # 已保存的语音供应商（dashscope 视为总是可用的默认，不在这里）
 D_BUB = {"current": None, "queue": [], "recent": []}
 OTA_SRC = {"url": None}
-OTA_DEFAULT = "https://github.com/king0929zion/kobi-fw/releases/latest/download/kobi-ota.json"   # 与固件 KOBI_OTA_DEFAULT_URL 相同
+OTA_DEFAULT = "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json"   # 与固件 KOBI_OTA_DEFAULT_URL 相同
 
 def mask(k): return "" if not k else ("…" if len(k) < 10 else k[:3] + "…" + k[-4:])
 def llm_ready(a): return bool(a.get("key") and a.get("model") and re.match(r"^https?://\S+$", a.get("baseUrl") or ""))
@@ -1314,7 +1314,7 @@ def h_prov_del(m, q, b, ctx): return prov_item("DELETE", m["rest"], b, ctx)
 def h_diag(m, q, b, ctx):
     return 200, {"v": 1, "fw": D.fw, "mock": True, "uptime": int(time.time() - START), "heap": None, "wifi": {"state": D.wifi["current"]["state"]}, "providers": {"llm": D.settings["ai"]["provider"]}}
 
-def ota_src(): return {"url": OTA_SRC["url"] or OTA_DEFAULT, "default": OTA_DEFAULT, "placeholder": not OTA_SRC["url"], "isDefault": not OTA_SRC["url"], "fw": D.fw}
+def ota_src(): return {"url": OTA_SRC["url"] or OTA_DEFAULT, "default": OTA_DEFAULT, "placeholder": False, "isDefault": not OTA_SRC["url"], "fw": D.fw}
 @route("GET", "/api/v1/ota/source")
 def h_ota_src(m, q, b, ctx): return 200, ota_src()
 @route("PUT", "/api/v1/ota/source")

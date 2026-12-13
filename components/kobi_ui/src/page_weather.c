@@ -512,10 +512,11 @@ static void show_list(void)
     for (unsigned i = 0; i < sizeof CITIES / sizeof CITIES[0]; i++)
         kui_row(s_list, "loc", CITIES[i].n, !strcmp(CITIES[i].n, g_set.city) ? "当前" : NULL, false, preset_cb, (void *)(intptr_t)i);
 }
+static uintptr_t search_id;
 static void geo_got(int n, const wx_place_t *res, void *ud)
 {
-    (void)ud;
-    if (!s_list) return;
+    if (!s_list || (uintptr_t)ud != search_id) return;
+    if (n < 0) { s_nres = 0; show_list(); }
     if (n == -2) { kui_toast("请至少输入 2 个字"); return; }
     if (n < 0) { kui_toast("搜索失败：网络或证书问题，请检查 Wi-Fi 后重试"); return; }
     s_nres = n > 8 ? 8 : n; for (int i = 0; i < s_nres; i++) s_res[i] = res[i];
@@ -527,7 +528,7 @@ static void search_done(const char *text, void *ud)
     (void)ud;
     if (!text || !*text) return;
     kui_toast("正在搜索…");
-    hal_geo_search_async(text, geo_got, NULL);   /* r4.3.2：去后缀 + 排序（wx_geo_search），独立任务联网 */
+    hal_geo_search_async(text, geo_got, (void *)++search_id);   /* r4.3.2：去后缀 + 排序（wx_geo_search），独立任务联网 */
 }
 static void search_cb(lv_event_t *e) { (void)e; kui_keyboard_open("搜索城市", "", false, search_done, NULL); }
 static void city_create(lv_obj_t *root, void *param)
@@ -540,5 +541,5 @@ static void city_create(lv_obj_t *root, void *param)
     s_list = kui_scroll_body(root, 40);
     show_list();
 }
-static void city_destroy(void) { s_list = NULL; }
+static void city_destroy(void) { search_id++; s_list = NULL; }
 const kui_page_def_t PAGE_CITY = {"city", city_create, city_destroy, false};

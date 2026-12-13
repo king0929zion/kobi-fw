@@ -139,6 +139,7 @@ typedef struct {
     const char *(*mic_state)(void);                        /* GET /voice/status 的 mic："ok" / "busy" / "codec_fail" / "unknown" */
     bool (*time_set)(int64_t unix_sec);                    /* POST /time：App 用手机时间对时 */
     bool (*time_synced)(void);                             /* 时间可信（NTP 同步过或 RTC 有效） */
+    bool deepseek_speech_only;
 } kapi_host_t;
 const char *kapi_voice_missing(void);                      /* r4.3.2：NULL = 语音就绪；否则缺的项（kp_voice_missing） */
 void kapi_voice_recheck(void);                             /* 语音相关配置变了：就绪状态变化时推 voice.ready */
@@ -207,9 +208,9 @@ void kapi_confirm(const char *task_id, bool yes);
 void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg, cJSON *result);   /* 接管 result */
 /* r4.2 正式 OTA（设备从更新源拉取）：stage 1 下载中 2 安装完成将重启 -1 失败；同时发 "ota" 事件（source:"pull"） */
 void kapi_ota_pull_progress(int stage, int pct, const char *msg);
-/* 默认更新源（占位，待皇上定）：发布页 + 清单固定文件名。仓库是私有的，设备匿名请求会得到 404，见 docs/OTA.md §1 */
+/* 默认更新源为 CDN 上的签名清单 */
 #define KOBI_OTA_SOURCE_PAGE "https://github.com/king0929zion/kobi-fw/releases"
-#define KOBI_OTA_DEFAULT_URL KOBI_OTA_SOURCE_PAGE "/latest/download/kobi-ota.json"
+#define KOBI_OTA_DEFAULT_URL "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json"
 const char *kapi_ota_url(void);                            /* 设置里的更新源，空 = 默认占位地址 */
 /* 配对窗口（机身「配对新手机」）：没有已配对手机时总是开着；有时需在机身打开，限时 */
 void kapi_pair_window_open(int sec);

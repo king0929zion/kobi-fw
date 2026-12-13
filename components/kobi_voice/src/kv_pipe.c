@@ -86,7 +86,7 @@ static void player_task(void *arg)
         } else if (drained) break;
         else OS->sleep_ms(10);
     }
-    if (powered) { OS->sleep_ms(60); OS->spk_power(false); }
+    if (powered) { OS->sleep_ms(90); OS->spk_power(false); }
     K.player_on = false;
 }
 static void player_begin(void)
@@ -443,7 +443,8 @@ static void tts_task_http(void)
 {
     while (!K.cancel) {
         char *s = vq_pop();
-        if (!s) { if (T.input_done) break; OS->sleep_ms(20); continue; }
+        if (!s && T.input_done) { s = vq_pop(); if (!s) break; }
+        if (!s) { OS->sleep_ms(20); continue; }
         kv_err_t e = tts_http_one(s); free(s);
         if (e) { T.err = e; break; }
     }
@@ -770,7 +771,7 @@ static void main_task(void *arg)
     (void)arg;
     if (!OS->audio_acquire(1500)) {
         set_state(KV_ST_ERROR);
-        emit(K.test_only ? KV_EV_TEST : KV_EV_ERROR, KV_E_AUDIO, kv_err_reason(KV_E_AUDIO), NULL, 0);
+        emit(K.say ? KV_EV_READ_DONE : K.test_only ? KV_EV_TEST : KV_EV_ERROR, KV_E_AUDIO, kv_err_reason(KV_E_AUDIO), NULL, 0);
     } else {
         if (K.test_only) test_run();
         else if (K.cfg.set.mode == KV_MODE_REALTIME) session_rt();

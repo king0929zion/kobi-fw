@@ -246,7 +246,20 @@ static void pv_show(const char *tgt, float k)
     lv_obj_set_style_opa(s_pv, (lv_opa_t)(LV_CLAMP(0.f, k, 1.f) * 255), 0);
     lv_obj_set_style_bg_color(s_pv, k >= 1 ? T.primary : T.primary_c, 0);
 }
-#define KDRAG_GO 80   /* 拖 Kobi 超过 80 px 松手才进入，抖动与小幅拖动不会误开页面 */
+#define KDRAG_GO 54
+/* Re-evaluate on every point, including lift. The 7px diagonal band keeps
+ * the pill stable until the finger clearly commits to the new axis. */
+static const char *drag_target(float x,float y,const char *prev)
+{
+    float side=fabsf(x), up=-y;
+    if (fmaxf(side,up)<10 || y>side+7) return NULL;
+    if (prev && fabsf(up-side)<7) {
+        if (!strcmp(prev,"control") && up>=10) return prev;
+        if (side>=10 && !strcmp(prev,x<0?"ai":"apps")) return prev;
+    }
+    if (up>side) return "control";
+    return x<0?"ai":"apps";
+}
 static imu_det_t s_imu; static lv_timer_t *s_imu_t; static bool s_imu_ok = true;
 static void imu_tick(lv_timer_t *t)
 {
@@ -298,7 +311,7 @@ static void touch_ev(lv_event_t *e)
         if (bubble_hit(pt) && pt.y >= 24) { TS.on_bub = true; bubble_press(pt); return; }
         float cx, cy; kobi_get_center(KOBI, &cx, &cy);
         TS.origin_x = cx - DESK_X; TS.origin_y = cy - DESK_Y;
-        TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 14;
+        TS.on_kobi = hypotf(pt.x - cx, pt.y - cy) < kobi_radius(KOBI) + 20;
         if (TS.on_kobi) { extern void r43_mood_event(int ev); r43_mood_event(0); }   /* r4.3：摸 Kobi → 情绪（KM_EV_TOUCH） */
         if (!TS.on_kobi) kobi_look(KOBI, (pt.x - cx) / 140, (pt.y - cy) / 100, 1100, .35f);   /* 注意力：看向点按位置 */
     } else if (c == LV_EVENT_PRESSING && TS.down && TS.on_bub) {
@@ -328,8 +341,9 @@ static void touch_ev(lv_event_t *e)
             p.oy->x = p.oy->t = rubber(TS.origin_y + dy, -50.f, 30.f);
             p.ox->v = p.oy->v = 0;
             kobi_cached(KOBI, true);
+            TS.tgt=drag_target(dx,dy,TS.tgt);
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
-            if (TS.tgt && raw > 12) pv_show(TS.tgt, raw / KDRAG_GO); else pv_hide();
+            if (TS.tgt && raw >= 10) pv_show(TS.tgt, raw / KDRAG_GO); else pv_hide();
             return;
         }
         if (TS.moved) {
@@ -374,6 +388,7 @@ static void touch_ev(lv_event_t *e)
         if (TS.on_kobi) {
             p.ox->t = 0;
             float dx = pt.x - TS.start.x, dy = pt.y - TS.start.y;
+            TS.tgt=drag_target(dx,dy,TS.tgt);
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
             const char *tg = TS.tgt; pv_hide();
             if (tg && raw >= KDRAG_GO) { /* Transfer the current displacement without jumping 45% of a page. */

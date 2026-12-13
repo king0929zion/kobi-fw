@@ -19,7 +19,7 @@ static bool s_kv_ok;
 void kvui_settings_load(void)
 {
     kv_settings_defaults(&g_kvset);
-    g_kvset.mode = hal_kv_get_i32("v_mode", g_kvset.mode);
+    g_kvset.mode = KV_MODE_PIPE;
     hal_kv_get_str("v_stt", g_kvset.stt_model, sizeof g_kvset.stt_model);
     hal_kv_get_str("v_tts", g_kvset.tts_model, sizeof g_kvset.tts_model);
     hal_kv_get_str("v_voice", g_kvset.tts_voice, sizeof g_kvset.tts_voice);
@@ -44,17 +44,6 @@ void kvui_settings_save(void)
 int kvui_lang(void) { return g_set.ui_lang >= 0 && g_set.ui_lang < KV_LANG_N ? g_set.ui_lang : 0; }
 #define S(id) kv_str(id, kvui_lang())
 
-/* ---------------- 凭据：百炼 DashScope Key 取自「模型与 API」里的通义千问服务商 ---------------- */
-static const ai_prov_t *ds_prov(void)
-{
-    kui_ai_load();
-    for (int i = 0; i < g_ai.n; i++) {
-        const ai_prov_t *p = &g_ai.p[i];
-        if (!p->key[0]) continue;
-        if (!strcmp(p->preset, "qwen") || strstr(p->base, "dashscope") || strstr(p->base, "maas.aliyuncs")) return p;
-    }
-    return NULL;
-}
 bool kvui_ds_ready(void) { kui_ai_load(); char k[200]; bool ok = kp_ds_key(&g_ai, k, sizeof k); memset(k, 0, sizeof k); return ok; }   /* r4.3.2：含 App 单独存的百炼 Key */
 /* r4.3.2：语音是否配好 —— 与 GET /ai 的 voiceReady、GET /voice/status 同一判定（kapi_voice_missing → kp_voice_missing）。
  * 以前只看「LLM 列表里有没有通义千问 Key」：App 单独存的百炼 Key、选 openai / 火山识别都被判成未配置，
@@ -102,29 +91,21 @@ bool kvui_build_cfg(kv_config_t *c)
 {
     memset(c, 0, sizeof *c);
     c->set = g_kvset;
-    const ai_prov_t *dp = ds_prov();
-    if (dp) snprintf(c->ds_key, sizeof c->ds_key, "%s", dp->key);
+    kui_ai_load();
+    c->set.mode = KV_MODE_PIPE;
+    c->asr_api = c->tts_api = KV_SP_DEEPSEEK;
     const ai_prov_t *p = ai_cfg_default(&g_ai);
     if (p) { snprintf(c->chat_base, sizeof c->chat_base, "%s", p->base); snprintf(c->chat_key, sizeof c->chat_key, "%s", p->key); snprintf(c->chat_model, sizeof c->chat_model, "%s", p->model); snprintf(c->chat_preset, sizeof c->chat_preset, "%s", p->preset); }
-    /* r4.2：识别 / 合成供应商（/data/speech.json + NVS Key）；dashscope 保持原 WebSocket 流式实现与原设置项 */
     kp_speech_t *sp = (kp_speech_t *)malloc(sizeof *sp);
     if (sp) {
         kvui_speech_load(sp);
-        int ai = kp_speech_index(KP_ASR, sp->asr), ti = kp_speech_index(KP_TTS, sp->tts);
-        c->asr_api = ai == KP_DEEPSEEK ? KV_SP_DEEPSEEK : ai == 1 ? KV_SP_OPENAI : ai == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
-        c->tts_api = ti == KP_DEEPSEEK ? KV_SP_DEEPSEEK : ti == 1 ? KV_SP_OPENAI : ti == 2 ? KV_SP_VOLC : KV_SP_DASHSCOPE;
+        const int ai = KP_DEEPSEEK, ti = KP_DEEPSEEK;
         char kf[16];
         if (ai > 0) { const kp_speech_cfg_t *x = &sp->a[ai]; kp_speech_ready(sp, &g_ai, KP_ASR, sp->asr, c->asr_key, sizeof c->asr_key, kf, sizeof kf);
             snprintf(c->asr_base, sizeof c->asr_base, "%s", x->base); snprintf(c->asr_model, sizeof c->asr_model, "%s", x->model); snprintf(c->asr_app, sizeof c->asr_app, "%s", x->app_id); }
         if (ti > 0) { const kp_speech_cfg_t *x = &sp->t[ti]; kp_speech_ready(sp, &g_ai, KP_TTS, sp->tts, c->tts_key, sizeof c->tts_key, kf, sizeof kf);
             snprintf(c->tts_base, sizeof c->tts_base, "%s", x->base); snprintf(c->tts_model, sizeof c->tts_model, "%s", x->model);
             snprintf(c->tts_voice, sizeof c->tts_voice, "%s", x->voice); snprintf(c->tts_app, sizeof c->tts_app, "%s", x->app_id); }
-        /* dashscope 自己的 Key（App 或「识别服务」里单独填的）优先于沿用通义千问的 Key */
-        if (c->asr_api == KV_SP_DASHSCOPE || c->tts_api == KV_SP_DASHSCOPE || c->set.mode != KV_MODE_PIPE) {
-            char k[200] = ""; kp_key_get(KP_ASR, "dashscope", k, sizeof k); if (!k[0]) kp_key_get(KP_TTS, "dashscope", k, sizeof k);
-            if (k[0]) snprintf(c->ds_key, sizeof c->ds_key, "%s", k);
-            memset(k, 0, sizeof k);
-        }
         free(sp);
     }
     c->max_tokens = g_set.max_tokens > 0 ? g_set.max_tokens : 400;
@@ -147,9 +128,21 @@ kv_err_t kvui_say(const char *text)
 kv_err_t kvui_start(bool ptt)
 {
     if (!s_kv_ok) return KV_E_AUDIO;
-    kv_config_t c; kvui_build_cfg(&c);
-    kv_err_t e = kv_start(&c, ptt);
-    cfg_wipe(&c);
+    kv_config_t *c = malloc(sizeof *c);
+    if (!c) return KV_E_MEM;
+    kvui_build_cfg(c);
+    kv_err_t e = kv_start(c, ptt);
+    cfg_wipe(c); free(c);
+    return e;
+}
+static kv_err_t run_test(void)
+{
+    if (!s_kv_ok) return KV_E_AUDIO;
+    kv_config_t *c = malloc(sizeof *c);
+    if (!c) return KV_E_MEM;
+    kvui_build_cfg(c);
+    kv_err_t e = kv_test(c);
+    cfg_wipe(c); free(c);
     return e;
 }
 
@@ -229,7 +222,12 @@ void kvui_init(void)
     if (s_kv_ok && g_kvset.wake) kv_wake_enable(true);
 }
 bool kvui_available(void) { return s_kv_ok; }
-static void wake_go(void *p) { (void)p; if (!kv_busy()) kvui_start(false); }
+static void wake_go(void *p)
+{
+    (void)p;
+    extern void ai_start_wake_capture(void);
+    if (nav_top_id() && !strcmp(nav_top_id(),"ai") && !kv_busy()) ai_start_wake_capture();
+}
 static void wake_hit(void)
 {
     if (kv_busy()) return;
@@ -237,7 +235,7 @@ static void wake_hit(void)
     kui_user_activity();
     const char *top = nav_top_id();
     if (!top || strcmp(top, "ai")) nav_go(&PAGE_AI, NULL, VIA_FADE);
-    lv_async_call(wake_go, NULL);
+    if (lv_async_call(wake_go, NULL)!=LV_RESULT_OK) wake_go(NULL);
 }
 
 /* ---------------- Kobi 工具（UI 线程执行） ---------------- */
@@ -327,9 +325,7 @@ static void tts_row(lv_event_t *e) { (void)e; nav_go(&PAGE_SPPROV, (void *)(intp
 static void test_cb(lv_event_t *e)
 {
     (void)e;
-    kv_config_t c; kvui_build_cfg(&c);
-    kv_err_t r = s_kv_ok ? kv_test(&c) : KV_E_AUDIO;
-    cfg_wipe(&c);
+    kv_err_t r = run_test();
     if (r == KV_E_NOCFG) snprintf(s_msgtxt, sizeof s_msgtxt, "%s", S(KS_NOCFG));
     else if (r) snprintf(s_msgtxt, sizeof s_msgtxt, "%s · %s", S(KS_ERROR), kv_err_reason(r));
     else snprintf(s_msgtxt, sizeof s_msgtxt, "%s", S(KS_TESTING));
@@ -339,18 +335,14 @@ static void (*s_api_test)(bool ok, const char *why);
 static void (*s_api_test2)(int err, const char *why);
 bool kvui_test_start(void (*done)(bool ok, const char *why))
 {
-    kv_config_t c; kvui_build_cfg(&c);
-    kv_err_t r = s_kv_ok ? kv_test(&c) : KV_E_AUDIO;
-    cfg_wipe(&c);
+    kv_err_t r = run_test();
     if (r) return false;
     s_api_test = done; s_api_test2 = NULL; return true;
 }
 /* r4.1：App 远程自检用 —— 回调带错误码（区分录音不可用 / 网络 / 合成失败），同步失败时 sync_err 给出原因 */
 bool kvui_test_start2(void (*done)(int err, const char *why), int *sync_err)
 {
-    kv_config_t c; kvui_build_cfg(&c);
-    kv_err_t r = s_kv_ok ? kv_test(&c) : KV_E_AUDIO;
-    cfg_wipe(&c);
+    kv_err_t r = run_test();
     if (sync_err) *sync_err = r;
     if (r) return false;
     s_api_test = NULL; s_api_test2 = done; return true;
@@ -410,39 +402,16 @@ static void vc_draw(void)
 {
     if (!s_body) return;
     lv_obj_clean(s_body);
-    static const char *L[2];
-    L[0] = S(KS_MODE_PIPE); L[1] = S(KS_MODE_RT);
-    sec(s_body, S(KS_MODE));
-    kui_seg(s_body, L, NULL, 2, g_kvset.mode == KV_MODE_REALTIME, 34, mode_cb);
-    bool ds = kvui_ds_ready();
+    sec(s_body,"DeepSeek");
     char v[96];
-    if (g_kvset.mode == KV_MODE_PIPE) {
-        /* r4.2：识别 / 合成各自选供应商（PAGE_SPPROV）；百炼 Key 行只在用到 dashscope 时显示 */
-        bool ar, tr_; const char *an = kvui_speech_label(KP_ASR, &ar), *tn = kvui_speech_label(KP_TTS, &tr_);
-        kp_speech_t *sp = (kp_speech_t *)malloc(sizeof *sp); bool uses_ds = true, tts_ds = true;
-        if (sp) { kvui_speech_load(sp); tts_ds = !strcmp(sp->tts, "dashscope"); uses_ds = !strcmp(sp->asr, "dashscope") || tts_ds; free(sp); }
-        if (uses_ds) info_row(s_body, S(KS_KEY), ds ? S(KS_KEY_SET) : S(KS_NOCFG), !ds, key_row);
-        snprintf(v, sizeof v, "%s%s", an, ar ? "" : " · 未配置");
-        info_row(s_body, S(KS_STT), v, !ar, asr_row);
-        const ai_prov_t *p = ai_cfg_default(&g_ai);
-        if (p) snprintf(v, sizeof v, "%s · %s", p->name, p->model); else snprintf(v, sizeof v, "%s", S(KS_NOCFG));
-        info_row(s_body, S(KS_CHAT), v, !p, chat_row);
-        snprintf(v, sizeof v, "%s%s", tn, tr_ ? "" : " · 未配置");
-        info_row(s_body, S(KS_TTS), v, !tr_, tts_row);
-        if (tts_ds) {
-            sec(s_body, S(KS_VOICE));
-            lv_obj_t *w = chips(s_body);
-            for (int i = 0; i < KV_TTS_VOICE_N; i++) kui_chip(w, KV_TTS_VOICES[i].name, !strcmp(g_kvset.tts_voice, KV_TTS_VOICES[i].id), voice_pick, (void *)(intptr_t)i);
-        }
-    } else {
-        info_row(s_body, S(KS_KEY), ds ? S(KS_KEY_SET) : S(KS_NOCFG), !ds, key_row);
-        sec(s_body, S(KS_RT_MODEL));
-        lv_obj_t *w = chips(s_body);
-        for (int i = 0; i < KV_RT_MODEL_N; i++) kui_chip(w, KV_RT_MODELS[i].name, !strcmp(g_kvset.rt_model, KV_RT_MODELS[i].id), rtm_pick, (void *)(intptr_t)i);
-        sec(s_body, S(KS_RT_VOICE));
-        w = chips(s_body);
-        for (int i = 0; i < KV_RT_VOICE_N; i++) kui_chip(w, KV_RT_VOICES[i].name, !strcmp(g_kvset.rt_voice, KV_RT_VOICES[i].id), voice_pick, (void *)(intptr_t)i);
-    }
+    bool ar=false, tts_ready=false;
+    kvui_speech_label(KP_ASR,&ar);
+    kvui_speech_label(KP_TTS,&tts_ready);
+    info_row(s_body,S(KS_STT),ar?"DeepSeek":"DeepSeek · 未配置",!ar,asr_row);
+    const ai_prov_t *p=ai_cfg_default(&g_ai);
+    if (p) snprintf(v,sizeof v,"%s · %s",p->name,p->model);
+    info_row(s_body,S(KS_CHAT),p?v:S(KS_NOCFG),!p,chat_row);
+    info_row(s_body,S(KS_TTS),tts_ready?"DeepSeek":"DeepSeek · 未配置",!tts_ready,tts_row);
     snprintf(v, sizeof v, "%s「%s」", S(KS_WAKE), kv_wake_word());
     sw_row(s_body, v, g_kvset.wake && kv_wake_available(), wake_sw);
     lv_obj_t *h = kui_label(s_body, kv_wake_available() ? S(KS_WAKE_HINT) : S(KS_WAKE_NA), F_BODY_S, T.on_surface_var);

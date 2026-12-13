@@ -122,6 +122,8 @@ static cJSON *prov_speech_view(int kind, const kp_speech_t *s, const ai_cfg_t *a
     cJSON_AddStringToObject(o, "active", ASR_ID[kind == KP_ASR ? H->ext->asr_prov : H->ext->tts_prov]);
     const kp_speech_preset_t *P = kind == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
     for (int i = 0; i < KP_SPEECH_COUNT; i++) {
+        if (H->deepseek_speech_only && i != KP_DEEPSEEK) continue;
+
         if (!(kind == KP_ASR ? s->a_saved[i] : s->t_saved[i])) continue;
         const kp_speech_cfg_t *c = kind == KP_ASR ? &s->a[i] : &s->t[i];
         cJSON *x = cJSON_CreateObject(); char key[200], kf[16], m[24];
@@ -152,7 +154,9 @@ static cJSON *prov_view(void)
         cJSON_AddStringToObject(x, "kind", kp_api_name(kp_llm_api(AI_PRESETS[i].id, AI_PRESETS[i].base))); cJSON_AddStringToObject(x, "baseUrl", AI_PRESETS[i].base); cJSON_AddStringToObject(x, "model", AI_PRESETS[i].model); cJSON_AddItemToArray(l, x); }
     for (int k = 1; k <= 2; k++) {
         cJSON *a = cJSON_AddArrayToObject(pr, k == KP_ASR ? "asr" : "tts"); const kp_speech_preset_t *P = k == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
-        for (int i = 0; i < KP_SPEECH_COUNT; i++) { cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
+        for (int i = 0; i < KP_SPEECH_COUNT; i++) {
+        if (H->deepseek_speech_only && i != KP_DEEPSEEK) continue;
+        cJSON *x = cJSON_CreateObject(); cJSON_AddStringToObject(x, "id", P[i].id); cJSON_AddStringToObject(x, "name", P[i].name);
             cJSON *f = cJSON_AddArrayToObject(x, "fields"); if (i == 1) cJSON_AddItemToArray(f, cJSON_CreateString("baseUrl")); if (i != 0 && i != KP_DEEPSEEK) cJSON_AddItemToArray(f, cJSON_CreateString("model"));   /* r4.3.2：dashscope 模型走 voice.sttModel / ttsModel */
             if (k == KP_TTS) cJSON_AddItemToArray(f, cJSON_CreateString("voice")); if (i == 2) cJSON_AddItemToArray(f, cJSON_CreateString("appId")); cJSON_AddItemToArray(f, cJSON_CreateString("key"));
             cJSON_AddStringToObject(x, "model", P[i].model); cJSON_AddStringToObject(x, "voice", P[i].voice); cJSON_AddBoolToObject(x, "streaming", P[i].streaming); cJSON_AddItemToArray(a, x); }
@@ -214,7 +218,9 @@ static bool r42_put_llm(const char *id, const kapi_req_t *rq, kapi_resp_t *rs, c
 }
 static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_resp_t *rs, const uint8_t *SK)
 {
-    int i = kp_speech_index(kind, id); if (i < 0) { err(rs, 404, "not_found", "没有这个语音服务商", NULL); return true; }
+    int i = kp_speech_index(kind, id);
+    if (H->deepseek_speech_only && i >= 0 && i != KP_DEEPSEEK && !M(rq,"DELETE")) { err(rs, 400, "unsupported", "仅支持 DeepSeek", NULL); return true; }
+    if (i < 0) { err(rs, 404, "not_found", "没有这个语音服务商", NULL); return true; }
     kp_speech_t *s = malloc(sizeof *s); if (!s) { err(rs, 500, "internal", "内存不足", NULL); return true; }
     sp_load(s);
     bool *saved = kind == KP_ASR ? &s->a_saved[i] : &s->t_saved[i]; kp_speech_cfg_t *c = kind == KP_ASR ? &s->a[i] : &s->t[i];
@@ -291,7 +297,7 @@ static bool ota_url_ok(const char *u) { size_t n = u ? strlen(u) : 0; return n >
 static void ota_src_view(cJSON *o)
 {
     cJSON_AddStringToObject(o, "url", kapi_ota_url()); cJSON_AddStringToObject(o, "default", KOBI_OTA_DEFAULT_URL); cJSON_AddStringToObject(o, "sourcePage", KOBI_OTA_SOURCE_PAGE);
-    cJSON_AddBoolToObject(o, "placeholder", !(H->set && H->set->ota_url[0]));   /* 默认源是占位：私有仓库，设备匿名读不到 */
+    cJSON_AddBoolToObject(o, "placeholder", false);
     cJSON_AddBoolToObject(o, "isDefault", !(H->set && H->set->ota_url[0]));
     cJSON_AddNumberToObject(o, "secureVersion", KOBI_SECURE_VERSION); cJSON_AddStringToObject(o, "ptab", KOBI_PTAB_ID); cJSON_AddStringToObject(o, "fw", KOBI_FW_VERSION);
 }
@@ -414,8 +420,8 @@ static bool route_r42(const kapi_req_t *rq, kapi_resp_t *rs, const char *p, cons
         ai_load(c); sp_load(s); const char *bad = NULL; char key[200], kf[16];
         int li = -1, ai = -1, ti = -1;
         if (cJSON_GetObjectItem(b, "llm")) { li = l ? ai_find_preset(c, l) : -1; if (li < 0 || !ai_prov_ready(&c->p[li])) bad = "llm"; }
-        if (!bad && cJSON_GetObjectItem(b, "asr")) { ai = kp_speech_index(KP_ASR, a); if (ai < 0 || !kp_speech_ready(s, c, KP_ASR, a, key, sizeof key, kf, sizeof kf)) bad = "asr"; }
-        if (!bad && cJSON_GetObjectItem(b, "tts")) { ti = kp_speech_index(KP_TTS, t); if (ti < 0 || !kp_speech_ready(s, c, KP_TTS, t, key, sizeof key, kf, sizeof kf)) bad = "tts"; }
+        if (!bad && cJSON_GetObjectItem(b, "asr")) { ai = kp_speech_index(KP_ASR, a); if (ai < 0 || (H->deepseek_speech_only && ai != KP_DEEPSEEK) || !kp_speech_ready(s, c, KP_ASR, a, key, sizeof key, kf, sizeof kf)) bad = "asr"; }
+        if (!bad && cJSON_GetObjectItem(b, "tts")) { ti = kp_speech_index(KP_TTS, t); if (ti < 0 || (H->deepseek_speech_only && ti != KP_DEEPSEEK) || !kp_speech_ready(s, c, KP_TTS, t, key, sizeof key, kf, sizeof kf)) bad = "tts"; }
         memset(key, 0, sizeof key); cJSON_Delete(b);
         if (bad) { memset(c, 0, sizeof *c); free(c); free(s); err(rs, 409, "not_configured", "目标服务商还没配好", bad); return true; }
         if (li >= 0) { cpy(c->def_id, sizeof c->def_id, c->p[li].id); ai_store(c); prov_changed("llm"); }

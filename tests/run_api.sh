@@ -35,7 +35,7 @@ if [ -x build-sim/kobi_sim ]; then
   rm -rf build-host/simdata-http
   KOBI_SIM_DATA=build-host/simdata-http ./build-sim/kobi_sim --http $P3 build-host/sim-http-shots > build-host/api_sim.out 2>&1 & PIDS="$PIDS $!"
   wait_up $P3
-  echo "[一致性] 模拟器 kobi_sim --http"; run1 build-host/conf_sim.out $PY protocol/api_conformance.py http://127.0.0.1:$P3 --dump build-host/conf_sim.json
+  echo "[一致性] 模拟器 kobi_sim --http"; run1 build-host/conf_sim.out env KOBI_DEEPSEEK_ONLY=1 $PY protocol/api_conformance.py http://127.0.0.1:$P3 --dump build-host/conf_sim.json
   LOGS="$LOGS build-host/conf_sim.json"
   echo "[端到端] 模拟器设置生效"; export KOBI_SIM_DATA=build-host/simdata-http; run1 build-host/api_effects.out $PYS tests/sim_api_effects.py http://127.0.0.1:$P3 build-host/api-effects
   echo "[r4.1 模拟器] 桌面手势取消 + 25 幅画 / 写盘失败"; run1 build-host/sim_r41.out $PY tests/sim_r41.py build-sim/kobi_sim
@@ -45,7 +45,13 @@ fi
 $PY - $LOGS <<'PYEOF'
 import json, sys
 L = [json.load(open(p)) for p in sys.argv[1:]]
-bad = [(i, a, b) for k in range(1, len(L)) for i, (a, b) in enumerate(zip(L[0], L[k])) if a != b] + ([('len',)] if len({len(x) for x in L}) > 1 else [])
+# Simulator advertises a narrower profile. Compare each restricted response explicitly.
+device = {"voice.mode 非法":[400,"unsupported"], "ASR openai 不能填 appId":[400,"unsupported"],
+          "ASR volc 不能改地址":[400,"unsupported"], "保存火山 ASR（无 Key）":[400,"unsupported"],
+          "删除火山 ASR":[404,"not_found"]}
+def expected(k,row):
+    return [row[0],*device[row[0]]] if k==2 and row[0] in device else row
+bad = [(i, a, b) for k in range(1, len(L)) for i, (a, b) in enumerate(zip(L[0], L[k])) if expected(k,a) != b] + ([('len',)] if len({len(x) for x in L}) > 1 else [])
 print(f"[对比] {len(L)} 份记录 × {len(L[0])} 步，不一致 {len(bad)}")
 for x in bad[:10]: print("  ", x)
 sys.exit(1 if bad else 0)

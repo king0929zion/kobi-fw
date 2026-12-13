@@ -484,6 +484,7 @@ extern bool kvui_ready(void);
 extern bool kvui_available(void);
 extern kv_err_t kvui_start(bool ptt);
 static bool s_vptt;               /* 本次是按住说话 */
+static struct { bool on, cancel; uint32_t t0; lv_point_t start; } REC;
 static float s_vlevel;
 static int s_vuser = -1;          /* 实时模式：用户话语占位气泡下标 */
 static const kui_page_def_t *s_vpage;   /* 函数调用要打开的页面：本轮回答结束后再打开 */
@@ -548,6 +549,12 @@ void ai_voice_event(const kv_event_t *e)
         return;
     case KV_EV_STATE:
         s_vst = e->state;
+        if (s_visible && s_wave && !s_vptt && !REC.on) {
+            bool listen=e->state==KV_ST_LISTENING;
+            lv_obj_set_flag(s_wave,LV_OBJ_FLAG_HIDDEN,!listen);
+            lv_obj_set_flag(s_mic_ic,LV_OBJ_FLAG_HIDDEN,listen);
+            if (listen) { s_vlevel=0; lv_obj_set_style_opa(s_wave,LV_OPA_COVER,0); }
+        }
         if (e->state == KV_ST_LISTENING || e->state == KV_ST_CONNECTING) { ST = S_LISTEN; if (e->state == KV_ST_LISTENING) s_listen[0] = 0; }
         else if (e->state == KV_ST_THINKING) ST = S_THINK;
         else if (e->state == KV_ST_SPEAKING) ST = S_SPEAK;
@@ -662,7 +669,6 @@ static void play_cb(lv_event_t *e)
 
 /* 按住说话：松开发送，上滑取消；09：启动失败立即结束本次按压，不上传；第 3 节：15 秒上限即结束并提示 */
 static void stt_edit_done(const char *t, void *ud) { (void)ud; if (t && *t) ask(t, true); }
-static struct { bool on, cancel; uint32_t t0; lv_point_t start; } REC;
 static vp_t s_vp;
 static uint32_t s_stt_seq;
 static void stt_cb(const char *text, const char *err, void *ud)
@@ -708,15 +714,16 @@ static void rec_finish(bool cancel)
 static void wave_tick(lv_timer_t *t)
 {
     (void)t;
-    if (!REC.on || !s_wave) return;
-    if (!s_vptt && (vp_tick(&s_vp, lv_tick_get()) || hal_rec_limit_hit())) { kui_toast("已到 15 秒上限，已结束录音"); rec_finish(false); return; }
-    float lv = s_vptt ? s_vlevel : hal_rec_level();
+    bool handsfree=!REC.on && s_vst==KV_ST_LISTENING;
+    if ((!REC.on && !handsfree) || !s_wave) return;
+    if (REC.on && !s_vptt && (vp_tick(&s_vp, lv_tick_get()) || hal_rec_limit_hit())) { kui_toast("已到 15 秒上限，已结束录音"); rec_finish(false); return; }
+    float lv = (handsfree || s_vptt) ? s_vlevel : hal_rec_level();
     uint32_t now = lv_tick_get();
     for (int i = 0; i < 14; i++) {
         float h = 5 + fabsf(sinf(now / 160.f + i * .8f)) * 16 * (.35f + .65f * lv) * kui_rnd(.6f, 1);
         lv_obj_set_height(s_bars[i], (int32_t)h);
     }
-    lv_obj_set_style_opa(s_wave, REC.cancel ? 0 : 255, 0);
+    lv_obj_set_style_opa(s_wave, REC.on && REC.cancel ? 0 : 255, 0);
 }
 /* r4.3.2：「未配置」与「麦克风硬件不可用」分开提示（以前统一成「麦克风不可用」） */
 extern const char *kvui_missing(void);
@@ -743,6 +750,15 @@ void ai_voice_err_text(int err, char *out, size_t cap)
     if (err == KV_E_NOCFG) { const char *m = kvui_missing(); snprintf(out, cap, "%s · 缺%s", kv_str(KS_NOCFG, l), m ? kp_voice_missing_text(m) : "语音服务"); }
     else if (err == KV_E_AUDIO) snprintf(out, cap, "%s · %s", kv_str(KS_ERROR, l), mic_fail_text());
     else snprintf(out, cap, "%s · %s", kv_str(KS_ERROR, l), kv_err_reason((kv_err_t)err));
+}
+void ai_start_wake_capture(void)
+{
+    if (!s_visible || REC.on || kv_busy()) return;
+    if (!kvui_ready()) { v_err_now(KV_E_NOCFG); return; }
+    cut_gen();
+    s_vptt=false; s_vlevel=0;
+    kv_err_t err=kvui_start(false);
+    if (err) v_err_now(err);
 }
 static void mic_ev(lv_event_t *e)
 {

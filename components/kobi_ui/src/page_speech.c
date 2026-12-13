@@ -27,6 +27,7 @@ static sp_form_t *S;
 static const kp_speech_preset_t *pre(int kind, int i) { return kind == KP_ASR ? &KP_ASR_PRESETS[i] : &KP_TTS_PRESETS[i]; }
 static kp_speech_cfg_t *cur(void) { return S->kind == KP_ASR ? &S->sp.a[S->sel] : &S->sp.t[S->sel]; }
 static void sp_draw(void);
+static void select_voice(int i) { snprintf(cur()->voice,sizeof cur()->voice,"%s",i?"tide":"stella"); }
 
 static void chip_cb(lv_event_t *e)
 {
@@ -93,18 +94,12 @@ static void sp_draw(void)
     if (!S || !S->body) return;
     int sy = lv_obj_get_scroll_y(S->body);
     lv_obj_clean(S->body);
-    lv_obj_t *hs = kui_obj(S->body);
-    lv_obj_set_size(hs, lv_pct(100), 36);
-    lv_obj_add_flag(hs, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(hs, LV_DIR_HOR); lv_obj_set_scrollbar_mode(hs, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_flex_flow(hs, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(hs, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(hs, 6, 0);
-    for (int i = 0; i < KP_SPEECH_COUNT; i++) kui_chip(hs, pre(S->kind, i)->name, i == S->sel, chip_cb, (void *)(intptr_t)i);
-    const kp_speech_preset_t *p = pre(S->kind, S->sel);
-    kp_speech_cfg_t *c = cur();
-    if (S->sel == 1) field("接口地址", c->base, "https://…/v1", SF_BASE);
-    if (S->sel != 0 && S->sel != KP_DEEPSEEK) field(S->sel == 2 && S->kind == KP_TTS ? "集群" : S->sel == 2 ? "资源 ID" : "模型", c->model, NULL, SF_MODEL);
-    if (S->kind == KP_TTS && S->sel != 0) field("音色", c->voice, S->sel == KP_DEEPSEEK ? "stella / tide" : S->sel == 1 ? "alloy" : "zh_female_…", SF_VOICE);
-    if (p->need_app_id) field("App ID", c->app_id, NULL, SF_APP);
+    const kp_speech_preset_t *p = pre(S->kind,S->sel);
+    kui_label(S->body,"DeepSeek",F_BODY_M,T.on_surface);
+    if (S->kind==KP_TTS) {
+        static const char *labels[]={"Stella","Tide"};
+        kui_seg(S->body,labels,NULL,2,!strcmp(cur()->voice,"tide"),36,select_voice);
+    }
     char shown[64] = "";
     if (S->key[0]) kp_mask(S->key, shown, sizeof shown);
     else { char k[200]; if (kp_key_get(S->kind, p->id, k, sizeof k) && k[0]) kp_mask(k, shown, sizeof shown); memset(k, 0, sizeof k); }
@@ -126,7 +121,7 @@ static void sp_create(lv_obj_t *root, void *param)
     S->kind = (int)(intptr_t)param == KP_TTS ? KP_TTS : KP_ASR;
     kvui_speech_load(&S->sp);
     int i = kp_speech_index(S->kind, S->kind == KP_ASR ? S->sp.asr : S->sp.tts);
-    S->sel = i < 0 ? 0 : i;
+    S->sel = KP_DEEPSEEK;
     lv_obj_t *right;
     kui_bar(root, S->kind == KP_ASR ? "识别服务" : "合成服务", &right);
     kui_ibtn(right, "check", 20, IB_FILLED, save_cb, NULL);

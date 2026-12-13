@@ -65,6 +65,17 @@ static void sp_mirror_active(void)
 void kapi_voice_migrate(void)
 {
     if (!H || !H->ext || !H->kv) return;
+    if (H->deepseek_speech_only) {
+        if (H->ext->v_mode || H->ext->asr_prov != KP_DEEPSEEK || H->ext->tts_prov != KP_DEEPSEEK) {
+            H->ext->v_mode = 0;
+            H->ext->asr_prov = H->ext->tts_prov = KP_DEEPSEEK;
+            kapi_ext_save(H->ext, H->kv);
+        }
+        sp_mirror_active();
+        s_vready = -1;
+        kapi_voice_recheck();
+        return;
+    }
     kp_speech_t *s = malloc(sizeof *s); if (!s) return;
     sp_load(s); bool ch = false;
     if (H->kv->get_i32("x_asr", -1) < 0) { int i = kp_speech_index(KP_ASR, s->asr); if (i > 0) { H->ext->asr_prov = i; ch = true; } }
