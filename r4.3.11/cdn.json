@@ -1,0 +1,19 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.11",
+ "secureVersion": 1,
+ "channel": "preview",
+ "ptab": "kobi-pt-r431",
+ "size": 4280832,
+ "sha256": "31cee436f26d03a0e7a73465c0a485ef01d3d6b7caf5933dce590ad815a8ebf1",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@044b48e96b2cadfdb9565b256b6c2890c6a08f28/r4.3.11/kobi_os_fw.bin",
+ "notes": "手绘衣柜、装饰贴合、气泡随文伸缩、AI收尾和离线计时。",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "AbjZ5xWx+EVOGY5buB0rdyOu6PezdaUyMSPcmbh8Q5kXa9cxyZKP7nAE2EaahXroyzRjiRYquhU+jEKKN/22t0wOcSrc6XKYk1/BGUw+uvNyTGoy8D86AQICXuCMzvAo/kk2vutSPpYss0RlP2y0KEMyAeQdGVb5KcT/pM5gsDi6XCwt5nGbBS8BgdJNq9kVsBIWi5fmPEknb/QtM/FcEcrW1NVIyMbNDon59OhvHylAz1aRnCslFXrZU2Ze0K9oAOex9b6L19kSOB8TEmP1ZJRZzADgQMaSjBSRqHJRvFqva0fO9xXLaJCMhMwi3O27/c5b9VzAfAcTYSxDglegO6DNsFzU6PsbnTecgFkYW2DCh1UpKTTsb2cNmHtW/mos4p31EFL4BE4QjVR+N67QAe/szK8VZaIxBYMfwTNKOEX0oThRCI7Y76iTO9i5gW2E+bqO0LmxHpYCwjZdmHAs/aI9dYco+WJhel+EeSLpcjSvdHxQHrF5wpMXVizQAR5g"
+  }
+ ]
+}
