@@ -22,11 +22,11 @@
 #define BH_MIN 30
 static lv_obj_t *s_root, *s_box, *s_lbl, *s_t1, *s_t2;
 static char s_id[12], s_page[16];
-static bool s_expanded, s_trunc;
+static bool s_expanded, s_trunc, s_on_kobi_layer;
 static char s_full[KB_TEXT_MAX * 4 + 4];
 static struct { bool on; lv_point_t p0, last; uint32_t t0, tl; float vx; bool moved; } G;
 
-static void del_all(void) { if (s_box) { lv_obj_delete(s_box); s_box = NULL; } if (s_t1) { lv_obj_delete(s_t1); s_t1 = NULL; } if (s_t2) { lv_obj_delete(s_t2); s_t2 = NULL; } s_lbl = NULL; s_id[0] = 0; G.on = false; }
+static void del_all(void) { if (s_box) { lv_obj_delete(s_box); s_box = NULL; } if (s_t1) { lv_obj_delete(s_t1); s_t1 = NULL; } if (s_t2) { lv_obj_delete(s_t2); s_t2 = NULL; } s_lbl = NULL; s_id[0] = 0; G.on = false; s_on_kobi_layer = false; }
 static void dot(lv_obj_t **o, int d, int x, int y)
 {
     *o = kui_obj(s_root); lv_obj_set_size(*o, d, d); lv_obj_set_pos(*o, x, y);
@@ -126,7 +126,7 @@ void bubble_ui_attach(lv_obj_t *root)
     s_root = root; s_box = s_lbl = s_t1 = s_t2 = NULL; s_id[0] = 0; G.on = false;
     const kb_item_t *c = kbub_current(); if (c) bubble_ui_show(c);
 }
-void bubble_ui_detach(void) { s_root = NULL; s_box = s_lbl = s_t1 = s_t2 = NULL; s_id[0] = 0; G.on = false; }
+void bubble_ui_detach(void) { if (s_on_kobi_layer) del_all(); s_root = NULL; s_box = s_lbl = s_t1 = s_t2 = NULL; s_id[0] = 0; G.on = false; }
 bool bubble_ui_visible(void) { return s_box != NULL; }
 /* 开始拖 Kobi / 转场 / 下拉通知：收起（记为已展示，how=nav） */
 void bubble_ui_nav(void) { if (s_box && s_id[0]) { char id[12]; snprintf(id, sizeof id, "%s", s_id); kbub_dismiss(id, KB_DISMISSED, "nav"); } }
@@ -159,7 +159,20 @@ void bubble_release(lv_point_t p)
         return;
     }
     if (abs(dx) > 10 || abs(dy) > 10 || lv_tick_get() - G.t0 > 600) return;   /* 竖向拖或长按：不处理 */
-    if (s_trunc && !s_expanded) { s_expanded = true; layout(); return; }   /* 先展开全文 */
+    if (s_trunc && !s_expanded) {
+        s_expanded = true;
+        /* The full message can cross the character on a 320px display. Put the read
+         * view above Kobi (but below system overlays) so no text gets painted over. */
+        lv_obj_t *above = nav_kobi_layer();
+        if (above) {
+            if (s_t2) lv_obj_set_parent(s_t2, above);
+            if (s_t1) lv_obj_set_parent(s_t1, above);
+            lv_obj_set_parent(s_box, above);
+            s_on_kobi_layer = true;
+        }
+        layout();
+        return;
+    }
     char id[12], pg[16]; snprintf(id, sizeof id, "%s", s_id); snprintf(pg, sizeof pg, "%s", s_page);
     kbub_dismiss(id, KB_TAPPED, "tap");
     if (pg[0]) { const kui_page_def_t *d = kui_page_find(pg); if (d) nav_go(d, NULL, VIA_SUB); }
