@@ -1098,7 +1098,7 @@ SP_NAME = {"asr": {"deepseek": "DeepSeek", "dashscope": "通义 Paraformer", "op
 D_SP = {"asr": {}, "tts": {}}      # 已保存的语音供应商（dashscope 视为总是可用的默认，不在这里）
 D_BUB = {"current": None, "queue": [], "recent": []}
 OTA_SRC = {"url": None}
-OTA_DEFAULT = "https://raw.githubusercontent.com/king0929zion/kobi-fw/ota/kobi-ota.json"   # 与固件 KOBI_OTA_DEFAULT_URL 相同
+OTA_DEFAULT = "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json"   # 与固件 KOBI_OTA_DEFAULT_URL 相同
 
 def mask(k): return "" if not k else ("…" if len(k) < 10 else k[:3] + "…" + k[-4:])
 def llm_ready(a): return bool(a.get("key") and a.get("model") and re.match(r"^https?://\S+$", a.get("baseUrl") or ""))

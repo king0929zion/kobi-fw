@@ -217,7 +217,7 @@ void kapi_task_done(const char *kind, bool ok, const char *code, const char *msg
 void kapi_ota_pull_progress(int stage, int pct, const char *msg);
 /* 默认更新源为 CDN 上的签名清单 */
 #define KOBI_OTA_SOURCE_PAGE "https://github.com/king0929zion/kobi-fw/releases"
-#define KOBI_OTA_DEFAULT_URL "https://raw.githubusercontent.com/king0929zion/kobi-fw/ota/kobi-ota.json"
+#define KOBI_OTA_DEFAULT_URL "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json"
 const char *kapi_ota_url(void);                            /* 设置里的更新源，空 = 官方更新源 */
 /* 配对窗口（机身「配对新手机」）：没有已配对手机时总是开着；有时需在机身打开，限时 */
 void kapi_pair_window_open(int sec);

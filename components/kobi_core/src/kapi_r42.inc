@@ -361,8 +361,8 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
 const char *kapi_ota_url(void)
 {
     const char *custom = H && H->set ? H->set->ota_url : NULL;
-    /* The legacy branch CDN can lag behind a signed publish. Only migrate the exact official alias. */
-    return !custom || !*custom || !strcmp(custom, "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json")
+    /* Normalize the exact mobile bridge used to select CDN on older firmware. */
+    return !custom || !*custom || !strcmp(custom, KOBI_OTA_DEFAULT_URL "?kobi-source=cdn")
            ? KOBI_OTA_DEFAULT_URL : custom;
 }
 static bool ota_url_ok(const char *u) { size_t n = u ? strlen(u) : 0; return n > 8 && n < sizeof(((kobi_settings_t *)0)->ota_url) && !strncmp(u, "https://", 8) && !strpbrk(u, " \r\n\"<>"); }
