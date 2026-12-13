@@ -769,17 +769,22 @@ static void test_run(void)
 static void main_task(void *arg)
 {
     (void)arg;
-    if (!OS->audio_acquire(1500)) {
+    bool owns_audio = OS->audio_acquire(1500);
+    if (!owns_audio) {
         set_state(KV_ST_ERROR);
-        emit(K.say ? KV_EV_READ_DONE : K.test_only ? KV_EV_TEST : KV_EV_ERROR, KV_E_AUDIO, kv_err_reason(KV_E_AUDIO), NULL, 0);
+        /* emit() maps TEST to READ_DONE for standalone reading. Passing
+         * READ_DONE here instead would be filtered out and leave the UI stuck. */
+        emit(K.test_only ? KV_EV_TEST : KV_EV_ERROR, KV_E_AUDIO, kv_err_reason(KV_E_AUDIO), NULL, 0);
     } else {
         if (K.test_only) test_run();
         else if (K.cfg.set.mode == KV_MODE_REALTIME) session_rt();
         else session_pipe();
-        OS->audio_release();
     }
     wipe(K.cfg.ds_key, sizeof K.cfg.ds_key); wipe(K.cfg.chat_key, sizeof K.cfg.chat_key); wipe(K.cfg.asr_key, sizeof K.cfg.asr_key); wipe(K.cfg.tts_key, sizeof K.cfg.tts_key);
+    /* Never hand off the codec while the old player can still turn off
+     * the amplifier. Keep the ring alive until playback actually exits. */
     while (K.player_on) OS->sleep_ms(20);
+    if (owns_audio) OS->audio_release();
     if (K.state != KV_ST_ERROR) set_state(KV_ST_IDLE);
     else { K.state = KV_ST_IDLE; }
     free(K.say); K.say = NULL;

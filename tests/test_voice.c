@@ -444,13 +444,31 @@ static void e2e(void)
     CHECK(wait_idle(3000), "stopped");
     g_speed = 20;
 
-    scen("reply audio");
+    scen("reply audio busy must complete");
+    c = cfg("sk-ok", "", KV_MODE_PIPE);
+    CHECK(KV_POSIX.audio_acquire(0), "mock takes audio channel");
+    CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_idle(3000), "reply worker exits after acquire failure");
+    CHECK(n_test==1 && test_err==KV_E_AUDIO && n_err==0 && !g_spk_samples, "READ_DONE emitted exactly once with audio error");
+    CHECK(!KV_POSIX.audio_acquire(0), "failed worker did not release another owner's audio");
+    KV_POSIX.audio_release();
+
+    scen("reply audio recovers after busy");
     c = cfg("sk-ok", "", KV_MODE_PIPE);
     CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_idle(10000) && n_test==1 && test_err==KV_OK && g_spk_samples>0,"text reply played");
     scen("speaker error");
     extern volatile int fail_spk; fail_spk=1;
     CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_idle(10000) && n_test==1 && test_err==KV_E_AUDIO && !g_spk_samples,"write failure surfaced");
     fail_spk=0;
+    scen("cancel holds audio ownership until player exits");
+    extern volatile int g_spk_tail_hold_ms, g_audio_released_while_speaker_on;
+    g_spk_tail_hold_ms = 1500;
+    g_audio_released_while_speaker_on = 0;
+    CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_state(KV_ST_SPEAKING,5000), "reply starts speaking");
+    kv_interrupt();
+    CHECK(wait_idle(5000) && n_test==1, "cancel completes");
+    CHECK(!g_audio_released_while_speaker_on, "audio owner is released after amp off");
+    g_spk_tail_hold_ms = 0;
+
     scen("test button");
     c = cfg("sk-ok", "", KV_MODE_PIPE);
     kv_test(&c); CHECK(wait_idle(10000), "done");
@@ -478,6 +496,7 @@ static void e2e(void)
 int main(int argc, char **argv)
 {
     if (argc > 1) PORT = atoi(argv[1]);
+    if (argc > 2) MOCKLOG = argv[2];
     mock_port=PORT; srand(1);
     kv_set_os(&KV_POSIX);
     kv_host_t h = {.on_event = on_event, .tool_exec = tool_exec, .build_msgs = build_msgs};

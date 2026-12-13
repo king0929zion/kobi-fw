@@ -57,11 +57,11 @@ volatile int g_mic_pos;                  /* 已读样本数 */
 volatile int g_mic_speech_from = 12000, g_mic_speech_to = 48000;   /* 0.5 s 静音后说 1.5 s */
 volatile int g_mic_fail;
 volatile long g_spk_samples, g_spk_writes;
-volatile int g_spk_power_on, g_spk_power_cycles;
+volatile int g_spk_power_on, g_spk_power_cycles, g_spk_tail_hold_ms, g_audio_released_while_speaker_on;
 volatile int g_speed = 20;               /* 播放加速倍数 */
 volatile int g_mic_speed = 10;           /* 麦克风加速倍数 */
 static bool p_acq(int t) { (void)t; pthread_mutex_lock(&g_audio_lock); bool ok = !s_audio_held; if (ok) s_audio_held = 1; pthread_mutex_unlock(&g_audio_lock); return ok; }
-static void p_rel(void) { pthread_mutex_lock(&g_audio_lock); s_audio_held = 0; pthread_mutex_unlock(&g_audio_lock); }
+static void p_rel(void) { pthread_mutex_lock(&g_audio_lock); if (g_spk_power_on) g_audio_released_while_speaker_on++; s_audio_held = 0; pthread_mutex_unlock(&g_audio_lock); }
 static int p_mic(int16_t *b, int n, int t)
 {
     (void)t;
@@ -76,7 +76,7 @@ static int p_mic(int16_t *b, int n, int t)
 }
 volatile int fail_spk;
 static int p_spk(const int16_t *b, int n) { (void)b; if (fail_spk) return -1; g_spk_samples += n; g_spk_writes++; usleep((useconds_t)(n * 1000000LL / 24000 / g_speed)); return n; }
-static void p_pow(bool on) { if (on && !g_spk_power_on) g_spk_power_cycles++; g_spk_power_on = on; }
+static void p_pow(bool on) { if (on && !g_spk_power_on) g_spk_power_cycles++; if (!on && g_spk_tail_hold_ms) usleep((useconds_t)g_spk_tail_hold_ms * 1000); g_spk_power_on = on; }
 static uint32_t p_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000); }
 static void p_sleep(int ms) { usleep((useconds_t)ms * 1000); }
 static uint32_t p_rand(void) { return ((uint32_t)rand() << 16) ^ (uint32_t)rand(); }
