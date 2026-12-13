@@ -315,6 +315,12 @@ int main(int argc, char **argv)
             printf("BUB posted=%d why=%s shown=%d text=%s\n", it != NULL, why, cur != NULL, cur ? cur->text : "");
         }
         else if (!strcmp(cmd, "bubstate")) { const kb_item_t *cur = kbub_current(); printf("BUBST shown=%d text=%s\n", cur != NULL, cur ? cur->text : ""); }
+        else if (!strcmp(cmd, "bubgeom")) {
+            extern bool bubble_ui_layout_state(int *, int *, int *, int *, bool *);
+            int w, h, x, y; bool more;
+            if (bubble_ui_layout_state(&w, &h, &x, &y, &more)) printf("BUBGEOM w=%d h=%d x=%d y=%d more=%d\n", w, h, x, y, more);
+            else puts("BUBGEOM hidden");
+        }
         else if (!strcmp(cmd, "envstate")) { float t = 0, h = 0; bool ok = kenv_now(&t, &h); printf("ENV state=%d ok=%d t=%.1f h=%.0f\n", (int)kenv_state(), ok, t, h); }
         else if (!strcmp(cmd, "resstate")) printf("RES status=%d fonts=%d\n", (int)kres_status(), kres_font_count());
         else if (!strcmp(cmd, "themestate")) printf("THEME dark=%d body=%02X%02X%02X eye=%02X%02X%02X\n", T.dark, T.kobi_body.red, T.kobi_body.green, T.kobi_body.blue, T.kobi_eye.red, T.kobi_eye.green, T.kobi_eye.blue);

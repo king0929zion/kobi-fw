@@ -11,9 +11,14 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define BX 206
 #define BY 26
-#define BW 108
+#define B_RIGHT 6
+#define B_LEFT 10
+#define BW_MIN 40
+#define BW_FOLDED 126
+#define BW_OPEN 172
+#define B_PAD_X 10
+#define B_PAD_Y 7
 #define BH_MIN 30
 static lv_obj_t *s_root, *s_box, *s_lbl, *s_t1, *s_t2;
 static char s_id[12], s_page[16];
@@ -49,33 +54,60 @@ static void fade_out(int dir)
 }
 static void layout(void)
 {
+    lv_obj_update_layout(s_root);
+    const lv_font_t *font = lv_obj_get_style_text_font(s_lbl, 0);
+    int spacing = lv_obj_get_style_text_letter_space(s_lbl, 0);
+    int line_space = lv_obj_get_style_text_line_space(s_lbl, 0);
+    int line_height = lv_font_get_line_height(font);
+    int stride = line_height + line_space;
+    int right = lv_obj_get_content_width(s_root) - B_RIGHT;
+    int maxw = LV_MAX(BW_MIN, LV_MIN(right - B_LEFT, s_expanded ? BW_OPEN : BW_FOLDED));
+
+    /* Measure the unwrapped text first; only switch to a fixed wrap width when necessary. */
+    lv_point_t natural, wrapped;
+    lv_text_get_size(&natural, s_full, font, spacing, line_space, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    int w = LV_CLAMP(BW_MIN, natural.x + 2 * B_PAD_X, maxw);
+    int textw = w - 2 * B_PAD_X;
+    lv_text_get_size(&wrapped, s_full, font, spacing, line_space, textw, LV_TEXT_FLAG_NONE);
+    int available = lv_obj_get_content_height(s_root) - BY - 20 - 2 * B_PAD_Y;
+    int maxlines = s_expanded ? LV_MAX(1, (available + line_space) / stride) : 2;
+    int lines = LV_MAX(1, (wrapped.y + line_space + stride - 1) / stride);
+    int show = LV_MIN(lines, maxlines);
+    int label_h = show * stride - line_space;
+    int h = LV_MAX(BH_MIN, label_h + 2 * B_PAD_Y);
+    int x = right - w;
+    s_trunc = lines > show;
+
+    lv_obj_set_pos(s_box, x, BY);
+    lv_obj_set_size(s_box, w, h);
+    lv_obj_set_style_radius(s_box, show == 1 ? h / 2 : 16, 0);
+    lv_label_set_long_mode(s_lbl, s_trunc ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
+    lv_obj_set_size(s_lbl, textw, label_h);
     lv_label_set_text(s_lbl, s_full);
-    lv_obj_set_width(s_lbl, BW - 20);
-    lv_label_set_long_mode(s_lbl, s_expanded ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_DOT);
-    lv_obj_update_layout(s_lbl);
-    int line = lv_font_get_line_height(F_BODY_M) + 2;
-    int need = lv_obj_get_self_height(s_lbl); (void)need;
-    lv_point_t sz; lv_text_get_size(&sz, s_full, F_BODY_M, 0, 2, BW - 20, LV_TEXT_FLAG_NONE);
-    int lines = (sz.y + 1) / line; if (lines < 1) lines = 1;
-    s_trunc = lines > 2;
-    int show = s_expanded ? (lines > 5 ? 5 : lines) : (lines > 2 ? 2 : lines);
-    lv_obj_set_height(s_lbl, show * line);
-    int h = show * line + 14; if (h < BH_MIN) h = BH_MIN;
-    lv_obj_set_size(s_box, BW, h);
-    lv_obj_set_style_radius(s_box, show == 1 ? h / 2 : 16, 0);   /* 单行 = 胶囊，多行 = 大圆角 */
-    if (s_t1) lv_obj_set_pos(s_t1, BX + 2, BY + h + 1);
-    if (s_t2) lv_obj_set_pos(s_t2, BX - 4, BY + h + 9);
+    lv_obj_center(s_lbl);
+    if (s_t1) lv_obj_set_pos(s_t1, x + 2, BY + h + 1);
+    if (s_t2) lv_obj_set_pos(s_t2, x - 4, BY + h + 9);
 }
+#ifdef KOBI_SIM
+bool bubble_ui_layout_state(int *w, int *h, int *x, int *y, bool *more)
+{
+    if (!s_box) return false;
+    lv_obj_update_layout(s_box);
+    *w = lv_obj_get_width(s_box); *h = lv_obj_get_height(s_box);
+    *x = lv_obj_get_x(s_box); *y = lv_obj_get_y(s_box); *more = s_trunc;
+    return true;
+}
+#endif
 void bubble_ui_show(const kb_item_t *it)
 {
     if (!s_root) return;
     del_all();
     snprintf(s_id, sizeof s_id, "%s", it->id); snprintf(s_page, sizeof s_page, "%s", it->page); snprintf(s_full, sizeof s_full, "%s", it->text);
     s_expanded = false;
-    dot(&s_t2, 5, BX - 4, BY + 40); dot(&s_t1, 8, BX + 2, BY + 32);   /* 尾巴：两个实心小圆指向 Kobi（不是阴影） */
-    s_box = kui_obj(s_root); lv_obj_set_pos(s_box, BX, BY);
+    dot(&s_t2, 5, 0, 0); dot(&s_t1, 8, 0, 0);   /* 尾巴：两个实心小圆指向 Kobi（不是阴影） */
+    s_box = kui_obj(s_root);
     lv_obj_set_style_bg_color(s_box, T.sc_high, 0); lv_obj_set_style_bg_opa(s_box, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(s_box, 10, 0); lv_obj_set_style_pad_ver(s_box, 7, 0);
+    lv_obj_set_style_pad_hor(s_box, B_PAD_X, 0); lv_obj_set_style_pad_ver(s_box, B_PAD_Y, 0);
     lv_obj_remove_flag(s_box, LV_OBJ_FLAG_CLICKABLE); lv_obj_remove_flag(s_box, LV_OBJ_FLAG_SCROLLABLE);
     s_lbl = kui_label(s_box, it->text, F_BODY_M, T.on_surface); lv_obj_set_style_text_line_space(s_lbl, 2, 0);
     layout();
