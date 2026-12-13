@@ -424,7 +424,8 @@ def main():
     # Kobi
     st, j = req("POST", "/api/v1/kobi/emote", {"expr": "happy", "ms": 600}); step("远程表情", st, j, 200)
     st, j = req("POST", "/api/v1/kobi/emote", {"expr": "angry"}); step("未知表情", st, j, 400)
-    st, j = req("POST", "/api/v1/kobi/preview", {"deco": 10}); step("装饰预览越界", st, j, 400)
+    st, j = req("POST", "/api/v1/kobi/preview", {"deco": 15}); step("节日装饰预览", st, j, 200)
+    st, j = req("POST", "/api/v1/kobi/preview", {"deco": 16}); step("装饰预览越界", st, j, 400)
     # 天气、Wi-Fi
     st, j = req("GET", "/api/v1/weather"); step("天气", st, j, 200, lambda j: "city" in j and "fetchedAt" in j)
     st, j = req("GET", "/api/v1/wifi"); step("wifi", st, j, 200, lambda j: {"on", "current", "saved"} <= set(j))

@@ -16,7 +16,7 @@ struct kobi_s {
     rz_t rz;
     int size;            /* 比例基准（身体直径 ≈ 0.63 × size） */
     int cs;              /* r3：画布边长 = size × 1.25，给头顶 / 侧面的装饰留空间 */
-    int deco;            /* -2 跟随设置；-1 无；0..8 固定（装饰选择页预览用） */
+    int deco;            /* -2 跟随设置；-1 无；0..14 固定（装饰选择页预览用） */
     kobi_engine_t eng;
     float clock;
     float x, y, s;
@@ -362,15 +362,72 @@ static inline void deco_px(const kobi_deco_t *d, int x, int y, float *r, float *
     *a = d->map[(size_t)d->w * d->h * 2 + i] / 255.f;
     *r = ((c >> 11) & 31) * (255.f / 31); *g = ((c >> 5) & 63) * (255.f / 63); *b = (c & 31) * (255.f / 31);
 }
-static void deco_draw(kobi_t *k, float sx, float sy, float cr, float sr, float px, float lx0, float ly0, int *bb)
+/* Intersect the current body outline with a vertical/horizontal line in unscaled Kobi units.
+ * This is only done once per selected seasonal decoration, never in the pixel loop.
+ * Legacy stickers retain their original positions exactly. */
+static bool deco_slice(const float *body, bool vertical, float at, float *lo, float *hi)
+{
+    unsigned a = vertical ? 0 : 1, b = 1 - a;
+    bool found = false;
+    for (unsigned i = 0, j = 63; i < 64; j = i++) {
+        float a0 = body[2 * j + a], a1 = body[2 * i + a];
+        if (a0 == a1 || (at < a0 && at < a1) || (at > a0 && at > a1)) continue;
+        float b0 = body[2 * j + b], b1 = body[2 * i + b];
+        float v = b0 + (b1 - b0) * ((at - a0) / (a1 - a0));
+        if (!found) { *lo = *hi = v; found = true; }
+        else { if (v < *lo) *lo = v; if (v > *hi) *hi = v; }
+    }
+    return found;
+}
+static void deco_season_anchor(const float *body, unsigned seasonal, float *x, float *y, float *scale)
+{
+    unsigned top_i = 0;
+    float bottom = body[1];
+    for (unsigned i = 1; i < 64; ++i) {
+        if (body[2 * i + 1] < body[2 * top_i + 1]) top_i = i;
+        if (body[2 * i + 1] > bottom) bottom = body[2 * i + 1];
+    }
+    float top = body[2 * top_i + 1], tip_x = body[2 * top_i];
+    if (seasonal == 2 || seasonal == 4) { /* Scarf and pin stay on the lower body. */
+        float t = seasonal == 2 ? .80f : .75f;
+        *y = top + (bottom - top) * t;
+        float left, right;
+        if (deco_slice(body, false, *y, &left, &right)) {
+            float span = right - left;
+            if (seasonal == 2) {
+                *x = (left + right) * .5f - 4.f;
+                *scale = LV_CLAMP(.66f, span / 162.f, 1.05f);
+            } else *x = left + span * .16f;
+        }
+        return;
+    }
+    /* The caps sit into the outline. Hair clips hug the edge; narrow/pointed shapes
+       move the clip towards the crown rather than leaving it floating beside it. */
+    float edge, far;
+    bool cap = seasonal == 0 || seasonal == 3;
+    float depth = cap ? 11.f : 1.f;
+    for (unsigned try = 0; try < 3; ++try) {
+        if (deco_slice(body, true, *x, &edge, &far) && edge <= top + 30.f) {
+            *y = edge + depth;
+            return;
+        }
+        *x = (*x + tip_x) * .5f;
+    }
+    *x = tip_x;
+    *y = top + depth;
+}
+static void deco_draw(kobi_t *k, const float *body, float sx, float sy, float cr, float sr, float px, float lx0, float ly0, int *bb)
 {
     int di = kobi_deco_current(k);
     if (di < 0 || di >= KOBI_DECO_N) return;
     const kobi_deco_t *d = &KOBI_DECOS[di];
-    float upp = d->w_units / d->w, dr = d->rot * 3.14159265f / 180.f, dc = cosf(dr), ds = sinf(dr);
+    float anchor_x = d->px, anchor_y = d->py, scale_adjust = 1.f;
+    if (di >= KOBI_DECO_BASE)
+        deco_season_anchor(body, (unsigned)(di - KOBI_DECO_BASE), &anchor_x, &anchor_y, &scale_adjust);
+    float upp = scale_adjust * d->w_units / d->w, dr = d->rot * 3.14159265f / 180.f, dc = cosf(dr), ds = sinf(dr);
     /* 贴纸像素 (x,y) → 画布坐标：先放到身体坐标（单位），再走与身体相同的变换（以脚底 v=96 为挤压与旋转支点） */
 #define FWD(X, Y, OX, OY) do { float _ux = ((X) - d->ax * d->w) * upp, _uy = ((Y) - d->ay * d->h) * upp; \
-        float _u = d->px + _ux * dc - _uy * ds, _v = d->py + _ux * ds + _uy * dc; \
+        float _u = anchor_x + _ux * dc - _uy * ds, _v = anchor_y + _ux * ds + _uy * dc; \
         float _x = _u * sx, _y = (_v - 96) * sy; float _rx = _x * cr - _y * sr, _ry = _x * sr + _y * cr + 96; \
         OX = lx0 + _rx * px; OY = ly0 + _ry * px; } while (0)
     float o0x, o0y, o1x, o1y, o2x, o2y, o3x, o3y;
@@ -470,7 +527,7 @@ static void render_body(kobi_t *k)
     rz_poly(&k->rz, flat, n);
     rz_fill_argb(&k->rz, k->buf, T.kobi_body, 1.f, bb);
     /* 角色装饰：画在身体之上、眼睛之下 —— 眨眼和眼睛移动永远不被遮挡；随呼吸、弹跳、挤压、旋转、拖动一起变换 */
-    deco_draw(k, sx, sy, cr, sr, px, lx0, ly0, bb);
+    deco_draw(k, f.body, sx, sy, cr, sr, px, lx0, ly0, bb);
     k->n_eye = 0;
     for (int e = 0; e < f.n_eyes; e++) {
         float cap[64], pts[64]; int m;

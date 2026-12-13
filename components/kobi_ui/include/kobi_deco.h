@@ -1,7 +1,7 @@
 /* 角色装饰（贴纸）：RGB565A8 位图 + 摆放参数。坐标单位为 Kobi 引擎单位（身体半径 100），y 向下，相对身体中心 */
 #pragma once
 #include <stdint.h>
-#define KOBI_DECO_N 9
+#include "kobi_deco_catalog.h"
 typedef struct {
     const char *id, *name;
     const uint8_t *map;     /* w*h*2 RGB565（小端）后接 w*h A8 */

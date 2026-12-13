@@ -1,4 +1,5 @@
 #include "kobi_core.h"
+#include "kobi_deco_catalog.h"
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -46,7 +47,7 @@ void kobi_settings_sanitize(kobi_settings_t *s)
     s->ctx_budget = s->ctx_budget ? clampi(s->ctx_budget, 1000, 32000) : 6000;
     s->max_tokens = clampi(s->max_tokens, 0, 8192);
     s->tz = clampi(s->tz, -720, 840);
-    s->deco = clampi(s->deco, 0, 9);
+    s->deco = clampi(s->deco, 0, KOBI_DECO_N);
     /* 去掉 Base URL 末尾的 / */
     size_t n = strlen(s->ai_base);
     while (n && s->ai_base[n - 1] == '/') s->ai_base[--n] = 0;
@@ -72,7 +73,7 @@ void kobi_settings_load(kobi_settings_t *s, const kv_backend_t *kv)
     s->city_lon = kv->get_i32("city_lon", (int32_t)(s->city_lon * 1e5f)) / 1e5f;
     { int32_t v = kv->get_i32("idle_off", s->idle_off_s); if (v == 0 || (v >= 15 && v <= 86400)) s->idle_off_s = v; }
     GR("ui_lang", ui_lang, 0, 1); GB("dnd_alarm", dnd_alarm); GB("keep_on", keep_on_timer); GR("ctx_b", ctx_budget, 0, 32000); GR("max_tok", max_tokens, 0, 8192);
-    GR("tz", tz, -720, 840); GS("ota_url", ota_url); GB("demo", demo); GR("deco", deco, 0, 9);
+    GR("tz", tz, -720, 840); GS("ota_url", ota_url); GB("demo", demo); GR("deco", deco, 0, KOBI_DECO_N);
     kobi_settings_sanitize(s);
 }
 

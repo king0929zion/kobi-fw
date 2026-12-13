@@ -1,5 +1,6 @@
 /* Kobi OS r4.2：AI 工具注册表、参数校验、权限、机身确认、Schema 生成、降级解析（纯逻辑） */
 #include "ktools.h"
+#include "kobi_deco_catalog.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,8 @@
     X(clock, "时钟") X(alarms, "闹钟") X(weather, "天气") X(notes, "便签") \
     X(timer, "倒计时") X(calendar, "日历") X(calc, "计算器") X(pomo, "番茄钟") \
     X(draw, "画板") X(vmemo, "语音备忘") X(env, "温湿度") X(maze, "重力迷宫") X(game2048, "2048")
+#define DECO_ENUM(id, zh, en) #id "|"
+#define DECO_DESC(id, zh, en) #id " " zh "；"
 #define PAGE_ENUM(id, label) #id "|"
 #define PAGE_LABEL(id, label) if (!strcmp(page, #id)) return label;
 const char *ktools_dev_page_label(const char *page)
@@ -51,8 +54,8 @@ static const ktool_def_t T[] = {
     {"set_theme", "control", "切换浅色或深色外观。", "mode:e:1:light|dark:外观", KT_W, 0},
     {"set_dnd", "control", "打开或关闭勿扰。", "on:b:1::true 打开勿扰", KT_W, 0},
     {"set_wifi", "control", "打开或关闭 Wi-Fi（关闭会断开 AI，需要用户确认）。", "on:b:1::true 打开", KT_W, KTF_CONFIRM_OFF},
-    {"set_decoration", "kobi", "给 Kobi 换角色装饰：firehat 消防帽、chili 辣椒、propeller 竹蜻蜓、cowboy 牛仔帽、duck 小黄鸭、splash 水花、pencil 铅笔、cat 小白猫、scarf 围巾；none 取下。",
-     "name:e:1:none|firehat|chili|propeller|cowboy|duck|splash|pencil|cat|scarf:装饰", KT_W, 0},
+    {"set_decoration", "kobi", "给 Kobi 换角色装饰：" KOBI_DECO_CATALOG(DECO_DESC),
+     "name:e:1:" KOBI_DECO_CATALOG(DECO_ENUM) ":装饰", KT_W, 0},
     {"kobi_bubble", "kobi", "让 Kobi 在桌面冒一个消息气泡（有频率上限，可能不显示）。", "text:s:1:1..40:气泡文字", KT_W, KTF_NO_APP},
     {"open_page", "system", "打开某个应用页面。", "page:e:1:clock|alarms|weather|notes|timer|calendar|calc|pomo|draw|vmemo|env|settings:页面", KT_W, KTF_NO_APP},
     {"dev_open_page", "system", "在 Kobi 确认后打开指定应用页面，只做导航。", "page:e:1:" DEV_PAGES(PAGE_ENUM) ":公开页面", KT_W, C | KTF_NO_AI},
@@ -71,7 +74,7 @@ bool ktools_app_allowed(const ktool_def_t *t) { return t && !(t->flags & KTF_NO_
 const char *ktools_perm_name(int p) { return p == KT_R ? "read" : p == KT_W ? "write" : "destructive"; }
 
 /* ---------- 参数描述解析 ---------- */
-typedef struct { char name[16]; char type; bool req; char spec[96]; char desc[120]; } kp_param_t;
+typedef struct { char name[16]; char type; bool req; char spec[128]; char desc[120]; } kp_param_t;
 /* 第 idx 个参数；越界返回 false */
 static bool param_at(const char *ps, int idx, kp_param_t *o)
 {

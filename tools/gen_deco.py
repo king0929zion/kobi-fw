@@ -113,10 +113,12 @@ for i, (did, name, wu, anc, pos, rot) in enumerate(DECOS):
     meta.append((did, name, tw, th, wu, anc, pos, rot))
     proto.append((did, name, wu, anc, pos, rot, st))
     print(f'{did:10s} {name} {tw}x{th}')
+lines.append('#include "deco_seasonal_maps.inc"')
 lines.append('const kobi_deco_t KOBI_DECOS[KOBI_DECO_N] = {')
 for did, name, tw, th, wu, anc, pos, rot in meta:
     F = lambda v: f'{float(v):.3f}f'
     lines.append(f'  {{"{did}", "{name}", deco_{did}_map, {tw}, {th}, {F(wu)}, {F(anc[0])}, {F(anc[1])}, {F(pos[0])}, {F(pos[1])}, {F(rot)}}},')
+lines.append('#include "deco_seasonal_entries.inc"')
 lines.append('};')
 open(OUTC, 'w').write('\n'.join(lines) + '\n')
 json.dump([{'id': d, 'name': n, 'w_units': wu, 'anchor': a, 'pos': p, 'rot': r} for d, n, tw, th, wu, a, p, r in meta],

@@ -62,7 +62,7 @@ def openapi():
         "/api/v1/bt": {"get": {"responses": ok(A())}},
         "/api/v1/bt/bonded/{addr}": {"delete": {"parameters": [{"in": "path", "name": "addr", "required": True, "schema": {"type": "string"}}], "responses": ok()}},
         "/api/v1/kobi/emote": {"post": {"requestBody": J({"type": "object", "properties": {"expr": {"type": "string", "enum": spec.EXPRS}, "ms": {"type": "integer", "minimum": 300, "maximum": 10000}}, "required": ["expr"]}), "responses": ok(A())}},
-        "/api/v1/kobi/preview": {"post": {"requestBody": J({"type": "object", "properties": {"deco": {"type": "integer", "minimum": 0, "maximum": 9}}, "required": ["deco"]}), "responses": ok(A())}},
+        "/api/v1/kobi/preview": {"post": {"requestBody": J({"type": "object", "properties": {"deco": {"type": "integer", "minimum": 0, "maximum": len(spec.DECOS) - 1}}, "required": ["deco"]}), "responses": ok(A())}},
         "/api/v1/alarms/stop": {"post": {"responses": ok(A())}},
         "/api/v1/ai": {"get": {"responses": ok(A())}},
         "/api/v1/ai/providers/{preset}": {"parameters": [{"in": "path", "name": "preset", "required": True, "schema": {"type": "string", "enum": spec.AI_PRESETS}}], "put": {"requestBody": J({"type": "object", "properties": {"baseUrl": {"type": "string"}, "model": {"type": "string"}, "key": {"oneOf": [R("Sealed"), {"type": "null"}]}}}), "responses": ok(A())}, "delete": {"responses": ok()}},

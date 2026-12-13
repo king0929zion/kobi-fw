@@ -1,5 +1,6 @@
 /* Kobi 设备管理协议 v1 —— 设备端实现（见 kapi.h 与 /workspace/kobi-protocol/API.md）。 */
 #include "kapi.h"
+#include "kobi_deco_catalog.h"
 #include "kprov.h"
 #include "kr43.h"
 #include "kenv.h"
@@ -247,7 +248,7 @@ static const kf_t F[] = {
     {"kobi", "expression", FT_ENUM, OX(expression), 0, 0, NULL, 0, EV("calm", "happy", "curious", "sleepy", "shy")},
     {"kobi", "animSpeed", FT_INT, OX(anim_speed), 0, 0, IV(75, 100, 125)},
     {"kobi", "idleLife", FT_BOOL, OX(idle_life)},
-    {"kobi", "deco", FT_INT, OS(deco), 0, 9},
+    {"kobi", "deco", FT_INT, OS(deco), 0, KOBI_DECO_N},
     {"kobi", "shape", FT_INT, OS(shape), 0, 5},
     {"kobi", "sleepIdleMin", FT_INT, OX(sleep_idle_min), 0, 0, IV(5, 10, 30, 0)},
     {"kobi", "nightSleep", FT_BOOL, OX(night_sleep)},
@@ -1527,8 +1528,11 @@ static cJSON *caps(void)
     x = cJSON_AddObjectToObject(lb, "voice.wakeWord"); cJSON_AddStringToObject(x, "xiaozhi", "你好小智");
     x = cJSON_AddObjectToObject(lb, "clock.tz");
     for (int i = 0; i < KAPI_TZ_N; i++) { int m = KAPI_TZ_MIN[i]; char s[16]; if (m % 60) snprintf(s, sizeof s, "UTC%s%d:%02d", m >= 0 ? "+" : "−", abs(m) / 60, abs(m) % 60); else snprintf(s, sizeof s, "UTC%s%d", m >= 0 ? "+" : "−", abs(m) / 60); cJSON_AddStringToObject(x, KAPI_TZ_ID[i], s); }
-    static const char *const DECO[] = {"无", "消防帽", "辣椒", "竹蜻蜓", "牛仔帽", "小黄鸭", "水花", "铅笔", "小白猫", "围巾"};
-    cJSON_AddItemToObject(lb, "kobi.deco", cJSON_CreateStringArray(DECO, 10));
+#define DECO_LABEL(id, zh, en) zh,
+    static const char *const DECO[] = { KOBI_DECO_CATALOG(DECO_LABEL) };
+#undef DECO_LABEL
+    _Static_assert(sizeof DECO / sizeof DECO[0] == 1 + KOBI_DECO_N, "decoration catalog count");
+    cJSON_AddItemToObject(lb, "kobi.deco", cJSON_CreateStringArray(DECO, 1 + KOBI_DECO_N));
     x = cJSON_AddObjectToObject(lb, "ai.presets");
     static const char *const PN[] = {"通义千问", "DeepSeek", "自定义", "OpenAI", "Moonshot"};
     for (int i = 0; i < 5; i++) {
@@ -1857,7 +1861,7 @@ static void route(const kapi_req_t *rq, kapi_resp_t *rs)
     if (!strcmp(p, "/api/v1/kobi/preview")) {
         NEED("POST"); cJSON *b = parse_body(rq, rs, true); if (!b) return;
         cJSON *d = cJSON_GetObjectItem(b, "deco");
-        if (!cJSON_IsNumber(d) || d->valuedouble != d->valueint || d->valueint < 0 || d->valueint > 9) { cJSON_Delete(b); err(rs, 400, "bad_value", "0..9", "deco"); return; }
+        if (!cJSON_IsNumber(d) || d->valuedouble != d->valueint || d->valueint < 0 || d->valueint > KOBI_DECO_N) { cJSON_Delete(b); err(rs, 400, "bad_value", KOBI_DECO_MAX_TEXT, "deco"); return; }
         if (H->preview_deco) H->preview_deco(d->valueint);
         cJSON_Delete(b); rs_json(rs, 200, ok_obj()); return;
     }

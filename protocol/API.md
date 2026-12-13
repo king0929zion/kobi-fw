@@ -196,7 +196,7 @@ sealed = {"alg":"ks1","n":base64(nonce),"c":base64(c),"t":base64(tag)}
 | `kobi.expression` | enum | `calm` \| `happy` \| `curious` \| `sleepy` \| `shy` | `"calm"` | 桌面默认表情 |
 | `kobi.animSpeed` | int | 75 \| 100 \| 125 | `100` | 动画速度 % |
 | `kobi.idleLife` | bool | true / false | `true` | 待机小动作（眨眼、张望、游动） |
-| `kobi.deco` | int | 0..9 | `0` | 角色装饰，0 无，1..9 见 capabilities.decos |
+| `kobi.deco` | int | 0..15 | `0` | 角色装饰，0 无，1..15 见 capabilities.labels 的 kobi.deco |
 | `kobi.shape` | int | 0..5 | `0` | 身体形状（设备本地设置，App 可不显示） |
 | `kobi.sleepIdleMin` | int | 5 \| 10 \| 30 \| 0 | `10` | 桌面闲置多少分钟后 Kobi 打盹，0 = 从不 |
 | `kobi.nightSleep` | bool | true / false | `false` | 夜间休眠：时段内自动息屏（设备行为，不改变 Kobi 白天/夜晚的性格和活跃度） |
@@ -298,7 +298,7 @@ sealed = {"alg":"ks1","n":base64(nonce),"c":base64(c),"t":base64(tag)}
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/v1/kobi/emote` | `{"expr":"happy"\|"curious"\|"shy"\|"sleepy"\|"surprised"\|"confused"\|"aggrieved"\|"calm","ms":300..10000(默认 1600)}` 设备桌面 Kobi 做一次表情后回到默认表情 |
-| POST | `/api/v1/kobi/preview` | `{"deco":0..9}` 只预览 3 秒、不保存（主题页挑装饰用） |
+| POST | `/api/v1/kobi/preview` | `{"deco":0..15}` 只预览 3 秒、不保存（主题页挑装饰用） |
 
 ## 8. 时钟与闹钟
 
@@ -556,7 +556,7 @@ App 本地设置（不进设备）：
 - v1 兼容补充（2026-12-08，r4.0）：只把已有行为写明，`proto` 仍为 1，字段与路径不变，旧 App 不受影响。
   - **不支持的取值**（`spec.py` 的 `KNOWN_UNSUPPORTED`）：App 原型里出现过、本设备不支持的取值，提交时返回 `400 unsupported`（`field` = `组.键`），而不是 `bad_value`，App 据此隐藏选项：
     `display.theme` = `auto`（深浅色手动选择）；`clock.face` = `analog`（设备只保留数字时钟）；`weather.source` = `qweather`（和风需另配 Key，固件未接）；`voice.wakeWord` = `hi` / `hey` / `kk`（ESP32-C5 不能自定义唤醒词）。
-  - **角色装饰名称**（`spec.py` 的 `DECOS`）：`capabilities.labels["kobi.deco"]` 是按 `kobi.deco` 下标排列的 10 个名称：0 `无`、1 `消防帽`、2 `辣椒`、3 `竹蜻蜓`、4 `牛仔帽`、5 `小黄鸭`、6 `水花`、7 `铅笔`、8 `小白猫`、9 `围巾`。
+  - **角色装饰名称**（`spec.py` 的 `DECOS`）：`capabilities.labels["kobi.deco"]` 是按 `kobi.deco` 下标排列：0 `无`、1–9 原日常装饰（索引不变）；10–12 `圣诞帽`、`冬青夹`、`铃铛围巾`；13–15 `小巫帽`、`南瓜胸针`、`蝙蝠发夹`。旧版客户端可能不绘制新装饰，仍应原样传递已读到的数字。
   - **日程**（§11）：对外字段不变（`date` / `time` / `remind` / `repeat` 字符串）。设备读档时隔离的损坏条目不出现在列表里，按 id 访问返回 `404 not_found`。备份里的 `events.json` 是设备内部格式（`repeat` 为 0..3）；恢复时设备也接受 `repeat` 写成 `none` / `daily` / `weekly` / `monthly`。
   - **请求体超限**（§0）：设备先读完并丢弃请求体，再回 `413 too_large`，客户端不会在发送途中被断开。
 - **v1.1（2026-12-09，r4.1，`protoMinor:1`）**：新增内容见 §16 与 `CHANGES-r4.1.md`（D1 → D2 → D3 定稿）。`proto` 仍为 1；§0.1 并入 7 个新错误码（`locked` 扩展用途）；`openapi.json` 版本 `1.1`，加 `tasks`、`memory/extract`、`restore` 查询路径与 `X-Kobi-Proto` 头、便签块 `cont`、闹钟 `lastRing`、日程 `lastRemind` 等字段。App 1.0.2 兼容性见 `CHANGES-r4.1.md` §15。

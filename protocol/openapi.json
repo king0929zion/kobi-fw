@@ -656,9 +656,9 @@
        "deco": {
         "type": "integer",
         "minimum": 0,
-        "maximum": 9,
+        "maximum": 15,
         "default": 0,
-        "description": "角色装饰，0 无，1..9 见 capabilities.decos"
+        "description": "角色装饰，0 无，1..15 见 capabilities.labels 的 kobi.deco"
        },
        "shape": {
         "type": "integer",
@@ -1268,9 +1268,9 @@
        "deco": {
         "type": "integer",
         "minimum": 0,
-        "maximum": 9,
+        "maximum": 15,
         "default": 0,
-        "description": "角色装饰，0 无，1..9 见 capabilities.decos"
+        "description": "角色装饰，0 无，1..15 见 capabilities.labels 的 kobi.deco"
        },
        "shape": {
         "type": "integer",
@@ -2688,7 +2688,7 @@
          "deco": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 9
+          "maximum": 15
          }
         },
         "required": [

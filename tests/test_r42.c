@@ -232,6 +232,11 @@ static void t_exec(void)
     r = TC(KT_BY_AI, "calc_eval", "{\"expr\":\"sqrt(2)*sqrt(2)+1/3\"}", &st, id); CHECK(strstr(r, "7/3") != NULL, "计算器精确值 %s", r); free(r);
     r = TC(KT_BY_AI, "calc_eval", "{\"expr\":\"1/0\"}", &st, id); CHECK(strstr(r, "\"ok\":false") != NULL, "计算错误不编造"); free(r);
     r = TC(KT_BY_AI, "set_decoration", "{\"name\":\"duck\"}", &st, id); CHECK(g_set.deco == 5, "装饰 duck=5"); free(r);
+    r = TC(KT_BY_AI, "set_decoration", "{\"name\":\"santa\"}", &st, id); CHECK(st == KT_OK && g_set.deco == 10, "圣诞帽 santa=10"); free(r);
+    r = TC(KT_BY_APP, "set_decoration", "{\"name\":\"bat\"}", &st, id); CHECK(st == KT_OK && g_set.deco == 15, "蝙蝠发夹 bat=15"); free(r);
+    r = TC(KT_BY_APP, "set_volume", "{\"level\":35}", &st, id); CHECK(st == KT_OK && g_set.volume == 35 && g_set.deco == 15, "旧客户端仅改变音量不会清除季节装饰"); free(r);
+    r = TC(KT_BY_APP, "set_decoration", "{\"name\":\"snowfake\"}", &st, id); CHECK(st == KT_E_ARGS && g_set.deco == 15, "不接受未知枚举、也不改当前装饰"); free(r);
+    r = TC(KT_BY_APP, "set_decoration", "{\"name\":\"none\"}", &st, id); CHECK(st == KT_OK && g_set.deco == 0, "取下装饰仍是 none=0"); free(r);
     r = TC(KT_BY_AI, "timer_status", NULL, &st, id); CHECK(strstr(r, "idle") != NULL, "界面类工具转宿主"); free(r);
     r = TC(KT_BY_AI, "draw_list", NULL, &st, id); CHECK(strstr(r, "\"ok\":false") != NULL, "宿主不支持时明确失败"); free(r);
     r = TC(KT_BY_AI, "weather_get", NULL, &st, id); CHECK(strstr(r, "no_data") != NULL, "没有天气数据：no_data %s", r); free(r);

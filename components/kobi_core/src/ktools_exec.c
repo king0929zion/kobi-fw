@@ -2,6 +2,7 @@
  * 与手机 App 改数据走同一条校验、版本、事件与「页面重新加载」路径，所以执行后界面自动同步。
  * 计时器、番茄钟、打开页面、画板/语音备忘概况由宿主（kobi_ui/tools_host.c）实现，温湿度读 kenv，气泡交给 kbub。 */
 #include "ktools.h"
+#include "kobi_deco_catalog.h"
 #include "kapi.h"
 #include "kobi_calc.h"
 #include "kenv.h"
@@ -66,7 +67,9 @@ static void calc_norm(const char *in, char *o, size_t cap)
     }
     o[n] = 0;
 }
-static const char *const DECO[] = {"none", "firehat", "chili", "propeller", "cowboy", "duck", "splash", "pencil", "cat", "scarf"};
+#define DECO_ID(id, zh, en) #id,
+static const char *const DECO[] = { KOBI_DECO_CATALOG(DECO_ID) };
+#undef DECO_ID
 
 bool ktools_exec_default(const ktool_def_t *t, const cJSON *a, cJSON *out, kt_caller_t by)
 {
@@ -209,7 +212,12 @@ bool ktools_exec_default(const ktool_def_t *t, const cJSON *a, cJSON *out, kt_ca
     if (!strcmp(n, "set_brightness")) { bool ok = settings_patch("display", "brightness", cJSON_CreateNumber(cJSON_GetObjectItem(a, "level")->valueint), out); if (ok) cJSON_AddNumberToObject(out, "brightness", cJSON_GetObjectItem(a, "level")->valueint); return ok; }
     if (!strcmp(n, "set_theme")) return settings_patch("display", "theme", cJSON_CreateString(gs(a, "mode")), out);
     if (!strcmp(n, "set_dnd")) return settings_patch("notify", "dnd", cJSON_CreateBool(cJSON_IsTrue(cJSON_GetObjectItem(a, "on"))), out);
-    if (!strcmp(n, "set_decoration")) { int k = 0; for (int i = 0; i < 10; i++) if (!strcmp(DECO[i], gs(a, "name"))) k = i; return settings_patch("kobi", "deco", cJSON_CreateNumber(k), out); }
+    if (!strcmp(n, "set_decoration")) {
+        const char *name = gs(a, "name");
+        for (int i = 0; name && i <= KOBI_DECO_N; i++)
+            if (!strcmp(DECO[i], name)) return settings_patch("kobi", "deco", cJSON_CreateNumber(i), out);
+        return fail(out, "bad_value", "未知装饰");
+    }
     if (!strcmp(n, "set_wifi")) {
         cJSON *b = cJSON_CreateObject(); cJSON_AddBoolToObject(b, "on", cJSON_IsTrue(cJSON_GetObjectItem(a, "on")));
         st = call("PATCH", "/api/v1/wifi", NULL, b, &r, out); cJSON_Delete(b); cJSON_Delete(r); if (st == 200) cJSON_AddTrueToObject(out, "ok"); return st == 200;

@@ -7203,6 +7203,7 @@ static const uint8_t deco_scarf_map[27336] = {
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 };
+#include "deco_seasonal_maps.inc"
 const kobi_deco_t KOBI_DECOS[KOBI_DECO_N] = {
   {"firehat", "消防帽", deco_firehat_map, 126, 81, 204.000f, 0.500f, 0.800f, 0.000f, -80.000f, 5.000f},
   {"chili", "辣椒", deco_chili_map, 87, 57, 140.000f, 0.580f, 0.780f, -6.000f, -95.000f, 8.000f},
@@ -7213,4 +7214,5 @@ const kobi_deco_t KOBI_DECOS[KOBI_DECO_N] = {
   {"pencil", "铅笔", deco_pencil_map, 73, 83, 118.000f, 0.500f, 0.500f, -102.000f, -62.000f, 0.000f},
   {"cat", "小白猫", deco_cat_map, 68, 54, 110.000f, 0.500f, 0.860f, -30.000f, -94.000f, -8.000f},
   {"scarf", "围巾", deco_scarf_map, 136, 67, 220.000f, 0.580f, 0.420f, -6.000f, 58.000f, -4.000f},
+#include "deco_seasonal_entries.inc"
 };

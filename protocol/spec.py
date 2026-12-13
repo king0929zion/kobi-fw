@@ -50,7 +50,7 @@ S = {
   ("expression", "enum", ["calm", "happy", "curious", "sleepy", "shy"], "calm", "桌面默认表情"),
   ("animSpeed", "int", [75, 100, 125], 100, "动画速度 %"),
   ("idleLife", "bool", None, True, "待机小动作（眨眼、张望、游动）"),
-  ("deco", "int", (0, 9), 0, "角色装饰，0 无，1..9 见 capabilities.decos"),
+  ("deco", "int", (0, 15), 0, "角色装饰，0 无，1..15 见 capabilities.labels 的 kobi.deco"),
   ("shape", "int", (0, 5), 0, "身体形状（设备本地设置，App 可不显示）"),
   ("sleepIdleMin", "int", [5, 10, 30, 0], 10, "桌面闲置多少分钟后 Kobi 打盹，0 = 从不"),
   ("nightSleep", "bool", None, False, "夜间休眠：时段内自动息屏（设备行为，不改变 Kobi 白天/夜晚的性格和活跃度）"),
@@ -243,4 +243,4 @@ KNOWN_UNSUPPORTED = {
     "voice.wakeWord": ["hi", "hey", "kk"],  # C5 不能自定义唤醒词
 }
 
-DECOS = ["无", "消防帽", "辣椒", "竹蜻蜓", "牛仔帽", "小黄鸭", "水花", "铅笔", "小白猫", "围巾"]
+DECOS = ["无", "消防帽", "辣椒", "竹蜻蜓", "牛仔帽", "小黄鸭", "水花", "铅笔", "小白猫", "围巾", "圣诞帽", "冬青夹", "铃铛围巾", "小巫帽", "南瓜胸针", "蝙蝠发夹"]

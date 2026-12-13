@@ -147,62 +147,168 @@ static void personal_create(lv_obj_t *root, void *p)
 }
 const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
 
-/* ---------- r3 角色装饰：9 个贴纸 + 无；左侧实时预览（会呼吸、眨眼），选中即保存，所有出现 Kobi 的地方同步 ---------- */
+/* One live character preview, three decoration shelves, one persisted decoration ID. */
 #include "kobi_deco.h"
-static kobi_t *s_dk; static lv_obj_t *s_dgrid, *s_dname; static lv_image_dsc_t s_ddsc[KOBI_DECO_N];
-static void deco_grid(void);
+static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7}; /* cercle, galet, nuage, squircle, capsule, goutte */
+static kobi_t *s_dk;
+static lv_obj_t *s_dgrid, *s_dname, *s_dtab[3];
+static lv_image_dsc_t s_ddsc[KOBI_DECO_N];
+static lv_obj_t *s_dt[KOBI_DECO_BASE + 1];
+static int s_dids[KOBI_DECO_BASE + 1], s_dn, s_dgroup;
+
+#define DECO_LABEL(id, zh, en) en,
+static const char *const DECO_EN[] = { KOBI_DECO_CATALOG(DECO_LABEL) };
+#undef DECO_LABEL
+
+static const char *deco_label(int id)
+{
+    if (id <= 0 || id > KOBI_DECO_N) return st("无", "None");
+    return st(KOBI_DECOS[id - 1].name, DECO_EN[id]);
+}
+static int deco_group(int id)
+{
+    if (id > KOBI_DECO_BASE + KOBI_DECO_XMAS) return 2;
+    return id > KOBI_DECO_BASE ? 1 : 0;
+}
+static void deco_update_selection(void)
+{
+    for (int i = 0; i < s_dn; ++i) {
+        lv_obj_t *card = s_dt[i];
+        bool on = g_set.deco == s_dids[i];
+        lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_high, 0);
+        lv_obj_set_style_bg_color(card, on ? T.primary_c : T.sc_highest, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(card, on ? 2 : 0, 0);
+        lv_obj_set_style_border_color(card, T.primary, 0);
+    }
+    lv_label_set_text(s_dname, g_set.deco ? deco_label(g_set.deco) : st("不戴装饰", "No decoration"));
+}
 static void deco_pick(lv_event_t *e)
 {
-    g_set.deco = (int)(intptr_t)lv_event_get_user_data(e);
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (id == g_set.deco) return;
+    g_set.deco = id;
     kui_settings_save();
-    if (s_dk) { kobi_expr(s_dk, "happy", 700); kobi_phys(s_dk).sy->v += 1.2f; }
-    deco_grid();
+    if (KOBI) kobi_set_deco(KOBI, -2);
+    if (s_dk) {
+        kobi_set_deco(s_dk, -2);
+        kobi_expr(s_dk, "happy", 700);
+        kobi_phys(s_dk).sy->v += .8f;
+    }
+    deco_update_selection();  /* Do not delete the tile that is dispatching this click. */
 }
 static void deco_grid(void)
 {
     lv_obj_clean(s_dgrid);
-    for (int i = 0; i <= KOBI_DECO_N; i++) {
-        bool sel = g_set.deco == i;
-        lv_obj_t *c = kui_obj(s_dgrid); lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(c, 42, 42); lv_obj_set_style_radius(c, sel ? 13 : 21, 0);   /* 3 列 × 4 行正好放进 186 px，不裁切 */
-        lv_obj_set_style_bg_color(c, sel ? T.primary_c : T.sc_high, 0); lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        if (sel) { lv_obj_set_style_border_width(c, 2, 0); lv_obj_set_style_border_color(c, T.primary, 0); }
-        if (i == 0) { lv_obj_t *l = kui_label(c, "无", &kobi_font_b13, T.on_surface_var); lv_obj_center(l); }
-        else {
-            const kobi_deco_t *d = &KOBI_DECOS[i - 1]; lv_image_dsc_t *ds = &s_ddsc[i - 1];
-            memset(ds, 0, sizeof *ds);
-            ds->header.magic = LV_IMAGE_HEADER_MAGIC; ds->header.cf = LV_COLOR_FORMAT_RGB565A8;
-            ds->header.w = d->w; ds->header.h = d->h; ds->header.stride = d->w * 2;
-            ds->data = d->map; ds->data_size = d->w * d->h * 3;
-            lv_obj_t *im = lv_image_create(c); lv_image_set_src(im, ds);
-            int big = d->w > d->h ? d->w : d->h; lv_image_set_scale(im, (uint32_t)(256 * 33 / big));
-            lv_image_set_inner_align(im, LV_IMAGE_ALIGN_CENTER); lv_obj_set_size(im, 42, 42); lv_obj_center(im);
+    s_dn = 0;
+    bool season = s_dgroup != 0;
+    int first = s_dgroup == 2 ? KOBI_DECO_BASE + KOBI_DECO_XMAS + 1 : KOBI_DECO_BASE + 1;
+    int end = s_dgroup == 2 ? KOBI_DECO_N : (s_dgroup == 1 ? KOBI_DECO_BASE + KOBI_DECO_XMAS : KOBI_DECO_BASE);
+    for (int i = 0; i <= end; i = !i && season ? first : i + 1) {
+        int w = season ? 79 : 45, h = season ? 77 : 42;
+        lv_obj_t *c = kui_obj(s_dgrid);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(c, w, h);
+        lv_obj_set_style_radius(c, season ? 16 : 14, 0);
+        lv_obj_set_style_radius(c, season ? 12 : 10, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        if (i == 0) {
+            if (!season) {
+                lv_obj_t *l = kui_label(c, deco_label(0), &kobi_font_b13, T.on_surface_var);
+                lv_obj_center(l);
+            } else {
+                lv_obj_t *l = kui_label(c, "—", &kobi_font_b20, T.on_surface_var);
+                lv_obj_align(l, LV_ALIGN_CENTER, 0, -9);
+            }
+        } else {
+            const kobi_deco_t *d = &KOBI_DECOS[i - 1];
+            lv_image_dsc_t *ds = &s_ddsc[i - 1];
+            *ds = (lv_image_dsc_t){ .header = {
+                .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8,
+                .w = d->w, .h = d->h, .stride = d->w * 2 },
+                .data = d->map, .data_size = d->w * d->h * 3 };
+            lv_obj_t *im = lv_image_create(c);
+            lv_image_set_src(im, ds);
+            int big = d->w > d->h ? d->w : d->h;
+            lv_image_set_scale(im, (uint32_t)(256 * (season ? 40 : 34) / big));
+            lv_image_set_inner_align(im, LV_IMAGE_ALIGN_CENTER);
+            lv_obj_set_size(im, w, season ? 53 : h);
+            lv_obj_align(im, LV_ALIGN_TOP_MID, 0, season ? 2 : 0);
             lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
         }
+        if (season) {
+            lv_obj_t *label = kui_label(c, deco_label(i), &kobi_font_r11, T.on_surface);
+            lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, -7);
+        }
         lv_obj_add_event_cb(c, deco_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_dt[s_dn] = c;
+        s_dids[s_dn++] = i;
     }
-    lv_label_set_text(s_dname, g_set.deco ? KOBI_DECOS[g_set.deco - 1].name : "不戴装饰");
+    deco_update_selection();
+}
+static void deco_tabs(void)
+{
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *b = s_dtab[i];
+        bool on = i == s_dgroup;
+        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(b, T.primary_c, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(b, 0), on ? T.on_primary_c : T.on_surface_var, 0);
+    }
+}
+static void deco_tab_pick(lv_event_t *e)
+{
+    int group = (int)(intptr_t)lv_event_get_user_data(e);
+    if (group == s_dgroup) return;
+    s_dgroup = group;
+    deco_tabs();
+    deco_grid();
 }
 static void deco_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, "角色装饰", NULL);
-    lv_obj_t *pv = kui_obj(root); lv_obj_set_pos(pv, 8, 44); lv_obj_set_size(pv, 112, 186);
-    lv_obj_set_style_radius(pv, 24, 0); lv_obj_set_style_bg_color(pv, T.desk_bg, 0); lv_obj_set_style_bg_opa(pv, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(pv, LV_OBJ_FLAG_SCROLLABLE);
-    s_dk = kobi_create(pv, 104); kobi_set_pos(s_dk, 56, 104, 1);   /* 实时预览：跟随设置，会呼吸、眨眼 */
-    s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface); lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
-    s_dgrid = kui_obj(root); lv_obj_set_pos(s_dgrid, 132, 46); lv_obj_set_size(s_dgrid, 156, 186);
-    lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(s_dgrid, 12, 0); lv_obj_set_style_pad_row(s_dgrid, 6, 0);
-    lv_obj_remove_flag(s_dgrid, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *right;
+    kui_bar(root, st("角色装饰", "Decorations"), &right);
+    lv_obj_set_style_pad_column(right, 1, 0);
+    const char *const tabs[] = {st("日常", "Daily"), st("圣诞", "Xmas"), st("万圣", "Spooky")};
+    for (int i = 0; i < 3; ++i) {
+        s_dtab[i] = kui_btn(right, NULL, tabs[i], BTN_TEXT, deco_tab_pick, (void *)(intptr_t)i);
+        lv_obj_set_style_pad_hor(s_dtab[i], 6, 0);
+        lv_obj_set_size(s_dtab[i], 54, 32);
+    }
+    lv_obj_t *pv = kui_obj(root);
+    lv_obj_set_pos(pv, 8, 44);
+    lv_obj_set_size(pv, 112, 186);
+    lv_obj_set_style_radius(pv, 24, 0);
+    lv_obj_set_style_bg_color(pv, T.desk_bg, 0);
+    lv_obj_set_style_bg_opa(pv, LV_OPA_COVER, 0);
+    s_dk = kobi_create(pv, 104);
+    if (s_dk) {
+        kobi_set_pos(s_dk, 56, 90, 1);
+        kobi_set_shape(s_dk, SKIN_IDX[g_set.shape]);
+    }
+    s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface);
+    lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
+    s_dgrid = kui_obj(root);
+    lv_obj_set_pos(s_dgrid, 136, 44);
+    lv_obj_set_size(s_dgrid, 170, 188);
+    lv_obj_set_flex_flow(s_dgrid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(s_dgrid, 11, 0);
+    lv_obj_set_style_pad_row(s_dgrid, 6, 0);
+    s_dgroup = deco_group(g_set.deco);
+    deco_tabs();
     deco_grid();
 }
-static void deco_destroy(void) { if (s_dk) { kobi_destroy(s_dk); s_dk = NULL; } s_dgrid = s_dname = NULL; }
+static void deco_destroy(void)
+{
+    if (s_dk) kobi_destroy(s_dk);
+    s_dk = NULL;
+    s_dgrid = s_dname = NULL;
+    s_dn = 0;
+}
 const kui_page_def_t PAGE_DECO = {"deco", deco_create, deco_destroy, false};
 
 /* 角色外观：六种皮肤 */
 static const char *SKIN_NAMES[] = {"Bloub", "卵石", "云朵", "软方", "胶囊", "水滴"};
-static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7};   /* 引擎形状下标：cercle galet nuage squircle capsule goutte */
 static kobi_t *s_prev_k;
 static lv_obj_t *s_skin_grid;
 static void skin_draw(void);
@@ -234,10 +340,14 @@ static void skin_draw(void)
         lv_obj_add_event_cb(b, skin_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
+static void appear_deco(lv_event_t *e) { (void)e; nav_go(&PAGE_DECO, NULL, VIA_SUB); }
 static void appear_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, "角色外观", NULL);
+    lv_obj_t *right;
+    kui_bar(root, st("角色外观", "Appearance"), &right);
+    lv_obj_t *decor = kui_btn(right, NULL, st("装饰", "Decor"), BTN_PTONAL, appear_deco, NULL);
+    lv_obj_set_size(decor, 58, 32);
     s_prev_k = kobi_create(root, 126);
     kobi_set_pos(s_prev_k, 70, 128, 1);
     kobi_set_shape(s_prev_k, SKIN_IDX[g_set.shape]);

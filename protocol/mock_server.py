@@ -647,7 +647,7 @@ def h_emote(m, q, b, ctx):
 
 @route("POST", "/api/v1/kobi/preview")
 def h_preview(m, q, b, ctx):
-    o = body_json(b); need(isinstance(o.get("deco"), int) and not isinstance(o.get("deco"), bool) and 0 <= o["deco"] <= 9, "deco", "0..9")
+    o = body_json(b); need(isinstance(o.get("deco"), int) and not isinstance(o.get("deco"), bool) and 0 <= o["deco"] < len(spec.DECOS), "deco", f"0..{len(spec.DECOS)-1}")
     return 200, {"ok": True}
 
 # 集合
@@ -1152,6 +1152,9 @@ def tool_exec(name, a):
         if name == "note_delete": coll_delete("notes", str(a["id"]), {}); return {"ok": True}
         if name == "note_list": return {"ok": True, "notes": [{"id": n["id"], "pinned": bool(n.get("pinned"))} for n in D.colls["notes"]["items"].values()][:a.get("limit", 10)], "count": len(D.colls["notes"]["items"])}
         if name == "set_volume": apply_settings({"display": {"volume": a["level"]}}); return {"ok": True, "volume": a["level"]}
+        if name == "set_decoration":
+            idx = TOOL[name]["parameters"]["properties"]["name"]["enum"].index(a["name"])
+            apply_settings({"kobi": {"deco": idx}}); return {"ok": True, "deco": idx}
         if name == "set_brightness": apply_settings({"display": {"brightness": a["level"]}}); return {"ok": True, "brightness": a["level"]}
         if name == "env_get": return {"ok": True, **{k: ENV[k] for k in ("tempC", "rh", "comfort", "state")}}
     except ApiError as e: return {"ok": False, "error": e.code, "message": e.message}

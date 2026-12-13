@@ -146,6 +146,12 @@ int main(void)
     CHECK(r.brightness == 8);              /* 亮度下限 8 */
     CHECK(r.volume == 100);
     CHECK(r.shape == 5);
+    for (int deco = 0; deco <= 15; ++deco) {
+        s.deco = deco; kobi_settings_save(&s, &KV); kobi_settings_load(&r, &KV);
+        CHECK(r.deco == deco);             /* All legacy and seasonal IDs survive NVS reads. */
+    }
+    s.deco = 16; kobi_settings_sanitize(&s); CHECK(s.deco == 15);
+    s.deco = -1; kobi_settings_sanitize(&s); CHECK(s.deco == 0);
     CHECK(!strcmp(r.ai_base, "https://api.example.com/v1"));
     CHECK(!strcmp(r.city, "杭州"));
     CHECK(fabsf(r.city_lat - 30.29365f) < 1e-4f);
