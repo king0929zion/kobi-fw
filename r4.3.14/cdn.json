@@ -1,0 +1,19 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.14",
+ "secureVersion": 1,
+ "channel": "preview",
+ "ptab": "kobi-pt-r431",
+ "size": 4284176,
+ "sha256": "54383a262dbe6b41dbb4840d28d7b821b0ea12e23cc8ac2fa2413609b528f141",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@33cf5fbfc906a1e64a15b1cd06ac3c5d28680e62/r4.3.14/kobi_os_fw.bin",
+ "notes": "衣柜合并内置与手绘装饰，重力迷宫区分短暂断读和真实故障。",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "oGq4vRu1KM1kccbTzxfteCJOzrQEZt7rimDrmxocnZc90dcUxw/094fKQvA8vq5D+oUatSWUNmzc10s00rwCZZkiOrDkHqOQoBqz8HcfmD0bcVZqBZP/CtEL8Z9XV0BJWPBB0xbssMic7g0mF/zAsdvvSmKGJO7t83l2DX3OZMzWOQ6T7duZ/hovOR/RKV1lcOP37gDKOfcHTxPNuEssWVzZlQv6si8CzDs6k9tveBwxzv+EA/3tAH/HVDMjcu8wIbYcS+73S4sOt6yWLFdC1ThoaeLImR50N+B8S8Qs0440KqOddA7KU9vEVU5dCznJPAnlzvcn6fe2Uvn4/hQTk8ovMjv0HPP5l5D4EPY69mAfDcP1CqdrSESE7gL9iaDxjfc258RAj2mpzCJFrAmA/98Cnd5RTqzPQqVVZ4JbLp8FZMVJMpKnLTds9uXfu8deMVgnBjk89cv5GhGGT3w2ARwpuVERHSdHGGgVRtWo07GrpfP8k5NbtjyAXWwwdBS4"
+  }
+ ]
+}
