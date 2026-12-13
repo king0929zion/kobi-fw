@@ -216,6 +216,8 @@ struct kui_page_def {
 typedef enum { VIA_SUB, VIA_FADE, VIA_APP, VIA_DESK } nav_via_t;
 void nav_init(lv_obj_t *screen);
 void nav_go(const kui_page_def_t *def, void *param, nav_via_t via);
+/* Non-disruptive App navigation: no duplicate, rebuild, stack reset, or interrupted gesture. */
+bool nav_try_go_public(const kui_page_def_t *def);
 void nav_go_from(const kui_page_def_t *def, void *param, const lv_area_t *from, lv_color_t tint);
 void nav_back(void);
 void nav_home(void);

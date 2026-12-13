@@ -144,8 +144,8 @@ static bool has_event(uint32_t since, const char *type, const char *k, const cha
 /* ====================================================================== 工具注册表 */
 static void t_registry(void)
 {
-    CASE("工具注册表：35 个、名称唯一、Schema 合法、AI 可见 35 个、App 可调 33 个");
-    int n = ktools_count(), ai = 0, app = 0; CHECK(n == 35, "数量 %d", n);
+    CASE("工具注册表：36 个、名称唯一、Schema 合法、AI 可见 35 个、App 可调 34 个");
+    int n = ktools_count(), ai = 0, app = 0; CHECK(n == 36, "数量 %d", n);
     for (int i = 0; i < n; i++) {
         const ktool_def_t *t = ktools_at(i);
         for (int j = 0; j < i; j++) CHECK(strcmp(t->name, ktools_at(j)->name), "重名 %s", t->name);
@@ -156,9 +156,10 @@ static void t_registry(void)
         ai += ktools_ai_visible(t); app += ktools_app_allowed(t);
         CHECK(strlen(t->desc) > 6, "描述 %s", t->name);
     }
-    CHECK(ai == 35 && app == 33, "AI %d App %d", ai, app);
+    CHECK(ai == 35 && app == 34, "AI %d App %d", ai, app);
     char *oj = ktools_openai_json(); cJSON *a = cJSON_Parse(oj);
     CHECK(cJSON_GetArraySize(a) == 35 && !strcmp(sget(cJSON_GetArrayItem(a, 0), "type"), "function"), "OpenAI tools 数组");
+    CHECK(!strstr(oj, "dev_open_page"), "开发者工具不下发给模型");
     printf("    （tools JSON %zu 字节）\n", strlen(oj)); cJSON_Delete(a); free(oj);
     const ktool_def_t *ev = ktools_find("event_add"); cJSON *s = ktools_schema(ev);
     cJSON *rem = cJSON_GetObjectItem(cJSON_GetObjectItem(s, "properties"), "remind");
@@ -196,7 +197,8 @@ static int g_changed_notes;
 static void f_changed(const char *w) { if (w && !strcmp(w, "notes")) g_changed_notes++; }
 static int g_applied_display;
 static void f_apply(const char *g) { if (!strcmp(g, "display")) g_applied_display++; }
-static bool ui_tool(const char *n, const cJSON *a, cJSON *out) { (void)a; if (!strcmp(n, "timer_status")) { cJSON_AddStringToObject(out, "state", "idle"); cJSON_AddTrueToObject(out, "ok"); return true; } return false; }
+static int g_dev_nav;
+static bool ui_tool(const char *n, const cJSON *a, cJSON *out) { if (!strcmp(n, "dev_open_page")) { g_dev_nav++; cJSON_AddStringToObject(out, "page", sget(a, "page")); return true; } if (!strcmp(n, "timer_status")) { cJSON_AddStringToObject(out, "state", "idle"); cJSON_AddTrueToObject(out, "ok"); return true; } return false; }
 
 static char *TC(kt_caller_t by, const char *n, const char *a, kt_status_t *st, char *id)
 {
@@ -265,7 +267,7 @@ static void t_exec(void)
 
     CASE("App 协议：GET /tools、POST /tools/call（200 / 202 + 任务 / 400 bad_args / 403 / 404）");
     CHECK(pair("r42-app-01"), "配对");
-    cJSON *x; CHECK(J("GET", "/api/v1/tools", NULL, &x) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(x, "items")) == 35, "列表"); cJSON_Delete(x);
+    cJSON *x; CHECK(J("GET", "/api/v1/tools", NULL, &x) == 200 && cJSON_GetArraySize(cJSON_GetObjectItem(x, "items")) == 36, "列表"); cJSON_Delete(x);
     CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"set_volume\",\"args\":{\"level\":55}}", &x) == 200 && cJSON_IsTrue(cJSON_GetObjectItem(x, "ok")) && g_set.volume == 55, "调用成功"); cJSON_Delete(x);
     CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"set_volume\",\"args\":{\"level\":555}}", &x) == 400 && !strcmp(ecode(x), "bad_args"), "400 bad_args"); cJSON_Delete(x);
     CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"open_page\",\"args\":{\"page\":\"env\"}}", &x) == 403, "403"); cJSON_Delete(x);
@@ -279,6 +281,34 @@ static void t_exec(void)
     char path[64]; snprintf(path, sizeof path, "/api/v1/tasks/%s", task);
     J("GET", path, NULL, &x); CHECK(!strcmp(sget(cJSON_GetObjectItem(x, "task"), "state"), "succeeded"), "任务 succeeded"); cJSON_Delete(x);
     J("GET", "/api/v1/alarms", NULL, &x); CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(x, "items")) == 1, "闹钟删掉（剩下 AI 建的那个）"); cJSON_Delete(x);
+    CASE("开发者快速唤起：需要配对 + 仅 App + 指定页面 + 确认或取消，无旧入口变更");
+    static const char *const mp = "{\"name\":\"dev_open_page\",\"args\":{\"page\":\"maze\"}}";
+    g_dev_nav = 0;
+    char saved_auth[sizeof g_auth]; memcpy(saved_auth, g_auth, sizeof g_auth); g_auth[0] = 0;
+    CHECK(J("POST", "/api/v1/tools/call", mp, &x) == 401 && !g_conf_id[0], "未配对拒绝且不弹确认"); cJSON_Delete(x);
+    memcpy(g_auth, saved_auth, sizeof g_auth);
+    r = TC(KT_BY_AI, "dev_open_page", "{\"page\":\"maze\"}", &st, id);
+    CHECK(st == KT_E_FORBIDDEN && !g_dev_nav, "模型权限拒绝"); free(r);
+    r = TC(KT_BY_VOICE, "dev_open_page", "{\"page\":\"maze\"}", &st, id);
+    CHECK(st == KT_E_FORBIDDEN && !g_dev_nav, "语音权限拒绝"); free(r);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"dev_open_page\",\"args\":{\"page\":\"settings\"}}", &x) == 400 && !g_conf_id[0], "设置不在名单"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"dev_open_page\",\"args\":{\"page\":\"ai\"}}", &x) == 400 && !g_conf_id[0], "AI 页面不在名单"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"dev_open_page\",\"args\":{\"page\":\"maze\",\"action\":\"start\"}}", &x) == 400 && !g_conf_id[0], "不接受 action"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", "{\"name\":\"kobi_bubble\",\"args\":{\"text\":\"hi\"}}", &x) == 403, "App 禁用 kobi_bubble 不变"); cJSON_Delete(x);
+    CHECK(call("POST", "/api/v1/tools/call", NULL, mp, 0, true, "true", &x) == 202
+          && !strcmp(sget(cJSON_GetObjectItem(x, "task"), "state"), "awaiting_confirm")
+          && strstr(g_conf_text, "重力迷宫") && !g_dev_nav, "配对可提交 202，确认头不能替代机身确认");
+    snprintf(task, sizeof task, "%s", g_conf_id); cJSON_Delete(x);
+    kapi_confirm(task, false);
+    snprintf(path, sizeof path, "/api/v1/tasks/%s", task);
+    J("GET", path, NULL, &x); CHECK(!strcmp(sget(cJSON_GetObjectItem(x, "task"), "state"), "cancelled") && !g_dev_nav, "取消不打开"); cJSON_Delete(x);
+    CHECK(J("POST", "/api/v1/tools/call", mp, &x) == 202 && !g_dev_nav, "取消后可重新提交"); cJSON_Delete(x);
+    snprintf(task, sizeof task, "%s", g_conf_id);
+    kapi_confirm(task, true);
+    snprintf(path, sizeof path, "/api/v1/tasks/%s", task);
+    J("GET", path, NULL, &x);
+    const cJSON *done = cJSON_GetObjectItem(x, "task");
+    CHECK(!strcmp(sget(done, "state"), "succeeded") && !strcmp(sget(cJSON_GetObjectItem(done, "result"), "page"), "maze") && g_dev_nav == 1, "机身确认后才打开一次且回执包含 maze"); cJSON_Delete(x);
     HOST.confirm_request = NULL; HOST.changed = NULL; HOST.apply = NULL; ktools_exec_set_ui(NULL);
 }
 
@@ -291,6 +321,7 @@ static void t_fallback(void)
     CHECK(ktools_fallback_parse(t1, nm, sizeof nm, &a, &s, &e) && !strcmp(nm, "set_volume") && strstr(a, "30") && s == strlen("好的，我来设置。\n") && e == strlen(t1), "解析一行 + 范围"); free(a);
     CHECK(ktools_fallback_parse("<<tool weather_get>>", nm, sizeof nm, &a, &s, &e) && !strcmp(a, "{}"), "无参数"); free(a);
     CHECK(!ktools_fallback_parse("<<tool rm_rf {}>>", nm, sizeof nm, &a, &s, &e), "未注册");
+    CHECK(!ktools_fallback_parse("<<tool dev_open_page {\"page\":\"maze\"}>>", nm, sizeof nm, &a, &s, &e), "纯文本降级也不识别 App 专属工具");
     CHECK(!ktools_fallback_parse("<<tool set_volume {level:3}>>", nm, sizeof nm, &a, &s, &e), "非法 JSON");
     CHECK(!ktools_fallback_parse("<<tool set_volume {\"level\":\n3}>>", nm, sizeof nm, &a, &s, &e), "跨行");
     CHECK(!ktools_fallback_parse("说明：格式是 <<tool 名称", nm, sizeof nm, &a, &s, &e), "不完整");

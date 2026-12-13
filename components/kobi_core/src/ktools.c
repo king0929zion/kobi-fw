@@ -4,6 +4,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+/* Keep the wire enum and native confirmation names in a single allowlist. */
+#define DEV_PAGES(X) \
+    X(clock, "时钟") X(alarms, "闹钟") X(weather, "天气") X(notes, "便签") \
+    X(timer, "倒计时") X(calendar, "日历") X(calc, "计算器") X(pomo, "番茄钟") \
+    X(draw, "画板") X(vmemo, "语音备忘") X(env, "温湿度") X(maze, "重力迷宫")
+#define PAGE_ENUM(id, label) #id "|"
+#define PAGE_LABEL(id, label) if (!strcmp(page, #id)) return label;
+const char *ktools_dev_page_label(const char *page)
+{
+    if (page) { DEV_PAGES(PAGE_LABEL) }
+    return NULL;
+}
+#undef PAGE_LABEL
 #define C KTF_CONFIRM
 /* 参数类型：i 整数 lo..hi；n 整数枚举 a|b；s 字符串 字数 lo..hi；k id（字符串或整数）；b 布尔；e 枚举；t HH:MM；d YYYY-MM-DD */
 static const ktool_def_t T[] = {
@@ -42,9 +55,12 @@ static const ktool_def_t T[] = {
      "name:e:1:none|firehat|chili|propeller|cowboy|duck|splash|pencil|cat|scarf:装饰", KT_W, 0},
     {"kobi_bubble", "kobi", "让 Kobi 在桌面冒一个消息气泡（有频率上限，可能不显示）。", "text:s:1:1..40:气泡文字", KT_W, KTF_NO_APP},
     {"open_page", "system", "打开某个应用页面。", "page:e:1:clock|alarms|weather|notes|timer|calendar|calc|pomo|draw|vmemo|env|settings:页面", KT_W, KTF_NO_APP},
+    {"dev_open_page", "system", "在 Kobi 确认后打开指定应用页面，只做导航。", "page:e:1:" DEV_PAGES(PAGE_ENUM) ":公开页面", KT_W, C | KTF_NO_AI},
     {"env_get", "env", "读取室内温湿度（已补偿板载发热）、舒适度和 24 小时最高最低与趋势。", "", KT_R, 0},
 };
 #undef C
+#undef PAGE_ENUM
+#undef DEV_PAGES
 #define NT ((int)(sizeof T / sizeof T[0]))
 
 int ktools_count(void) { return NT; }
@@ -247,6 +263,11 @@ static void arg_str(const cJSON *a, const char *k, char *o, size_t cap)
 void ktools_confirm_text(const ktool_def_t *t, const cJSON *args, kt_caller_t by, char *out, size_t cap)
 {
     const char *who = by == KT_BY_APP ? "手机 App" : "AI";
+    if (!strcmp(t->name, "dev_open_page")) {
+        const char *label = ktools_dev_page_label(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(args, "page")));
+        snprintf(out, cap, "手机 App 请求打开「%s」，确认吗？", label ? label : "应用");
+        return;
+    }
     char id[24]; arg_str(args, "id", id, sizeof id);
     const char *what = !strcmp(t->name, "alarm_delete") ? "删除闹钟" : !strcmp(t->name, "note_delete") ? "删除便签" : !strcmp(t->name, "event_delete") ? "删除日程" :
                        !strcmp(t->name, "set_wifi") ? "关闭 Wi-Fi（会断开 AI 与手机连接）" : t->desc;
@@ -338,7 +359,7 @@ bool ktools_fallback_parse(const char *text, char *name, size_t ncap, char **arg
         size_t nl2 = (size_t)(ne - q);
         if (!nl2 || nl2 >= ncap) { p = close; continue; }
         char nm[40]; if (nl2 >= sizeof nm) { p = close; continue; } memcpy(nm, q, nl2); nm[nl2] = 0;
-        if (!ktools_find(nm)) { p = close; continue; }
+        if (!ktools_ai_visible(ktools_find(nm))) { p = close; continue; }
         const char *js = ne; while (*js == ' ') js++;
         char *a;
         if (js == close) a = strdup("{}");

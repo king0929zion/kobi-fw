@@ -19,3 +19,11 @@
 - 两个客户端对同一个字段都主动修改时以最后一次有效保存为准。机身模型编辑过程中若 App 改写了模型配置，机身旧表单会要求重新打开。
 - `speech.json` 损坏且备份不可恢复时拒绝编辑，写失败不误报成功。API 只回传独立 Key 的掩码；继承态标记 `keyFrom`，不展示任何继承 Key 的内容。
 - 主机协议测试检查实际 App 1.3 请求形状、双向字段、事件、读回、继承不清除和持久化失败；LVGL 模拟器从机身页面检查导航和字段更新。仍需实际 Android App、真机 ASR/TTS 请求、唤醒模型及播放验收，不把模拟器结果称为真机联调。
+
+### App 开发者模式 · 快速唤起
+
+为保护正在使用的界面，该能力不复用模型的 `open_page`。请先调用 `GET /api/v1/tools` 检查 `dev_open_page`、`app:true` 和 `confirm:true`；旧固件没有此工具时，不回退到旧入口。可用列表按工具的 `parameters.properties.page.enum` 渲染：
+
+`clock | alarms | weather | notes | timer | calendar | calc | pomo | draw | vmemo | env | maze`
+
+配对 App 示例：`POST /api/v1/tools/call`，Bearer 填本次配对令牌，请求体 `{"name":"dev_open_page","args":{"page":"maze"}}`。HTTP 202 只表示「请在 Kobi 确认」，不表示页面已打开。用 `GET /api/v1/tasks/{id}` 或现有任务事件读取状态：`succeeded` 后的 `result.page` 才是成功；用户取消为 `cancelled`；未触屏确认按现有 60 秒超时。AI 和语音工具解析器不使用此入口。无设置或内部路由，不自动开始录音、游戏、计时或改变配置，不从 AI/语音、设置、编辑、画板/录音、正在玩的迷宫页强行跳走。遇到忙碌返回 `navigation_busy`，提示先返回桌面或应用列表重试。

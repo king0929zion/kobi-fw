@@ -140,6 +140,22 @@ static bool ui_tool(const char *n, const cJSON *a, cJSON *out)
         cJSON_AddTrueToObject(out, "ok"); cJSON_AddStringToObject(out, "state", r); tools_status_json(kind, out); return true;
     }
     if (!strcmp(n, "timer_status") || !strcmp(n, "pomo_status")) { tools_status_json(n[0] == 't' ? 1 : 0, out); cJSON_AddTrueToObject(out, "ok"); return true; }
+    if (!strcmp(n, "dev_open_page")) {
+        const char *p = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "page"));
+        const kui_page_def_t *pg = ktools_dev_page_label(p) ? kui_page_find(p) : NULL;
+        if (!pg) { cJSON_AddStringToObject(out, "error", "not_found"); return false; }
+        const char *top = nav_top_id();
+        /* No remote dismissal of active AI/voice, editors, or settings. Never leave a
+         * recording or live canvas implicitly, even once the user approved the destination. */
+        bool safe = !strcmp(top, "desktop") || !strcmp(top, "apps") ||
+            (ktools_dev_page_label(top) && strcmp(top, "vmemo") && strcmp(top, "draw") && strcmp(top, "maze"));
+        if ((!safe && strcmp(top, p)) || !nav_try_go_public(pg)) {
+            cJSON_AddStringToObject(out, "error", "navigation_busy");
+            cJSON_AddStringToObject(out, "message", "请返回桌面或应用列表后重试");
+            return false;
+        }
+        cJSON_AddTrueToObject(out, "ok"); cJSON_AddStringToObject(out, "page", p); return true;
+    }
     if (!strcmp(n, "open_page")) {
         const char *p = cJSON_GetStringValue(cJSON_GetObjectItem(a, "page")); const kui_page_def_t *pg = p ? kui_page_find(p) : NULL;
         if (!pg) { cJSON_AddFalseToObject(out, "ok"); cJSON_AddStringToObject(out, "error", "not_found"); return false; }

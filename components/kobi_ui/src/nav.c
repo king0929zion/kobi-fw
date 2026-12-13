@@ -313,6 +313,15 @@ static void go(const kui_page_def_t *def, void *param, nav_via_t via, const lv_a
 }
 void nav_go(const kui_page_def_t *def, void *param, nav_via_t via) { go(def, param, via, NULL, lv_color_black()); }
 void nav_go_from(const kui_page_def_t *def, void *param, const lv_area_t *from, lv_color_t tint) { go(def, param, VIA_APP, from, tint); }
+bool nav_try_go_public(const kui_page_def_t *def)
+{
+    if (!def || !s_n || nav_transition_active() || nav_desk_active() || nav_sheet_active() || kui_keyboard_is_open()) return false;
+    if (s_stack[s_n - 1].def == def) return true;
+    if (s_n >= MAXSTACK) return false;
+    for (int i = 0; i < s_n - 1; i++) if (s_stack[i].def == def) return false;
+    go(def, NULL, VIA_SUB, NULL, lv_color_black());
+    return s_stack[s_n - 1].def == def;
+}
 
 void nav_back(void)
 {

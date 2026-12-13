@@ -37,7 +37,9 @@ cJSON *ktools_schema(const ktool_def_t *t);
 char *ktools_openai_json(void);
 /* GET /api/v1/tools 的 items 数组 */
 cJSON *ktools_list_json(void);
-#define KTOOLS_REV 1
+#define KTOOLS_REV 2
+/* 非 NULL 表示 App 开发者工具允许打开的公开页面；不含设置、内部路由或语音入口。 */
+const char *ktools_dev_page_label(const char *page);
 
 /* 参数校验：返回 true；失败时 field 写入出错的参数名（未知参数也报它的名字），msg 一句原因 */
 bool ktools_validate(const ktool_def_t *t, const cJSON *args, char *field, size_t fcap, char *msg, size_t mcap);
