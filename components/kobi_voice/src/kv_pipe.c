@@ -308,7 +308,7 @@ static kv_err_t listen_stt(bool ptt, char *out, size_t cap, bool *spoke)
 #define VQ_MAX 16
 typedef struct {
     char *q[VQ_MAX]; int head, n;
-    volatile bool input_done, done, started;
+    volatile bool input_done, done;
     volatile kv_err_t err;
     const char *fixed_text;      /* 测试按钮：固定一句 */
 } tts_ctx_t;
@@ -344,14 +344,13 @@ static void tts_task_ds(void)
     kv_ws_t ws;
     int rc = kv_ws_connect(&ws, url, hdr, 8000);
     wipe(hdr, sizeof hdr);
-    if (rc) { T.err = ws_err(&ws, rc); goto out; }
+    if (rc) { T.err = kv_tts_http_error(ws.http_status > 0 ? ws.http_status : rc); goto out; }
     kv_uuid(tid, OS->rand32);
     char *rt = kv_tts_run_task(tid, K.cfg.set.tts_model, K.cfg.set.tts_voice, RATE, 50, kv_tts_rate(K.cfg.set.tts_speed));
     kv_ws_send_text(&ws, rt); free(rt);
     kd_event_t ev;
     int w = dash_wait(&ws, KD_STARTED, 6000, &ev);
-    if (w != KD_STARTED) { T.err = w == KD_FAILED ? KV_E_SERVER : w == 0 ? KV_E_TIMEOUT : K.cancel ? KV_OK : KV_E_NET; goto close; }
-    T.started = true;
+    if (w != KD_STARTED) { T.err = w == KD_FAILED ? KV_E_TTS_REJECTED : w == 0 ? KV_E_TTS_TIMEOUT : K.cancel ? KV_OK : KV_E_TTS_NET; goto close; }
     bool fin_sent = false;
     uint32_t last_rx = OS->now_ms(), last_tx = OS->now_ms();
     while (1) {
@@ -372,14 +371,14 @@ static void tts_task_ds(void)
             char *f = kv_dash_finish_task(tid, false); kv_ws_send_text(&ws, f); free(f); fin_sent = true; last_rx = OS->now_ms();
         }
         int op = kv_ws_recv(&ws, 20);
-        if (op < 0 || op == KV_WS_CLOSE) { if (!fin_sent || !T.done) T.err = KV_E_NET; break; }
+        if (op < 0 || op == KV_WS_CLOSE) { T.err = KV_E_TTS_CUT; break; }
         if (op == KV_WS_BIN) { ring_push((const int16_t *)ws.msg, (int)(ws.msg_len / 2)); last_rx = OS->now_ms(); }
         else if (op == KV_WS_TEXT && kv_dash_parse((const char *)ws.msg, &ev)) {
             last_rx = OS->now_ms();
             if (ev.ev == KD_FINISHED) break;
-            if (ev.ev == KD_FAILED) { T.err = KV_E_SERVER; logm("tts: task-failed"); break; }
+            if (ev.ev == KD_FAILED) { T.err = KV_E_TTS_REJECTED; logm("tts: task-failed"); break; }
         }
-        if (fin_sent && (int)(OS->now_ms() - last_rx) > 15000) { T.err = KV_E_TIMEOUT; break; }
+        if (fin_sent && (int)(OS->now_ms() - last_rx) > 15000) { T.err = KV_E_TTS_TIMEOUT; break; }
     }
 close:
     kv_ws_close(&ws);
@@ -399,12 +398,13 @@ static void pcm_data(const char *d, size_t n, void *ud)
     }
     if (n & 1) { p->odd = b[n - 1]; p->has_odd = true; }
 }
-typedef struct { char sc[8]; pcm_ctx_t p; acc_t e; } tts_oa_t;
+typedef struct { kv_http_audio_t meta; pcm_ctx_t p; bool got_sample; } tts_oa_t;
 static void tts_oa_data(const char *d, size_t n, void *ud)
 {
     tts_oa_t *o = (tts_oa_t *)ud;
-    if (strcmp(o->sc, "200")) { if (o->e.n < 2048) acc_data(d, n, &o->e); return; }
-    T.started = true; pcm_data(d, n, &o->p);
+    if (!o->got_sample && !kv_tts_pcm_media(o->meta.content_type)) return;
+    if (n >= 2 || (n && o->p.has_odd)) o->got_sample = true;
+    pcm_data(d, n, &o->p);
 }
 static kv_err_t tts_http_one(const char *text)
 {
@@ -414,25 +414,28 @@ static kv_err_t tts_http_one(const char *text)
     if (!kp_tts_request(api, &c, K.cfg.tts_key, text, kv_tts_rate(K.cfg.set.tts_speed), uuid, &r)) return KV_E_NOCFG;
     kv_err_t err = KV_OK;
     if (api == KPA_OPENAI || api == KPA_DEEPSEEK) {
-        /* 边收边播：状态码在第一次回调前写进 sc；200 才当 PCM 写环形缓冲，否则把错误体收下来分类 */
-        tts_oa_t *o = (tts_oa_t *)calloc(1, sizeof *o); if (!o) { kp_req_free(&r); return KV_E_MEM; }
-        int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, tts_oa_data, o, &K.cancel, ":status", o->sc, sizeof o->sc);
-        if (K.cancel) err = KV_OK;
-        else if (st == -2) err = KV_E_TIMEOUT;
-        else if (st < 0 && !T.started) err = KV_E_NET;
-        else if (st != 200 && st > 0) err = err_from_ai(kp_classify(st, o->e.b ? o->e.b : "", NULL, 0));
-        free(o->e.b); free(o);
+        /* 每句独立校验；已播出前一句不能把本句的网络错误或空响应掩盖掉。 */
+        tts_oa_t o = {0};
+        int st = kv_http_post_audio(r.url, r.headers, r.body, r.body_len, r.first_ms, tts_oa_data, &o, &K.cancel, &o.meta);
+        if (!K.cancel) {
+            err = kv_tts_http_error(st);
+            if (!err && !kv_tts_pcm_media(o.meta.content_type)) err = KV_E_TTS_FORMAT;
+            else if (!err && !o.got_sample) err = KV_E_TTS_NO_AUDIO;
+            else if (!err && o.p.has_odd) err = KV_E_TTS_CUT;
+        }
     } else {
-        acc_t a = {0};
-        int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, NULL, NULL, 0);
-        if (K.cancel) err = KV_OK;
-        else if (st == -2) err = KV_E_TIMEOUT;
-        else if (st < 0) err = KV_E_NET;
-        else if (st != 200) err = err_from_ai(kp_classify(st, a.b ? a.b : "", NULL, 0));
-        else {
-            size_t n = 0; ai_err_t ae; uint8_t *pcm = kp_tts_volc_pcm(a.b ? a.b : "", &n, &ae);
-            if (!pcm) err = err_from_ai(ae);
-            else { pcm_ctx_t pc = {0}; pcm_data((const char *)pcm, n, &pc); free(pcm); T.started = true; }
+        acc_t a = {0}; kv_http_audio_t meta;
+        int st = kv_http_post_audio(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, &meta);
+        if (!K.cancel) {
+            err = kv_tts_http_error(st);
+            if (!err) {
+                size_t n = 0; ai_err_t ae; uint8_t *pcm = kp_tts_volc_pcm(a.b ? a.b : "", &n, &ae);
+                if (!pcm) err = ae == AE_AUTH ? KV_E_TTS_AUTH : KV_E_TTS_REJECTED;
+                else if (n < 2) err = KV_E_TTS_NO_AUDIO;
+                else if (n % 2) err = KV_E_TTS_CUT;
+                else { pcm_ctx_t pc = {0}; pcm_data((const char *)pcm, n, &pc); }
+                free(pcm);
+            }
         }
         free(a.b);
     }
@@ -459,7 +462,7 @@ static void tts_task(void *arg)
 static bool tts_begin(void)
 {
     vq_clear();
-    T.head = T.n = 0; T.input_done = T.done = T.started = false; T.err = KV_OK;
+    T.head = T.n = 0; T.input_done = T.done = false; T.err = KV_OK;
     player_begin();
     if (!OS->thread(tts_task, NULL, 8192, 5, "kv_tts")) { T.done = true; T.err = KV_E_MEM; ring_end(); return false; }
     return true;
@@ -559,7 +562,7 @@ static kv_err_t think_and_speak(const char *user_text)
     tts_wait();
     if (!err && !K.cancel && T.err) err = T.err;
     if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
-    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
+    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_TTS_NO_AUDIO;
     emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", K.cancel ? "cut" : NULL, 0);
     gen_reset();
     return err;
@@ -763,7 +766,7 @@ static void test_run(void)
         T.input_done = true;
         tts_wait();
         e = K.write_failed ? KV_E_AUDIO : T.err;
-        if (!e && !K.first_audio) e = KV_E_SERVER;     /* 没收到任何音频 */
+        if (!e && !K.cancel && !K.first_audio) e = KV_E_TTS_NO_AUDIO;
     }
     emit(KV_EV_TEST, e, e ? kv_err_reason(e) : "OK", NULL, 0);
 }
@@ -798,7 +801,7 @@ static kv_err_t launch(const kv_config_t *cfg, bool ptt, bool test, const char *
     const char *what;
     if (test) { if (cfg->set.mode == KV_MODE_PIPE && cfg->tts_api != KV_SP_DASHSCOPE ? !cfg->tts_key[0] : !cfg->ds_key[0]) return KV_E_NOCFG; }     /* 测试：合成一句（当前 TTS 供应商的 Key）/ 建实时会话（百炼 Key） */
     else if (kv_config_check(cfg, &what) != KV_OK) return KV_E_NOCFG;
-    if (K.running) return KV_E_SERVER;
+    if (K.running) return test && cfg->set.mode == KV_MODE_PIPE ? KV_E_TTS_LOCAL_BUSY : KV_E_SERVER;
     if (say && !(K.say = strdup(say))) return KV_E_MEM;
     K.ring_mem = OS->big_alloc(RING_SAMPLES * sizeof(int16_t));
     if (!K.ring_mem) { free(K.say); K.say = NULL; return KV_E_MEM; }

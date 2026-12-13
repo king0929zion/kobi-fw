@@ -36,6 +36,19 @@ typedef enum {
     KV_E_AUDIO,        /* 麦克风/扬声器不可用 */
     KV_E_NOSPEECH,     /* 没听清（不算错误，提示后回到空闲） */
     KV_E_MEM,
+    KV_E_TTS_REQUEST,  /* HTTP 400 / 422 */
+    KV_E_TTS_QUOTA,    /* HTTP 402 */
+    KV_E_TTS_ROUTE,    /* HTTP 404 / 405 */
+    KV_E_TTS_RATE,     /* HTTP 429 */
+    KV_E_TTS_BUSY,     /* HTTP 503 */
+    KV_E_TTS_TIMEOUT,  /* HTTP 408 / 504 or synthesis timeout */
+    KV_E_TTS_NO_AUDIO,
+    KV_E_TTS_CUT,
+    KV_E_TTS_REJECTED,
+    KV_E_TTS_FORMAT,
+    KV_E_TTS_AUTH,     /* HTTP 401 / 403 */
+    KV_E_TTS_NET,
+    KV_E_TTS_LOCAL_BUSY,
 } kv_err_t;
 
 typedef struct {
@@ -141,6 +154,10 @@ const char *kv_wake_word(void);   /* 「你好小智」 */
 /* 错误文案（不含 Key）：kv_err_text = 未配置 / 错误 / 没听清；kv_err_reason = 一句原因 */
 const char *kv_err_text(kv_err_t e);
 const char *kv_err_reason(kv_err_t e);
+/* 合成链路和 App 诊断共用固定文案；不回显供应商响应体。 */
+kv_err_t kv_tts_http_error(int status);
+const char *kv_tts_error_code(kv_err_t e);
+bool kv_tts_pcm_media(const char *content_type);
 
 /* ---------- 9 语种文案（语音相关界面） ---------- */
 typedef enum {

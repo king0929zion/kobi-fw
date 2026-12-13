@@ -1,6 +1,7 @@
 /* Kobi OS 平台层（真机，r3）网络部分：Wi-Fi（退避重连、多网络、连通后才替换）、HTTP GET（响应预算）、
  * OpenAI 兼容流式对话（独立序号与取消、错误分类、中断判定）、STT/TTS（JSON 库）、OTA（签名校验、回滚）、配网/网页管理 HTTP 服务。 */
 #include "hal_priv.h"
+#include "kv_core.h"
 #include "bsp/esp-bsp.h"
 #include <string.h>
 #include <strings.h>
@@ -440,8 +441,12 @@ static void req_task(void *p)
             int64_t hl = esp_http_client_fetch_headers(h);
             j->st = esp_http_client_get_status_code(h);
             if (hl < 0 && j->st <= 0) j->st = -2;
-            j->resp = (char *)malloc(j->cap + 1); int n;
+            /* 语音合成诊断请求 Content-Type：仅成功响应需要收音频，且不能把半包当成功。 */
+            bool tts = !strcmp(j->want, "Content-Type");
+            j->resp = !tts || j->st == 200 ? (char *)malloc(j->cap + 1) : NULL; int n = 0;
             while (j->resp && j->rlen < j->cap && (n = esp_http_client_read(h, j->resp + j->rlen, (int)(j->cap - j->rlen))) > 0) j->rlen += (size_t)n;
+            if (tts && j->resp && (n < 0 || j->rlen == j->cap || hl > 0 || esp_http_client_is_chunked_response(h)) &&
+                !esp_http_client_is_complete_data_received(h)) j->st = KV_HTTP_INCOMPLETE;
             if (j->resp) j->resp[j->rlen] = 0;
         }
         esp_http_client_close(h); esp_http_client_cleanup(h);

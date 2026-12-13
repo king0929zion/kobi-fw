@@ -368,10 +368,10 @@ static void voice_test_done(int err, const char *why)
 {
     /* kv_test 只合成一句（实时模式只建会话），不测识别 */
     if (!err) aitest_finish_voice(&s_at, AT_PASS, AT_SKIP, AT_PASS, NULL, NULL);
-    else if (err == KV_E_AUDIO) aitest_finish_voice(&s_at, AT_SKIP, AT_FAIL, AT_SKIP, "录音不可用（麦克风 / 音频设备被占用或未就绪）", NULL);
-    else if (err == KV_E_NET || err == KV_E_TIMEOUT) aitest_finish_voice(&s_at, AT_FAIL, AT_SKIP, AT_SKIP, NULL, NULL);
+    else if (err == KV_E_AUDIO) aitest_finish_voice(&s_at, AT_SKIP, AT_SKIP, AT_FAIL, NULL, "试听失败（扬声器或音频通道不可用）");
+    else if (err == KV_E_NET || err == KV_E_TIMEOUT || err == KV_E_TTS_NET) aitest_finish_voice(&s_at, AT_FAIL, AT_SKIP, AT_SKIP, NULL, NULL);
     else aitest_finish_voice(&s_at, AT_PASS, AT_SKIP, AT_FAIL, NULL, why && *why ? why : "合成失败");
-    if (err == KV_E_NET || err == KV_E_TIMEOUT) snprintf(s_at.d[0], sizeof s_at.d[0], "%s", why ? why : "连不上服务");
+    if (err == KV_E_NET || err == KV_E_TIMEOUT || err == KV_E_TTS_NET) snprintf(s_at.d[0], sizeof s_at.d[0], "%s", why ? why : "连不上服务");
     if (!err) snprintf(s_at.d[1], sizeof s_at.d[1], "%s", "未测：识别需要真人对着 Kobi 说话");
     at_publish();
 }
@@ -389,8 +389,8 @@ static int ai_test_start(const char *tg)
     if (voice) {
         int se = 0;
         if (!kvui_test_start2(voice_test_done, &se)) {
-            if (se == KV_E_AUDIO) aitest_abort(&s_at, 1, "录音不可用（音频设备未就绪）");
-            else if (se == KV_E_NOCFG) aitest_abort(&s_at, 2, "缺少 DashScope Key");
+            if (se == KV_E_AUDIO) aitest_abort(&s_at, 2, "试听失败（音频设备未就绪）");
+            else if (se == KV_E_NOCFG) aitest_abort(&s_at, 2, "语音合成未配置，检查 API Key 和音色");
             else aitest_abort(&s_at, 0, "语音模块忙或内存不足");
             kapi_emit("ai.test", aitest_json(&s_at));
         }

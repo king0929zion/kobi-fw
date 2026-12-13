@@ -23,12 +23,12 @@ static int PORT = 18765;
 /* ---------------- 事件记录 ---------------- */
 static pthread_mutex_t emx = PTHREAD_MUTEX_INITIALIZER;
 static char states[256]; static int nstates;
-static char user_final[512], user_partial[512], ai_text[1024], ai_done[1024], emo[32], tool_name[64], tool_args[256], err_text[128], test_text[128];
+static char user_final[512], user_partial[512], ai_text[1024], ai_done[1024], emo[32], tool_name[64], tool_args[256], err_text[128], test_text[128], test_reason[160];
 static kv_err_t last_err, ai_done_err, test_err; static int n_err, n_done, n_wake, n_test, n_tool, n_level, n_user_final;
 static void reset_ev(void)
 {
     pthread_mutex_lock(&emx);
-    states[0] = 0; nstates = 0; user_final[0] = user_partial[0] = ai_text[0] = ai_done[0] = emo[0] = tool_name[0] = tool_args[0] = err_text[0] = test_text[0] = 0;
+    states[0] = 0; nstates = 0; user_final[0] = user_partial[0] = ai_text[0] = ai_done[0] = emo[0] = tool_name[0] = tool_args[0] = err_text[0] = test_text[0] = test_reason[0] = 0;
     last_err = ai_done_err = test_err = KV_OK; n_err = n_done = n_wake = n_test = n_tool = n_level = n_user_final = 0;
     pthread_mutex_unlock(&emx);
     g_spk_samples = g_spk_writes = 0; g_mic_pos = 0; g_mic_fail = 0; g_mic_speech_from = 12000; g_mic_speech_to = 48000;
@@ -51,7 +51,7 @@ static void on_event(const kv_event_t *e, void *ud)
     case KV_EV_WAKE: n_wake++; break;
     case KV_EV_LEVEL: n_level++; break;
     case KV_EV_READ_DONE:
-    case KV_EV_TEST: test_err = e->err; n_test++; snprintf(test_text, sizeof test_text, "%s", e->err ? kv_err_text(e->err) : "OK"); break;
+    case KV_EV_TEST: test_err = e->err; n_test++; snprintf(test_text, sizeof test_text, "%s", e->err ? kv_err_text(e->err) : "OK"); snprintf(test_reason, sizeof test_reason, "%s", e->text ? e->text : ""); break;
     }
     pthread_mutex_unlock(&emx);
 }
@@ -320,7 +320,7 @@ static void e2e(void)
         c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.tts_api = KV_SP_OPENAI;
         snprintf(c.tts_base, sizeof c.tts_base, "http://127.0.0.1:%d/v1", PORT); snprintf(c.tts_model, sizeof c.tts_model, "tts-1"); snprintf(c.tts_key, sizeof c.tts_key, "sk-bad");
         kv_start(&c, false); CHECK(wait_idle(20000), "finished");
-        CHECK(ai_done_err == KV_E_AUTH && !strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？") && g_spk_samples == 0, "合成鉴权失败 err=%d", ai_done_err);
+        CHECK(ai_done_err == KV_E_TTS_AUTH && !strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？") && g_spk_samples == 0, "合成鉴权失败 err=%d", ai_done_err);
         scen("缺识别 Key → 未配置");
         c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE); c.asr_api = KV_SP_OPENAI; snprintf(c.asr_base, sizeof c.asr_base, "http://x/v1"); snprintf(c.asr_model, sizeof c.asr_model, "whisper-1");
         CHECK(kv_start(&c, false) == KV_E_NOCFG, "nocfg");
@@ -352,7 +352,7 @@ static void e2e(void)
     /* ASR 用同一个 Key：mock 的 sk-ttsfail 只让 TTS 失败 */
     kv_start(&c, false); CHECK(wait_idle(20000), "finished");
     CHECK(!strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？"), "text still shown '%s'", ai_done);
-    CHECK(last_err == KV_E_SERVER, "tts fail err=%d", last_err);
+    CHECK(last_err == KV_E_TTS_REJECTED, "tts fail err=%d", last_err);
 
     scen("timeout (no task-started)");
     c = cfg("sk-silent", "sk-ok", KV_MODE_PIPE);
@@ -464,6 +464,7 @@ static void e2e(void)
     g_spk_tail_hold_ms = 1500;
     g_audio_released_while_speaker_on = 0;
     CHECK(kv_say(&c,"你好，我是 Kobi。")==KV_OK && wait_state(KV_ST_SPEAKING,5000), "reply starts speaking");
+    CHECK(kv_test(&c) == KV_E_TTS_LOCAL_BUSY, "a running voice session is not reported as a provider error");
     kv_interrupt();
     CHECK(wait_idle(5000) && n_test==1, "cancel completes");
     CHECK(!g_audio_released_while_speaker_on, "audio owner is released after amp off");
@@ -475,10 +476,50 @@ static void e2e(void)
     CHECK(n_test == 1 && test_err == KV_OK && g_spk_samples > 0, "test ok err=%d n=%d spk=%ld", test_err, n_test, g_spk_samples);
     reset_ev(); c = cfg("sk-bad", "", KV_MODE_PIPE);
     kv_test(&c); CHECK(wait_idle(10000), "done");
-    CHECK(n_test == 1 && test_err == KV_E_AUTH && !strcmp(test_text, "错误"), "test auth err=%d n=%d", test_err, n_test);
+    CHECK(n_test == 1 && test_err == KV_E_TTS_AUTH && !strcmp(test_text, "错误"), "test auth err=%d n=%d", test_err, n_test);
     reset_ev(); c = cfg("sk-ok", "", KV_MODE_REALTIME);
     kv_test(&c); CHECK(wait_idle(10000), "done");
     CHECK(n_test == 1 && test_err == KV_OK, "test rt ok");
+
+    static const struct { const char *key; kv_err_t expected; bool plays; } HTTP_TTS[] = {
+        {"mock-tts-http-400", KV_E_TTS_REQUEST, false},
+        {"mock-tts-http-401", KV_E_TTS_AUTH, false},
+        {"mock-tts-http-402", KV_E_TTS_QUOTA, false},
+        {"mock-tts-http-403", KV_E_TTS_AUTH, false},
+        {"mock-tts-http-404", KV_E_TTS_ROUTE, false},
+        {"mock-tts-http-429", KV_E_TTS_RATE, false},
+        {"mock-tts-http-500", KV_E_TTS_REJECTED, false},
+        {"mock-tts-http-503", KV_E_TTS_BUSY, false},
+        {"mock-tts-http-504", KV_E_TTS_TIMEOUT, false},
+        {"mock-tts-empty", KV_E_TTS_NO_AUDIO, false},
+        {"mock-tts-single", KV_E_TTS_NO_AUDIO, false},
+        {"mock-tts-odd", KV_E_TTS_CUT, true},
+        {"mock-tts-short-body", KV_E_TTS_CUT, true},
+        {"mock-tts-cut-chunk", KV_E_TTS_CUT, true},
+        {"mock-tts-cut-trailer", KV_E_TTS_CUT, true},
+        {"mock-tts-bad-chunk", KV_E_TTS_CUT, false},
+        {"mock-tts-json200", KV_E_TTS_FORMAT, false},
+        {"mock-tts-extended", KV_OK, true},
+        {"mock-tts-close", KV_OK, true},
+    };
+    for (size_t i = 0; i < sizeof HTTP_TTS / sizeof HTTP_TTS[0]; i++) {
+        scen(HTTP_TTS[i].key);
+        c = cfg("", "", KV_MODE_PIPE);
+        c.tts_api = KV_SP_DEEPSEEK;
+        snprintf(c.tts_key, sizeof c.tts_key, "%s", HTTP_TTS[i].key);
+        CHECK(kv_test(&c) == KV_OK && wait_idle(10000), "probe finishes");
+        CHECK(n_test == 1 && test_err == HTTP_TTS[i].expected && (g_spk_samples > 0) == HTTP_TTS[i].plays,
+              "got %d want %d test %d samples %ld", test_err, HTTP_TTS[i].expected, n_test, g_spk_samples);
+        CHECK(!strcmp(test_reason, test_err ? kv_err_reason(test_err) : "OK") && !strstr(test_reason, "SYNTHETIC_PRIVATE_RESPONSE"),
+              "sanitized reason");
+    }
+    scen("tts second sentence disconnect is not masked by first playback");
+    c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE);
+    c.tts_api = KV_SP_DEEPSEEK;
+    snprintf(c.tts_key, sizeof c.tts_key, "mock-tts-second-drop");
+    CHECK(kv_start(&c, false) == KV_OK && wait_idle(10000), "voice turn finishes");
+    CHECK(ai_done_err == KV_E_TTS_NET && last_err == KV_E_TTS_NET && g_spk_samples > 0 && n_done == 1 && strstr(ai_done, "今天"),
+          "previous audio and full text preserved, subsequent network failure reported (%d/%d/%ld)", ai_done_err, last_err, g_spk_samples);
 
     scen("wake word thread");
     g_wn_hit_after = 6; g_wn_feeds = 0;
@@ -488,7 +529,7 @@ static void e2e(void)
     kv_wake_enable(false); usleep(200000);
     g_wn_hit_after = -1;
 
-    CHECK(strstr(g_log, "sk-ok") == NULL && strstr(g_log, "sk-bad") == NULL && strstr(g_log, "Bearer") == NULL, "no key in logs");
+    CHECK(strstr(g_log, "sk-ok") == NULL && strstr(g_log, "sk-bad") == NULL && strstr(g_log, "Bearer") == NULL && !strstr(g_log, "SYNTHETIC_PRIVATE_RESPONSE"), "no key in logs");
     int v = mock_violations_total();
     CHECK(v == 0, "mock protocol violations: %d", v);
 }

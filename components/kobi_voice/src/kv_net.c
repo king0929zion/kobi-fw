@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <errno.h>
 
 #define OS kv_os()
 
@@ -192,10 +193,11 @@ static bool has_hdr(const char *hs, const char *name)
     }
     return false;
 }
-int kv_http_post_ex(const char *url, const char *headers, const void *body, size_t bl, int timeout_ms,
+static int http_post(const char *url, const char *headers, const void *body, size_t bl, int timeout_ms,
                     void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
-                    const char *want_hdr, char *hdr_out, size_t hcap)
+                    const char *want_hdr, char *hdr_out, size_t hcap, kv_http_audio_t *audio)
 {
+    if (audio) memset(audio, 0, sizeof *audio);
     if (hdr_out && hcap) hdr_out[0] = 0;
     kv_url_t u; if (!kv_url_parse(url, &u)) return -1;
     kv_conn_t *c = OS->conn_open(u.host, u.port, u.tls, timeout_ms < 10000 ? timeout_ms : 10000);
@@ -220,14 +222,36 @@ int kv_http_post_ex(const char *url, const char *headers, const void *body, size
         const char *v = hdr_find((const char *)buf, want_hdr);
         if (v) { size_t k = 0; while (v[k] && v[k] != '\r' && v[k] != '\n' && k + 1 < hcap) { hdr_out[k] = v[k]; k++; } hdr_out[k] = 0; }
     }
+    if (audio) {
+        audio->status = status;
+        if (status != 200) { free(buf); OS->conn_close(c); return status > 0 ? status : -1; }
+        const char *ct = hdr_find((const char *)buf, "Content-Type");
+        if (ct) {
+            size_t k = strcspn(ct, "\r\n");
+            if (k >= sizeof audio->content_type) k = sizeof audio->content_type - 1;
+            memcpy(audio->content_type, ct, k);
+        }
+    }
     const char *te = hdr_find((const char *)buf, "Transfer-Encoding");
     const char *cl = hdr_find((const char *)buf, "Content-Length");
     bool chunked = te && !strncasecmp_(te, "chunked", 7);
-    long remain = cl ? atol(cl) : -1;
+    long remain = cl && !audio ? atol(cl) : -1;
+    /* 未声明长度的旧接口仍允许靠关闭连接结束；严格模式只对合成启用。 */
+    if (audio && !chunked && cl) {
+        char *end;
+        errno = 0;
+        remain = strtol(cl, &end, 10);
+        if (end != cl) while (*end == ' ' || *end == '\t') end++;
+        if (!isdigit((unsigned char)*cl) || errno == ERANGE || remain < 0 || *end != '\r') {
+            free(buf); OS->conn_close(c); return KV_HTTP_INCOMPLETE;
+        }
+    }
     /* body 解码状态 */
     size_t pos = he; uint32_t last = OS->now_ms(); int ret = status;
     long chunk_left = 0; int cstate = 0;   /* 0 读块长 1 读数据 2 读块尾 CRLF */
     char lenline[24]; int ll = 0;
+    bool cr = false, extension = false;
+    if (audio && !chunked && remain == 0) goto done;
     while (1) {
         while (pos < len) {
             if (!chunked) {
@@ -237,20 +261,46 @@ int kv_http_post_ex(const char *url, const char *headers, const void *body, size
                 if (pos < len) pos = len;
             } else if (cstate == 0) {
                 char ch = (char)buf[pos++];
-                if (ch == '\n') { lenline[ll] = 0; chunk_left = strtol(lenline, NULL, 16); ll = 0; if (chunk_left == 0) goto done; cstate = 1; }
+                if (audio) {
+                    if (cr) {
+                        if (ch != '\n' || !ll) { ret = KV_HTTP_INCOMPLETE; goto done; }
+                        lenline[ll] = 0; errno = 0; chunk_left = strtol(lenline, NULL, 16);
+                        if (errno == ERANGE) { ret = KV_HTTP_INCOMPLETE; goto done; }
+                        cstate = chunk_left ? 1 : 3; ll = 0; cr = extension = false;
+                    } else if (ch == '\r') cr = true;
+                    else if (ch == ';') extension = true;
+                    else if (ch == '\n' || (!extension && (!isxdigit((unsigned char)ch) || ll >= (int)sizeof lenline - 1))) {
+                        ret = KV_HTTP_INCOMPLETE; goto done;
+                    } else if (!extension) lenline[ll++] = ch;
+                } else if (ch == '\n') { lenline[ll] = 0; chunk_left = strtol(lenline, NULL, 16); ll = 0; if (chunk_left == 0) goto done; cstate = 1; }
                 else if (ch != '\r' && ll < (int)sizeof lenline - 1) lenline[ll++] = ch;
             } else if (cstate == 1) {
                 size_t k = len - pos; if ((long)k > chunk_left) k = (size_t)chunk_left;
                 on_data((const char *)buf + pos, k, ud); pos += k; chunk_left -= (long)k;
                 if (!chunk_left) cstate = 2;
-            } else { char ch = (char)buf[pos++]; if (ch == '\n') cstate = 0; }
+            } else {
+                char ch = (char)buf[pos++];
+                if (!audio) { if (ch == '\n') cstate = 0; }
+                else if (cr) {
+                    if (ch != '\n') { ret = KV_HTTP_INCOMPLETE; goto done; }
+                    cr = false;
+                    if (cstate == 2) cstate = 0;
+                    else if (!ll) goto done;    /* 最后一组 trailer 后的空行 */
+                    else ll = 0;
+                } else if (ch == '\r') cr = true;
+                else if (cstate == 2 || ch == '\n') { ret = KV_HTTP_INCOMPLETE; goto done; }
+                else ll = 1;  /* trailer 非空；不保存或输出内容 */
+            }
         }
         pos = len = 0;
         if (abort && *abort) { ret = -3; break; }
         if (!cap && !grow(&buf, &cap, 4096)) { ret = -1; break; }
         if (cap < 4096 && !grow(&buf, &cap, 4096)) { ret = -1; break; }
         int k = OS->conn_recv(c, buf, cap, 200);
-        if (k < 0) break;               /* 对端关闭：close 分隔的 body 正常结束；chunked 未结束视为中断（由调用方按 SSE 是否收到 [DONE] 判定） */
+        if (k < 0) {
+            if (audio && (chunked || remain > 0)) ret = KV_HTTP_INCOMPLETE;
+            break;  /* 关闭分隔的 body 正常结束；非音频 SSE 保留现有 [DONE] 检查。 */
+        }
         if (k == 0) { if ((int)(OS->now_ms() - last) > timeout_ms) { ret = -2; break; } continue; }
         last = OS->now_ms(); len = (size_t)k;
     }
@@ -258,4 +308,17 @@ done:
     free(buf);
     OS->conn_close(c);
     return ret;
+}
+
+int kv_http_post_ex(const char *url, const char *headers, const void *body, size_t bl, int timeout_ms,
+                    void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
+                    const char *want_hdr, char *hdr_out, size_t hcap)
+{
+    return http_post(url, headers, body, bl, timeout_ms, on_data, ud, abort, want_hdr, hdr_out, hcap, NULL);
+}
+int kv_http_post_audio(const char *url, const char *headers, const void *body, size_t bl, int timeout_ms,
+                       void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
+                       kv_http_audio_t *info)
+{
+    return http_post(url, headers, body, bl, timeout_ms, on_data, ud, abort, NULL, NULL, 0, info);
 }

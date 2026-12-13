@@ -28,6 +28,18 @@ static const char *ae_code(int e)
     static const char *const C[] = {"ok", "auth", "quota", "timeout", "network", "server", "model", "cut", "too_long", "other"};
     return e >= 0 && e < 10 ? C[e] : "other";
 }
+/* 现版 Android 的标题只识别固定分类；精确分类仍保留在 task.error.code。 */
+static const char *app_error(const char *code)
+{
+    if (!code) return "other";
+    if (!strcmp(code, "auth") || !strcmp(code, "quota") || !strcmp(code, "timeout") || !strcmp(code, "nocfg")) return code;
+    if (!strcmp(code, "network")) return "net";
+    if (!strcmp(code, "invalid_request")) return "bad_request";
+    if (!strcmp(code, "endpoint") || !strcmp(code, "model")) return "not_found";
+    if (!strcmp(code, "rate_limit")) return "quota";
+    if (!strcmp(code, "other")) return code;
+    return "server";
+}
 static void finish(bool ok, const char *code, const char *why)
 {
     int ms = (int)(kui_ms() - P.t0);
@@ -36,7 +48,13 @@ static void finish(bool ok, const char *code, const char *why)
         cJSON *r = cJSON_CreateObject();
         cJSON_AddStringToObject(r, "kind", KN[P.kind]); cJSON_AddStringToObject(r, "id", P.id);
         cJSON_AddBoolToObject(r, "ok", ok); cJSON_AddNumberToObject(r, "ms", ms);
-        if (!ok) cJSON_AddStringToObject(r, "reason", why ? why : "");
+        /* 保留旧协议字段；现版 App 的 ProvTest.ofTask 从 result 读取这些字段。 */
+        cJSON_AddNumberToObject(r, "latencyMs", ms);
+        if (!ok) {
+            cJSON_AddStringToObject(r, "reason", why ? why : "");
+            cJSON_AddStringToObject(r, "error", app_error(code));
+            cJSON_AddStringToObject(r, "message", why ? why : "");
+        }
         kapi_task_done("provider_test", ok, ok ? NULL : code, ok ? NULL : why, r);
     }
     if (P.ui) P.ui(P.kind, P.id, ok, why, ms);
@@ -52,17 +70,30 @@ static void llm_cb(const char *d, bool done, int err, void *ud)
 /* ---- ASR / TTS（HTTP） ---- */
 static void sp_cb(int st, const char *body, size_t len, const char *hv, void *ud)
 {
-    int kind = (int)(intptr_t)ud; (void)len;
+    int kind = (int)(intptr_t)ud;
     if (!P.busy) return;
-    if (st < 0) { finish(false, st == -2 ? "timeout" : "network", st == -2 ? "超时" : "无法连接"); return; }
-    kp_speech_t sp; kvui_speech_load(&sp);
     int idx = kp_speech_index(kind, P.id);
     int api = idx == KP_DEEPSEEK ? KPA_DEEPSEEK : idx == 2 ? KPA_VOLC : KPA_OPENAI;
-    ai_err_t e = AE_NONE;
-    if (kind == KP_ASR) { char *t = kp_asr_parse(api, st, hv, body ? body : "", &e); free(t); }
-    else if (st != 200) e = kp_classify(st, body ? body : "", NULL, 0);
-    else if (api == KPA_VOLC) { size_t n = 0; uint8_t *p = kp_tts_volc_pcm(body ? body : "", &n, &e); free(p); if (!e && !n) e = AE_SERVER; }
-    else if (!len) e = AE_SERVER;
+    if (kind == KP_TTS) {
+        kv_err_t e = kv_tts_http_error(st);
+        if (!e && api == KPA_VOLC) {
+            size_t n = 0; ai_err_t ae; uint8_t *p = kp_tts_volc_pcm(body ? body : "", &n, &ae);
+            if (!p) e = ae == AE_AUTH ? KV_E_TTS_AUTH : KV_E_TTS_REJECTED;
+            else if (n < 2) e = KV_E_TTS_NO_AUDIO;
+            else if (n % 2) e = KV_E_TTS_CUT;
+            free(p);
+        } else if (!e) {
+            if (!kv_tts_pcm_media(hv)) e = KV_E_TTS_FORMAT;
+            else if (!body || len < 2) e = KV_E_TTS_NO_AUDIO;
+            else if (len % 2) e = KV_E_TTS_CUT;
+        }
+        finish(!e, kv_tts_error_code(e), e ? kv_err_reason(e) : NULL);
+        return;
+    }
+    if (st < 0) { finish(false, st == -2 ? "timeout" : "network", st == -2 ? "超时" : "无法连接"); return; }
+    ai_err_t e;
+    char *t = kp_asr_parse(api, st, hv, body ? body : "", &e);
+    free(t);
     finish(e == AE_NONE, ae_code(e), e ? ae_text(e) : NULL);
 }
 static void ds_done(int err, const char *why) { if (P.busy) finish(err == 0, err ? "test_failed" : NULL, why); }
@@ -111,7 +142,7 @@ int r42_provider_test_ex(int kind, const char *id, bool api, ptest_ui_cb_t ui)
             free(wav);   /* kp_asr_request 已把音频拷进请求体 */
         } else ok = kp_tts_request(api_, &sp->t[idx], key, "你好", 1.0f, uuid, &r);
         if (!ok) rc = 412;
-        else { P.busy = true; hal_http_req_async(&r, 64 * 1024, api_ == KPA_VOLC && kind == KP_ASR ? "X-Api-Status-Code" : NULL, sp_cb, (void *)(intptr_t)kind); kp_req_free(&r); }
+        else { P.busy = true; hal_http_req_async(&r, 64 * 1024, kind == KP_TTS ? "Content-Type" : api_ == KPA_VOLC ? "X-Api-Status-Code" : NULL, sp_cb, (void *)(intptr_t)kind); kp_req_free(&r); }
     }
     memset(key, 0, sizeof key); free(sp);
     return rc;

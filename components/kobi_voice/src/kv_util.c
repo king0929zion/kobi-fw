@@ -1,6 +1,7 @@
 /* kobi_voice 工具：Base64、SHA-1、URL、UUID、重采样、能量 VAD、播放环形缓冲、分句、情绪标记、状态机、设置默认值 */
 #include "kv_core.h"
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -319,8 +320,74 @@ const char *kv_err_reason(kv_err_t e)
     case KV_E_AUDIO: return "麦克风或扬声器不可用";
     case KV_E_NOSPEECH: return "没听清，请再说一次";
     case KV_E_MEM: return "内存不足";
+    case KV_E_TTS_REQUEST: return "语音合成请求被拒绝（400/422），检查音色或换一段文字";
+    case KV_E_TTS_QUOTA: return "语音合成余额或额度不足（402）";
+    case KV_E_TTS_ROUTE: return "找不到语音合成接口（404/405），检查服务地址";
+    case KV_E_TTS_RATE: return "语音合成请求太频繁（429），稍后重试";
+    case KV_E_TTS_BUSY: return "语音合成服务暂时繁忙（503），稍后重试";
+    case KV_E_TTS_TIMEOUT: return "语音合成响应超时，稍后重试";
+    case KV_E_TTS_NO_AUDIO: return "语音合成没有返回有效音频";
+    case KV_E_TTS_CUT: return "语音合成音频未传完整，请重试";
+    case KV_E_TTS_REJECTED: return "语音合成服务拒绝请求，检查模型、音色和权限";
+    case KV_E_TTS_FORMAT: return "语音合成返回的不是 PCM 音频";
+    case KV_E_TTS_AUTH: return "语音合成鉴权失败，检查 API Key 和权限";
+    case KV_E_TTS_NET: return "连接不到语音合成服务，请检查网络";
+    case KV_E_TTS_LOCAL_BUSY: return "Kobi 正在使用语音，结束当前对话后再试听";
     }
     return "";
+}
+
+kv_err_t kv_tts_http_error(int st)
+{
+    switch (st) {
+    case 200: return KV_OK;
+    case 400: case 422: return KV_E_TTS_REQUEST;
+    case 401: case 403: return KV_E_TTS_AUTH;
+    case 402: return KV_E_TTS_QUOTA;
+    case 404: case 405: return KV_E_TTS_ROUTE;
+    case 429: return KV_E_TTS_RATE;
+    case 503: return KV_E_TTS_BUSY;
+    case -2: case 408: case 504: return KV_E_TTS_TIMEOUT;
+    case KV_HTTP_INCOMPLETE: return KV_E_TTS_CUT;
+    case 204: return KV_E_TTS_NO_AUDIO;
+    default: return st <= 0 ? KV_E_TTS_NET : KV_E_TTS_REJECTED;
+    }
+}
+const char *kv_tts_error_code(kv_err_t e)
+{
+    switch (e) {
+    case KV_OK: return "ok";
+    case KV_E_AUTH: case KV_E_TTS_AUTH: return "auth";
+    case KV_E_TTS_QUOTA: return "quota";
+    case KV_E_TTS_RATE: return "rate_limit";
+    case KV_E_TTS_BUSY: return "busy";
+    case KV_E_TIMEOUT: case KV_E_TTS_TIMEOUT: return "timeout";
+    case KV_E_NET: case KV_E_TTS_NET: return "network";
+    case KV_E_TTS_REQUEST: return "invalid_request";
+    case KV_E_TTS_ROUTE: return "endpoint";
+    case KV_E_TTS_CUT: return "cut";
+    case KV_E_TTS_NO_AUDIO: return "no_audio";
+    case KV_E_TTS_FORMAT: return "audio_format";
+    default: return "server";
+    }
+}
+bool kv_tts_pcm_media(const char *ct)
+{
+    /* 兼容缺响应头和通用二进制类型；明确的文本/结构化失败页不送扬声器。 */
+    if (!ct || !*ct) return true;
+    while (*ct == ' ' || *ct == '\t') ct++;
+    const char *end = ct + strcspn(ct, "; \t\r\n");
+    static const char *const bad[] = {"text/", "application/json", "application/xml", "application/xhtml+xml",
+        "audio/wav", "audio/wave", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/opus", "audio/ogg",
+        "audio/flac", "audio/aac", "audio/mp4", "application/ogg", "image/", "video/", NULL};
+    for (int i = 0; bad[i]; i++) {
+        size_t n = strlen(bad[i]), j = 0;
+        if ((size_t)(end - ct) < n) continue;
+        while (j < n && tolower((unsigned char)ct[j]) == bad[i][j]) j++;
+        if (j == n && (bad[i][n - 1] == '/' || ct + n == end)) return false;
+    }
+    return !((end - ct >= 5 && !strncasecmp(end - 5, "+json", 5)) ||
+             (end - ct >= 4 && !strncasecmp(end - 4, "+xml", 4)));
 }
 
 /* ---------------- 状态机 ---------------- */

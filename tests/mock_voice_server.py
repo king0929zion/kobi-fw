@@ -246,6 +246,25 @@ def handle_http_speech(c, path, hdr, body, key):
         j = json.loads(body)
         if j.get('voice_id')!='stella' or j.get('format')!='pcm' or not j.get('text'): violation('deepseek tts body')
         log('deepseek-tts')
+        if key.startswith('mock-tts-http-'):
+            http_json(c, int(key.rsplit('-', 1)[1]), {'error': {'message': 'SYNTHETIC_PRIVATE_RESPONSE'}}); return
+        mock_bodies = {
+            'mock-tts-empty': b'Content-Length: 0\r\n\r\n',
+            'mock-tts-single': b'Content-Length: 1\r\n\r\n\x01',
+            'mock-tts-odd': b'Content-Length: 3\r\n\r\n\x01\x02\x03',
+            'mock-tts-short-body': b'Content-Length: 8\r\n\r\n\x01\x02',
+            'mock-tts-cut-chunk': b'Transfer-Encoding: chunked\r\n\r\n4\r\n\x01\x02',
+            'mock-tts-cut-trailer': b'Transfer-Encoding: chunked\r\n\r\n2\r\n\x01\x02\r\n0\r\n',
+            'mock-tts-bad-chunk': b'Transfer-Encoding: chunked\r\n\r\n+2\r\n\x01\x02\r\n0\r\n\r\n',
+            'mock-tts-extended': b'Transfer-Encoding: chunked\r\n\r\n1;ext=12345678901234567890123456\r\n\x01\r\n1\r\n\x02\r\n0\r\nX-Test: 1\r\n\r\n',
+            'mock-tts-close': b'\r\n\x01\x02',
+        }
+        if key in mock_bodies:
+            c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n' + mock_bodies[key]); return
+        if key == 'mock-tts-json200':
+            http_json(c, 200, {'error': {'message': 'SYNTHETIC_PRIVATE_RESPONSE'}}); return
+        if key == 'mock-tts-second-drop' and '今天' in j['text']:
+            return
         body=json.dumps({'input':j['text'],'model':'test','response_format':'pcm'}).encode()
         path='/audio/speech'
     if path.endswith('/audio/transcriptions'):

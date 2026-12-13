@@ -285,7 +285,7 @@ bool ai_voice_tool(const char *name, const char *args, char *res, size_t cap)
 
 /* ================= 设置页：语音对话 ================= */
 static lv_obj_t *s_body, *s_msg;
-static char s_msgtxt[96];
+static char s_msgtxt[160];
 static void vc_draw(void);
 static const char *txt(const char *zh, const char *en) { return kvui_lang() == 1 ? en : zh; }
 static bool bool_setting(const char *field, bool on)
@@ -423,12 +423,12 @@ static void vc_draw(void)
     sw_row(s_body, txt("语音唤醒", "Voice wake"), g_kvset.wake && wake, wake, wake_sw);
     info_row(s_body, S(KS_WAKE), wake ? kv_wake_word() : S(KS_WAKE_NA), !wake, NULL);
     lv_obj_t *tr = kui_obj(s_body);
-    lv_obj_set_size(tr, lv_pct(100), 40);
-    lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(tr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(tr, 8, 0);
+    lv_obj_set_size(tr, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(tr, 4, 0);
     kui_btn(tr, "api", S(KS_TEST), BTN_TONAL, test_cb, NULL);
     s_msg = kui_label(tr, s_msgtxt, F_BODY_S, T.on_surface_var);
-    lv_obj_set_flex_grow(s_msg, 1); lv_label_set_long_mode(s_msg, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_msg, lv_pct(100)); lv_label_set_long_mode(s_msg, LV_LABEL_LONG_WRAP);
     lv_obj_update_layout(s_body);
     lv_obj_scroll_to_y(s_body, y, LV_ANIM_OFF);
 }

@@ -112,6 +112,14 @@ int kv_http_post_ex(const char *url, const char *headers, const void *body, size
                     void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
                     const char *want_hdr, char *hdr_out, size_t hcap);
 
+/* 原始合成/诊断：响应元数据在第一次数据回调前填好，非 200 不读响应体；
+ * 若有明确长度或 chunked 分帧，截断或坏帧返回 KV_HTTP_INCOMPLETE。 */
+typedef struct { int status; char content_type[96]; } kv_http_audio_t;
+enum { KV_HTTP_INCOMPLETE = -4 };
+int kv_http_post_audio(const char *url, const char *headers, const void *body, size_t body_len, int timeout_ms,
+                       void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
+                       kv_http_audio_t *info);
+
 /* ================= 协议：DashScope 与 OpenAI 兼容 ================= */
 /* Paraformer 实时识别 */
 char *kv_asr_run_task(const char *task_id, const char *model, int sample_rate, const char *lang_hint);
