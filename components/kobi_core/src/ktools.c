@@ -8,7 +8,7 @@
 #define DEV_PAGES(X) \
     X(clock, "时钟") X(alarms, "闹钟") X(weather, "天气") X(notes, "便签") \
     X(timer, "倒计时") X(calendar, "日历") X(calc, "计算器") X(pomo, "番茄钟") \
-    X(draw, "画板") X(vmemo, "语音备忘") X(env, "温湿度") X(maze, "重力迷宫")
+    X(draw, "画板") X(vmemo, "语音备忘") X(env, "温湿度") X(maze, "重力迷宫") X(game2048, "2048")
 #define PAGE_ENUM(id, label) #id "|"
 #define PAGE_LABEL(id, label) if (!strcmp(page, #id)) return label;
 const char *ktools_dev_page_label(const char *page)

@@ -1,5 +1,5 @@
 file(GLOB UI_SRCS "src/*.c" "fonts/*.c" "assets/*.c")
-list(APPEND UI_SRCS "${CMAKE_CURRENT_LIST_DIR}/src/page_maze.c")
+list(APPEND UI_SRCS "${CMAKE_CURRENT_LIST_DIR}/src/page_maze.c" "${CMAKE_CURRENT_LIST_DIR}/src/page_2048.c")
 list(REMOVE_DUPLICATES UI_SRCS)
 # r4.2：tools/res_fonts.txt 列出的大字库打进 res 分区（tools/gen_res.py），不再编进应用镜像
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../tools/res_fonts.txt" RES_FONTS REGEX "^kobi_font_")

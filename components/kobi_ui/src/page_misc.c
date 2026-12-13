@@ -18,7 +18,7 @@ static const sapp_t SA[] = {
     {"habit", "习惯打卡", "效率", "简单记录每日习惯", "Kobi Lab", "210 KB", "0.9.3", "check", "本地存储、通知", 'r'},
     {"fx", "汇率换算", "工具", "常用货币快速换算", "Tiny Tools", "150 KB", "1.1.0", "swap", "网络", 'p'},
     {"terms", "节气", "学习", "二十四节气与物候", "Moon Studio", "180 KB", "1.0.0", "sun", "无", 't'},
-    {"g2048", "2048", "趣味", "滑动合并数字方块", "Pixel Pals", "260 KB", "3.1.2", "apps", "本地存储", 'a'},
+    {"game2048", "2048", "趣味", "滑动合并数字方块", "Kobi", "随固件", "内置", "apps", "本地存储", 'a'},
     {"breath", "呼吸练习", "效率", "跟随节奏放松一分钟", "Calm Co.", "120 KB", "1.3.0", "drop", "无", 's'},
     {"world", "世界时钟", "工具", "查看多个城市时间", "Tiny Tools", "140 KB", "2.2.0", "globe", "网络", 'n'},
 };
@@ -42,6 +42,7 @@ static const char *s_cat = "全部";
 static lv_obj_t *s_cats, *s_sl;
 static void store_draw(void);
 static void cat_cb(lv_event_t *e) { s_cat = (const char *)lv_event_get_user_data(e); store_draw(); }
+static void open_2048(lv_event_t *e) { (void)e; nav_go(&PAGE_GAME2048, NULL, VIA_SUB); }
 static void detail_cb(lv_event_t *e) { nav_go(&PAGE_STORE_DETAIL, lv_event_get_user_data(e), VIA_SUB); }
 static void get_cb(lv_event_t *e) { (void)e; kui_toast("商店下载需要服务器，固件中为占位"); }
 static void srow(lv_obj_t *list, int i)
@@ -57,8 +58,10 @@ static void srow(lv_obj_t *list, int i)
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_translate_y(c, -1, 0);   /* r3.2：量尺校正（原型文字列高 1px） */
     kui_label(c, a->name, &kobi_font_b12, T.on_surface);
     kui_label(c, a->desc, &kobi_font_r11, T.on_surface_var);
-    lv_obj_t *g = kui_btn(r, NULL, "获取", BTN_PTONAL, get_cb, NULL); lv_obj_set_height(g, 32); lv_obj_set_style_pad_hor(g, 14, 0);
-    lv_obj_add_event_cb(r, detail_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    bool builtin = !strcmp(a->id, PAGE_GAME2048.id);
+    lv_obj_t *g = kui_btn(r, NULL, builtin ? "打开" : "获取", BTN_PTONAL, builtin ? open_2048 : get_cb, NULL);
+    lv_obj_set_height(g, 32); lv_obj_set_style_pad_hor(g, 14, 0);
+    lv_obj_add_event_cb(r, builtin ? open_2048 : detail_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 }
 static void store_draw(void)
 {

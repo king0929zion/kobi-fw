@@ -18,6 +18,7 @@ static const app_t APPS[] = {
     {"vmemo", "语音备忘", "mic", "cookie9", 's', &PAGE_VMEMO},
     {"env", "温湿度", "drop", "cookie12", 's', &PAGE_ENV},   /* r4.2：新应用补在末尾（apps_order.txt 已有补尾逻辑，旧顺序不乱） */
     {"maze", "重力迷宫", "maze", "cookie9", 't', &PAGE_MAZE},
+    {"game2048", "2048", "apps", "squircle", 'a', &PAGE_GAME2048},
 };
 #define NAPPS (int)(sizeof APPS / sizeof APPS[0])
 
@@ -228,6 +229,20 @@ static lv_obj_t *maze_icon(lv_obj_t *parent, lv_color_t color)
     }
     return icon;
 }
+static lv_obj_t *tiles_icon(lv_obj_t *parent, lv_color_t color)
+{
+    lv_obj_t *icon = kui_obj(parent);
+    lv_obj_set_size(icon, 22, 22);
+    for (int i = 0; i < 4; ++i) {
+        lv_obj_t *tile = kui_obj(icon);
+        lv_obj_set_pos(tile, 1 + (i % 2) * 11, 1 + (i / 2) * 11);
+        lv_obj_set_size(tile, 9, 9);
+        lv_obj_set_style_radius(tile, 2, 0);
+        lv_obj_set_style_bg_color(tile, color, 0);
+        lv_obj_set_style_bg_opa(tile, i == 0 ? 115 : LV_OPA_COVER, 0);
+    }
+    return icon;
+}
 static void build_items(void)
 {
     if (!s_track) return;
@@ -254,7 +269,8 @@ static void build_items(void)
         lv_obj_t *bgs = lv_image_create(shp);
         lv_image_set_src(bgs, m3_shape_img(a->shape, 46));
         lv_obj_set_style_image_recolor(bgs, bg, 0); lv_obj_set_style_image_recolor_opa(bgs, LV_OPA_COVER, 0);
-        lv_obj_t *ic = a->page == &PAGE_MAZE ? maze_icon(shp, fg) : kui_icon(shp, a->icon, 22, fg);
+        lv_obj_t *ic = a->page == &PAGE_MAZE ? maze_icon(shp, fg) :
+                       a->page == &PAGE_GAME2048 ? tiles_icon(shp, fg) : kui_icon(shp, a->icon, 22, fg);
         lv_obj_center(ic);
         s_shp[i] = shp;
         lv_obj_t *nm = kui_label(it, a->name, &kobi_font_r11, T.on_surface);
