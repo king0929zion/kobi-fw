@@ -25,7 +25,7 @@ def run(name, message, after="", dark=False):
 
 short, _ = run("bubble-short", "喝水")
 medium, _ = run("bubble-medium", "记得下午开会")
-long, _ = run("bubble-full", "会议纪要已经准备好记得先看今天新增的内容然后把要讨论的问题写进笔记等下开会开始前再核对时间和地点不要忘了拿上水杯", 
+long, _ = run("bubble-full", "会议纪要已经准备好记得先看今天新增的内容然后把要讨论的问题写进笔记等下开会开始前再核对时间和地点不要忘了拿上水杯",
     "press 284 48\nrelease\nwait 300\nbubgeom\nshot bubble-open\n",True)
 assert short[0][0] < medium[0][0] < long[0][0], (short,medium,long)
 assert short[0][1] == medium[0][1] < long[0][1], (short,medium,long)
