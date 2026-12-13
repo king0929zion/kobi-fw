@@ -1547,6 +1547,7 @@ static cJSON *caps(void)
     cJSON_AddItemToObject(x, "qwen", cJSON_CreateStringArray(QM, 4)); cJSON_AddItemToObject(x, "deepseek", cJSON_CreateStringArray(DM, 2));
     cJSON *ft = cJSON_AddObjectToObject(o, "features");
     cJSON_AddBoolToObject(ft, "wardrobe", true);
+    cJSON_AddBoolToObject(ft, "wardrobeRev", true);
     cJSON_AddBoolToObject(ft, "wake", true); cJSON_AddBoolToObject(ft, "realtime", !H->deepseek_speech_only); cJSON_AddBoolToObject(ft, "ota", H->ota_begin != NULL);
     cJSON_AddBoolToObject(ft, "sd", true); cJSON_AddBoolToObject(ft, "bt", true); cJSON_AddBoolToObject(ft, "battery", false); cJSON_AddBoolToObject(ft, "mdns", true);
     if (s_v12) { cJSON_AddBoolToObject(ft, "tools", true); cJSON_AddBoolToObject(ft, "env", kenv_state() != KENV_MISSING); cJSON_AddBoolToObject(ft, "bubbles", true); cJSON_AddBoolToObject(ft, "providers", true);

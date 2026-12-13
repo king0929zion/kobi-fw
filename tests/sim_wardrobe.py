@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end authenticated wardrobe round trip against the native LVGL simulator."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import os
@@ -24,10 +25,11 @@ url = f'http://127.0.0.1:{PORT}'
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 token = None
 
-def req(method, path, body=None, expect=200):
+def req(method, path, body=None, expect=200, bearer=None):
     headers = {'Content-Type': 'application/json', 'X-Kobi-Proto': '1.3'}
-    if token:
-        headers['Authorization'] = f'Bearer {token}'
+    auth = token if bearer is None else bearer
+    if auth:
+        headers['Authorization'] = f'Bearer {auth}'
     data = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode() if body is not None else None
     try:
         r = opener.open(urllib.request.Request(url+path, data, headers, method=method), timeout=5)
@@ -35,6 +37,9 @@ def req(method, path, body=None, expect=200):
         r = e
     with r:
         reply = json.load(r)
+        if isinstance(expect, tuple):
+            assert r.code in expect, (method, path, r.code, reply)
+            return r.code, reply
         assert r.code == expect, (method, path, r.code, reply)
         return reply
 
@@ -54,11 +59,10 @@ def stop(p):
     p.terminate()
     p.wait(timeout=6)
 
-def pair():
+def pair(cid='simulator-test-wardrobe'):
     global token
     token = None
     req('POST', '/__mock/pairwindow', {})
-    cid = 'simulator-test-wardrobe'
     session = req('POST', '/api/v1/pair/start', {'clientId':cid, 'clientName':'Wardrobe test'})
     nonce = base64.b64decode(session['nonce'])
     key = pair_key(req('GET','/__mock/code')['code'], nonce)
@@ -92,8 +96,9 @@ with tempfile.TemporaryDirectory(prefix='kobi-sim-wardrobe-') as data:
     try:
         req('GET', path, expect=401)
         pair()
-        assert req('GET','/api/v1/capabilities')['features']['wardrobe']
-        assert req('GET', path) == {'active': None, 'items': []}
+        caps = req('GET','/api/v1/capabilities')['features']
+        assert caps['wardrobe'] and caps['wardrobeRev']
+        assert req('GET', path) == {'rev':1, 'active': None, 'items': []}
         bare = screenshot('bare')
         status = req('PUT', path+'/items/0', item)
         assert status['active'] is None and len(status['items']) == 1 and 'bitmap' not in status['items'][0]
@@ -109,12 +114,30 @@ with tempfile.TemporaryDirectory(prefix='kobi-sim-wardrobe-') as data:
         eye_roi = (161,82,198,118)
         assert sum(1 for a,b in zip(pixels(bare.crop(eye_roi)), pixels(colored.crop(eye_roi))) if eye(a) and eye(b)) > 20
         samples += [('Built-in fallback', bare), ('Custom accessory', colored)]
+        before = req('GET', path)['rev']
+        left_token = token
+        time.sleep(10.2)  # Existing pair-start rate limit is 10s across clients.
+        pair('simulator-test-wardrobe-2')
+        right_token = token
+        edits = [dict(item, name='左边修改'), dict(item, name='右边修改')]
+        def edit(i):
+            return req('PUT', path+'/items/0', dict(edits[i], ifRev=before),
+                       expect=(200,409), bearer=(left_token,right_token)[i])
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(edit, range(2)))
+        assert sorted(rc for rc, _ in results) == [200,409], results
+        item = edits[0 if results[0][0] == 200 else 1]
+        stale = next(body for rc, body in results if rc == 409)
+        assert stale['error']['code'] == 'conflict' and stale['current']['rev'] == before + 1
+        assert req('GET', path+'/items/0') == item
+        req('PUT', path+'/active', {'slot': None, 'ifRev':before}, expect=409)
+        req('DELETE', path+f'/items/0?ifRev={before}', expect=409)
         req('GET', '/__sim/page?id=deco')
         menu = screenshot('board-settings')
         req('GET', '/__sim/tap?v=160,64')  # local Daily / None: custom removed, image retained
         assert req('GET', path)['active'] is None
         assert req('GET', path+'/items/0') == item
-        req('PUT', path+'/active', {'slot':0})
+        reboot_rev = req('PUT', path+'/active', {'slot':0})['rev']
         samples.append(('On-device decorations', menu))
     finally: stop(sim)
 
@@ -122,10 +145,12 @@ with tempfile.TemporaryDirectory(prefix='kobi-sim-wardrobe-') as data:
     sim = start(data)
     try:
         pair()
-        assert req('GET', path)['active'] == 0 and req('GET', path+'/items/0') == item
+        persisted = req('GET', path)
+        assert persisted['active'] == 0 and persisted['rev'] == reboot_rev and req('GET', path+'/items/0') == item
+        req('DELETE', path+f'/items/0?ifRev={reboot_rev-1}', expect=409)
         again = screenshot('reboot')
         samples.append(('After simulator reboot', again))
-        assert req('DELETE', path+'/items/0') == {'active': None, 'items':[]}
+        assert req('DELETE', path+f'/items/0?ifRev={reboot_rev}') == {'rev':reboot_rev+1,'active': None,'items':[]}
         req('GET', path+'/items/0', expect=404)
         req('DELETE','/api/v1/pair')
         req('GET',path,expect=401)
@@ -138,4 +163,4 @@ for i,(title,im) in enumerate(samples):
     d.text((x,y+5),title,fill='#fff5ff')
     out.paste(im,(x,y+24))
 out.save(OUT / 'wardrobe-native-preview.png')
-print('Wardrobe LVGL PASS: LAN pairing/upload/read, eye layer, built-in toggle, reboot, delete, revoke')
+print('Wardrobe LVGL PASS: LAN pairing/upload/read, eye layer, built-in toggle, reboot, delete, revoke, two-client CAS')

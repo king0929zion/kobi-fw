@@ -791,9 +791,10 @@ static void t_wardrobe(void)
     CHECK(kapi_internal("GET", root, NULL, NULL, &o) == 403, "不向 AI 内部路由开放素材"); cJSON_Delete(o);
     CHECK(pair("wardrobe-owner"), "配对");
     CHECK(J13("GET", "/api/v1/capabilities", NULL, &o) == 200
-          && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "wardrobe")), "能力提示"); cJSON_Delete(o);
+          && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "wardrobe"))
+          && cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "wardrobeRev")), "能力提示"); cJSON_Delete(o);
     CHECK(J13("GET", root, NULL, &o) == 200 && cJSON_IsNull(cJSON_GetObjectItem(o, "active"))
-          && cJSON_IsArray(cJSON_GetObjectItem(o, "items")), "空衣橱"); cJSON_Delete(o);
+          && cJSON_IsArray(cJSON_GetObjectItem(o, "items")) && nget(o, "rev") == 1, "空衣橱 rev=1"); cJSON_Delete(o);
     CHECK(J13("GET", item, NULL, NULL) == 404 && J13("GET", "/api/v1/wardrobe/items/6", NULL, NULL) == 404, "空槽和越界槽均 404");
     CHECK(J13("POST", item, NULL, NULL) == 405 && J13("PUT", active, "{\"slot\":true}", NULL) == 400, "拒绝不支持方法、布尔值");
     CHECK(J13("PUT", active, "{\"slot\":{\"slot\":0}}", NULL) == 400 && J13("PUT", active, "{\"slot\":null}{}", NULL) == 400, "拒绝嵌套 JSON/尾数据");
@@ -824,6 +825,37 @@ static void t_wardrobe(void)
     CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && kapi_wardrobe_use_builtin() && kw_item(0) && !kw_active(NULL), "选择机身自带装饰保留自定义素材");
     CHECK(J13("PUT", active, "{\"slot\":0}", NULL) == 200 && J13("DELETE", item, NULL, &o) == 200
           && cJSON_IsNull(cJSON_GetObjectItem(o, "active")) && cJSON_GetArraySize(cJSON_GetObjectItem(o,"items")) == 0, "删除活动项原子恢复内置"); cJSON_Delete(o);
+    CASE("衣橱两台 App：同一快照先到者保存，编辑和删除冲突不误写");
+    char first_auth[sizeof g_auth];
+    strcpy(first_auth, g_auth);
+    kapi_pair_window_open(180);
+    CHECK(pair("wardrobe-peer-two"), "配对第二台 App");
+    char peer_auth[sizeof g_auth]; strcpy(peer_auth, g_auth);
+    uint32_t r = kw_rev();
+    snprintf(body, KW_BODY_MAX, "{\"name\":\"你的图\",\"x\":1,\"y\":2,\"width\":30,\"rotation\":-2,\"bitmap\":\"%s\",\"ifRev\":%u}", enc, r);
+    CHECK(J13("PUT", item, body, &o) == 200 && nget(o, "rev") == r + 1, "手机二先提交，rev 增一"); cJSON_Delete(o);
+    strcpy(g_auth, first_auth);
+    CHECK(J13("PUT", item, body, &o) == 409 && seq(ecode(o), "conflict")
+          && nget(cJSON_GetObjectItem(o, "current"), "rev") == r + 1 && kw_rev() == r + 1, "另一台旧 rev PUT 不生效，返回新快照"); cJSON_Delete(o);
+    char revbody[80], query[80];
+    snprintf(revbody, sizeof revbody, "{\"slot\":0,\"ifRev\":%u}", r);
+    CHECK(J13("PUT", active, revbody, NULL) == 409 && kw_selected() == KW_NONE, "旧 rev 激活不生效");
+    snprintf(query, sizeof query, "ifRev=%u", r);
+    CHECK(call("DELETE", item, query, NULL, 0, false, NULL, &o) == 409 && kw_item(0)
+          && nget(cJSON_GetObjectItem(o, "current"), "rev") == r + 1, "旧 rev 删除不生效"); cJSON_Delete(o);
+    CHECK(call("DELETE", item, "ifRev=12&ifRev=1", NULL, 0, false, NULL, NULL) == 400
+          && call("DELETE", item, "ifRev=2147483648", NULL, 0, false, NULL, NULL) == 400, "拒绝重复和溢出的 query");
+    CHECK(J13("PUT", active, "{\"slot\":0,\"ifRev\":null}", NULL) == 400
+          && J13("PUT", active, "{\"slot\":0,\"ifRev\":1.5}", NULL) == 400
+          && J13("PUT", active, "{\"slot\":0,\"ifRev\":\"1\"}", NULL) == 400, "ifRev 不接受 null、非整数和字符串");
+    kapi_init(&HOST);
+    CHECK(J13("PUT", item, body, &o) == 409 && nget(cJSON_GetObjectItem(o,"current"),"rev") == r+1, "重启后旧写入仍冲突"); cJSON_Delete(o);
+    strcpy(g_auth, peer_auth);
+    snprintf(revbody, sizeof revbody, "{\"slot\":0,\"ifRev\":%u}", r + 1);
+    CHECK(J13("PUT", active, revbody, &o) == 200 && nget(o, "rev") == r+2 && kw_selected()==0, "采用新 rev 成功激活"); cJSON_Delete(o);
+    snprintf(query, sizeof query, "ifRev=%u", r+2);
+    CHECK(call("DELETE", item, query, NULL, 0, false, NULL, &o) == 200 && nget(o, "rev") == r+3
+          && cJSON_IsNull(cJSON_GetObjectItem(o, "active")), "删除活动项也增加 rev"); cJSON_Delete(o);
     CHECK(J13("DELETE", "/api/v1/pair", NULL, NULL) == 200 && J13("GET", root, NULL, NULL) == 401, "撤销令牌即失去衣橱访问");
     free(body); free(enc); free(raw);
 }

@@ -16,7 +16,8 @@ static cJSON *wardrobe_state(void)
     cJSON *o = cJSON_CreateObject();
     if (!o) return NULL;
     int which = kw_selected();
-    if (!(which == KW_NONE ? cJSON_AddNullToObject(o, "active") : cJSON_AddNumberToObject(o, "active", which))) {
+    if (!cJSON_AddNumberToObject(o, "rev", kw_rev())
+        || !(which == KW_NONE ? cJSON_AddNullToObject(o, "active") : cJSON_AddNumberToObject(o, "active", which))) {
         cJSON_Delete(o); return NULL;
     }
     cJSON *a = cJSON_AddArrayToObject(o, "items");
@@ -35,6 +36,11 @@ static void wardrobe_error(kapi_resp_t *rs, kw_err_t e)
     case KW_MISSING: err(rs, 404, "not_found", "没有这个自定义装饰", "slot"); return;
     case KW_INVALID: err(rs, 400, "bad_value", "自定义装饰参数无效", NULL); return;
     case KW_NOMEM: err(rs, 503, "busy", "设备内存不足", NULL); return;
+    case KW_CONFLICT: {
+        kerr_t conflict = {409, "conflict", "衣橱已被其他操作修改，请刷新再试", "ifRev"};
+        rs_err(rs, &conflict, wardrobe_state());
+        return;
+    }
     default: err(rs, 507, "storage", "衣橱读取或保存失败", NULL); return;
     }
 }
@@ -79,7 +85,10 @@ static cJSON *wardrobe_body(const kapi_req_t *rq, kapi_resp_t *rs, int required_
     }
     if (!opened || !closed || quoted) goto bad;
     cJSON *b = cJSON_ParseWithLength(rq->body, rq->body_len);
-    if (!cJSON_IsObject(b) || cJSON_GetArraySize(b) != required_fields) { cJSON_Delete(b); goto bad; }
+    bool has_rev = cJSON_GetObjectItemCaseSensitive(b, "ifRev") != NULL;
+    if (!cJSON_IsObject(b) || cJSON_GetArraySize(b) != required_fields + (has_rev ? 1 : 0)) {
+        cJSON_Delete(b); goto bad;
+    }
     return b;
 bad:
     err(rs, 400, "bad_json", "衣橱请求需要固定字段的 JSON 对象", NULL);
@@ -92,6 +101,32 @@ static bool wardrobe_int(cJSON *b, const char *key, int lo, int hi, int16_t *out
     *out = (int16_t)v->valueint;
     return true;
 }
+static bool wardrobe_rev_json(const cJSON *b, uint32_t *rev)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(b, "ifRev");
+    *rev = KW_REV_ANY;
+    if (!v) return true;
+    if (!cJSON_IsNumber(v) || v->valuedouble != v->valueint || v->valueint < 1 || v->valueint > KW_REV_MAX)
+        return false;
+    *rev = (uint32_t)v->valueint;
+    return true;
+}
+static bool wardrobe_rev_query(const char *q, uint32_t *rev)
+{
+    *rev = KW_REV_ANY;
+    if (!q || !*q) return true;  /* old App */
+    if (strncmp(q, "ifRev=", 6)) return false;
+    q += 6;
+    if (*q < '1' || *q > '9') return false;
+    while (*q) {
+        if (*q < '0' || *q > '9') return false;
+        unsigned digit = (unsigned)(*q++ - '0');
+        if (*rev > (KW_REV_MAX - digit) / 10u) return false;
+        *rev = *rev * 10u + digit;
+    }
+    return true;
+}
+
 static void wardrobe_put(const kapi_req_t *rq, kapi_resp_t *rs, int slot)
 {
     cJSON *b = wardrobe_body(rq, rs, 6);
@@ -99,13 +134,18 @@ static void wardrobe_put(const kapi_req_t *rq, kapi_resp_t *rs, int slot)
     kw_item_t item = {0};
     const char *name = gstr(b, "name"), *src = gstr(b, "bitmap");
     const char *bad = NULL;
-    if (!kw_name_valid(name)) bad = "name";
+    uint32_t expected;
+    if (!wardrobe_rev_json(b, &expected)) bad = "ifRev";
+    else if (!kw_name_valid(name)) bad = "name";
     else if (!wardrobe_int(b, "x", -110, 110, &item.x)) bad = "x";
     else if (!wardrobe_int(b, "y", -125, 110, &item.y)) bad = "y";
     else if (!wardrobe_int(b, "width", 12, 160, &item.width)) bad = "width";
     else if (!wardrobe_int(b, "rotation", -180, 180, &item.rotation)) bad = "rotation";
     else if (!src || strlen(src) != KW_B64_CHARS || strpbrk(src, "-_=")) bad = "bitmap";
     if (bad) { cJSON_Delete(b); err(rs, 400, "bad_value", "参数、名称或贴图格式无效", bad); return; }
+    if (expected != KW_REV_ANY && expected != kw_rev()) {
+        cJSON_Delete(b); wardrobe_error(rs, KW_CONFLICT); return;
+    }
     memcpy(item.name, name, strlen(name) + 1);
     uint8_t *raw = malloc(KW_BMP_BYTES);
     if (!raw) { cJSON_Delete(b); wardrobe_error(rs, KW_NOMEM); return; }
@@ -113,7 +153,7 @@ static void wardrobe_put(const kapi_req_t *rq, kapi_resp_t *rs, int slot)
     cJSON_Delete(b);
     if (decoded != KW_BMP_BYTES) { free(raw); err(rs, 400, "bad_value", "贴图必须为 64×64 RGB565+A8", "bitmap"); return; }
     int old = kw_selected();
-    kw_err_t e = kw_put(slot, &item, raw);
+    kw_err_t e = kw_put_if(slot, &item, raw, expected);
     if (e != KW_OK) { free(raw); wardrobe_error(rs, e); return; }
     if (old == slot) wardrobe_refresh();
     wardrobe_send_state(rs);
@@ -151,11 +191,14 @@ static bool route_wardrobe(const kapi_req_t *rq, kapi_resp_t *rs, const char *pa
             if (!b) return true;
             const cJSON *value = cJSON_GetObjectItemCaseSensitive(b, "slot");
             int16_t slot = KW_NONE;
+            uint32_t expected;
+            bool valid_rev = wardrobe_rev_json(b, &expected);
             bool ok = cJSON_IsNull(value) || wardrobe_int(b, "slot", 0, KW_SLOTS - 1, &slot);
             cJSON_Delete(b);
+            if (!valid_rev) { err(rs, 400, "bad_value", "ifRev 需要为正整数", "ifRev"); return true; }
             if (!ok) { err(rs, 400, "bad_value", "slot 需要为 0..5 或 null", "slot"); return true; }
             int old = kw_selected();
-            kw_err_t e = kw_select(slot);
+            kw_err_t e = kw_select_if(slot, expected);
             if (e != KW_OK) wardrobe_error(rs, e);
             else { if (old != slot) wardrobe_refresh(); wardrobe_send_state(rs); }
             return true;
@@ -165,8 +208,12 @@ static bool route_wardrobe(const kapi_req_t *rq, kapi_resp_t *rs, const char *pa
         if (M(rq, "GET")) { wardrobe_get_item(rs, slot); return true; }
         if (M(rq, "PUT")) { wardrobe_put(rq, rs, slot); return true; }
         if (M(rq, "DELETE")) {
+            uint32_t expected;
+            if (!wardrobe_rev_query(rq->query, &expected)) {
+                err(rs, 400, "bad_value", "ifRev 需要为正整数", "ifRev"); return true;
+            }
             int old = kw_selected();
-            kw_err_t e = kw_delete(slot);
+            kw_err_t e = kw_delete_if(slot, expected);
             if (e != KW_OK) wardrobe_error(rs, e);
             else { if (old == slot) wardrobe_refresh(); wardrobe_send_state(rs); }
             return true;

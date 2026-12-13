@@ -1,6 +1,6 @@
 # Custom wardrobe (Kobi LAN protocol v1)
 Discover this feature via authenticated `GET /api/v1/capabilities`:
-`features.wardrobe: true`. All operations use the existing paired-device
+`features.wardrobe: true`. The optional `features.wardrobeRev: true` advertises revision-aware edits. All operations use the existing paired-device
 Authorization bearer over the device's LAN API. They are not available to the
 internal AI tool route. This is the board owner's shared wardrobe, not a separate
 account space for each paired phone. Any still-paired phone can see/edit it.
@@ -16,14 +16,14 @@ encryption is added in this change.
 | PUT | `/api/v1/wardrobe/active` | `{"slot":0}` or `{"slot":null}` | List |
 
 Slot IDs are integers 0–5 and are stable. List:
-`{"active":0,"items":[{"slot":0,"name":"小叶子","x":0,"y":-55,"width":82,"rotation":0}]}`.
+`{"rev":7,"active":0,"items":[{"slot":0,"name":"小叶子","x":0,"y":-55,"width":82,"rotation":0}]}`.
 When no custom item is active, `active` is null and Kobi displays the previously
 selected built-in decoration. Upload stores/overwrites a slot without activating
 it. Deleting the active slot atomically removes it from the list and restores
 the built-in. Choosing a built-in on the board likewise takes off the custom
 accessory without deleting it. The renders use one accessory at a time.
 
-An item has precisely `name`, `x`, `y`, `width`, `rotation`, and `bitmap`.
+A GET item has precisely `name`, `x`, `y`, `width`, `rotation`, and `bitmap`.
 Names allow 1–24 nonblank Unicode scalars, ≤96 UTF-8 bytes. Transform values
 are integers in local Kobi body units (used by the original artwork, Y down).
 The bitmap center is the anchor. Width is the side of a square, rotation is
@@ -40,3 +40,23 @@ or metadata. Up to six items are durable on the board's data partition. They
 survive an ordinary reboot/firmware update, but not a factory reset. This
 revision does not add the collection to the general-purpose backup export;
 an App can separately export all six items via the authenticated endpoints.
+
+## Protect edits from competing phones
+When the device advertises `wardrobeRev`, the list and successful mutation
+responses include a persistent integer `rev` (1 through 2,147,483,647). Keep
+the revision the user actually started editing from. Send it as optional
+`"ifRev":7` on the item PUT or the active PUT, or as `?ifRev=7` on item DELETE.
+A stale revision gets HTTP 409, `error.code: "conflict"`, and fresh list state
+under `current`; it never changes data, files or active selection. Refresh
+the list and let the user re-evaluate the draft instead of automatically
+retrying it with the new revision.
+
+Every committed change advances the revision, including taking off a custom
+sticker locally. Selecting the already active slot is a no-op, not a commit.
+Old clients omitting the precondition continue to work. Slot bitmaps and prior
+selection are retained when upgrading from the KWD1 catalog (before revisions).
+The revision is in the same atomic catalog as the slot assignments. During a
+recoverable interrupted write the firmware may skip revision values to avoid
+reusing them. If the authoritative metadata is unexpectedly lost or corrupt,
+the firmware displays the built-in selection and refuses further wardrobe
+operations rather than issuing potentially stale revisions.
