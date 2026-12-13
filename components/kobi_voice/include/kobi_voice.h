@@ -49,6 +49,9 @@ typedef enum {
     KV_E_TTS_AUTH,     /* HTTP 401 / 403 */
     KV_E_TTS_NET,
     KV_E_TTS_LOCAL_BUSY,
+    KV_E_TTS_FRAME,
+    KV_E_TTS_ALIGNMENT,
+    KV_E_TTS_LIMIT,
 } kv_err_t;
 
 typedef struct {

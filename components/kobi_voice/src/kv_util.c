@@ -327,7 +327,10 @@ const char *kv_err_reason(kv_err_t e)
     case KV_E_TTS_BUSY: return "语音合成服务暂时繁忙（503），稍后重试";
     case KV_E_TTS_TIMEOUT: return "语音合成响应超时，稍后重试";
     case KV_E_TTS_NO_AUDIO: return "语音合成没有返回有效音频";
-    case KV_E_TTS_CUT: return "语音合成音频未传完整，请重试";
+    case KV_E_TTS_CUT: return "语音合成在完整接收前断开，请重试";
+    case KV_E_TTS_FRAME: return "语音合成响应的传输格式无效";
+    case KV_E_TTS_ALIGNMENT: return "语音合成收到不完整的 PCM 采样";
+    case KV_E_TTS_LIMIT: return "诊断响应超过设备缓存上限";
     case KV_E_TTS_REJECTED: return "语音合成服务拒绝请求，检查模型、音色和权限";
     case KV_E_TTS_FORMAT: return "语音合成返回的不是 PCM 音频";
     case KV_E_TTS_AUTH: return "语音合成鉴权失败，检查 API Key 和权限";
@@ -349,6 +352,8 @@ kv_err_t kv_tts_http_error(int st)
     case 503: return KV_E_TTS_BUSY;
     case -2: case 408: case 504: return KV_E_TTS_TIMEOUT;
     case KV_HTTP_INCOMPLETE: return KV_E_TTS_CUT;
+    case KV_HTTP_BAD_FRAME: return KV_E_TTS_FRAME;
+    case KV_HTTP_LIMIT: return KV_E_TTS_LIMIT;
     case 204: return KV_E_TTS_NO_AUDIO;
     default: return st <= 0 ? KV_E_TTS_NET : KV_E_TTS_REJECTED;
     }
@@ -366,6 +371,9 @@ const char *kv_tts_error_code(kv_err_t e)
     case KV_E_TTS_REQUEST: return "invalid_request";
     case KV_E_TTS_ROUTE: return "endpoint";
     case KV_E_TTS_CUT: return "cut";
+    case KV_E_TTS_FRAME: return "bad_frame";
+    case KV_E_TTS_ALIGNMENT: return "pcm_alignment";
+    case KV_E_TTS_LIMIT: return "response_limit";
     case KV_E_TTS_NO_AUDIO: return "no_audio";
     case KV_E_TTS_FORMAT: return "audio_format";
     default: return "server";

@@ -1,6 +1,7 @@
 /* Kobi r4 语音协议测试：纯逻辑单元测试 + 连本地 mock 服务器（tests/mock_voice_server.py）的端到端场景。
  * 覆盖：状态机、流式播放缓冲、打断、超时、错误显示（「错误」/「未配置」）、函数调用、实时模式。 */
 #include "kv_core.h"
+#include "kprov.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -493,14 +494,16 @@ static void e2e(void)
         {"mock-tts-http-504", KV_E_TTS_TIMEOUT, false},
         {"mock-tts-empty", KV_E_TTS_NO_AUDIO, false},
         {"mock-tts-single", KV_E_TTS_NO_AUDIO, false},
-        {"mock-tts-odd", KV_E_TTS_CUT, true},
-        {"mock-tts-short-body", KV_E_TTS_CUT, true},
-        {"mock-tts-cut-chunk", KV_E_TTS_CUT, true},
-        {"mock-tts-cut-trailer", KV_E_TTS_CUT, true},
-        {"mock-tts-bad-chunk", KV_E_TTS_CUT, false},
+        {"mock-tts-odd", KV_E_TTS_ALIGNMENT, false},
+        {"mock-tts-short-body", KV_E_TTS_CUT, false},
+        {"mock-tts-cut-chunk", KV_E_TTS_CUT, false},
+        {"mock-tts-cut-trailer", KV_E_TTS_CUT, false},
+        {"mock-tts-bad-chunk", KV_E_TTS_FRAME, false},
         {"mock-tts-json200", KV_E_TTS_FORMAT, false},
         {"mock-tts-extended", KV_OK, true},
         {"mock-tts-close", KV_OK, true},
+        {"mock-tts-retry", KV_OK, true},
+        {"mock-tts-long-cut", KV_E_TTS_CUT, true},
     };
     for (size_t i = 0; i < sizeof HTTP_TTS / sizeof HTTP_TTS[0]; i++) {
         scen(HTTP_TTS[i].key);
@@ -512,7 +515,39 @@ static void e2e(void)
               "got %d want %d test %d samples %ld", test_err, HTTP_TTS[i].expected, n_test, g_spk_samples);
         CHECK(!strcmp(test_reason, test_err ? kv_err_reason(test_err) : "OK") && !strstr(test_reason, "SYNTHETIC_PRIVATE_RESPONSE"),
               "sanitized reason");
+        if (!strcmp(HTTP_TTS[i].key, "mock-tts-retry")) {
+            CHECK(mock_count("deepseek-tts", NULL) == 2 && g_spk_samples == 2, "retry once, no playback from first attempt");
+        } else if (!strcmp(HTTP_TTS[i].key, "mock-tts-long-cut")) {
+            CHECK(mock_count("deepseek-tts", NULL) == 1, "never replay a sentence that already began");
+        }
     }
+    static const struct { const char *key; int status; size_t transferred; int total; } PCM_PROBES[] = {
+        {"mock-probe-large-cl", 200, 74000, 5000},
+        {"mock-probe-large-chunk", 200, 74000, 5000},
+        {"mock-probe-large-cut", KV_HTTP_INCOMPLETE, 74000, 5000},
+        {"mock-probe-rst", KV_HTTP_INCOMPLETE, 2, 5000},
+        {"mock-probe-stall", 200, 4, 5000},
+        {"mock-probe-stall", -2, 1, 100},
+    };
+    for (size_t i = 0; i < sizeof PCM_PROBES / sizeof PCM_PROBES[0]; i++) {
+        scen(PCM_PROBES[i].key);
+        kp_speech_cfg_t cfg0 = {0}; kp_req_t req;
+        CHECK(kp_tts_request(KPA_DEEPSEEK, &cfg0, PCM_PROBES[i].key, "测试", 1.0f, NULL, &req), "request");
+        kv_http_audio_t info; size_t bytes;
+        int r = kv_http_probe_pcm(req.url, req.headers, req.body, req.body_len, 2500, PCM_PROBES[i].total, &info, &bytes);
+        CHECK(r == PCM_PROBES[i].status && bytes == PCM_PROBES[i].transferred &&
+              !strcmp(info.content_type, "application/octet-stream") && g_spk_samples == 0,
+              "probe returned %d/%zu, expected %d/%zu", r, bytes, PCM_PROBES[i].status, PCM_PROBES[i].transferred);
+        kp_req_free(&req);
+    }
+    scen("cancel while waiting for TTS headers");
+    c = cfg("", "", KV_MODE_PIPE); c.tts_api = KV_SP_DEEPSEEK;
+    snprintf(c.tts_key, sizeof c.tts_key, "mock-tts-silent-head");
+    CHECK(kv_test(&c) == KV_OK, "probe started");
+    for (int i = 0; i < 100 && !mock_count("deepseek-tts", NULL); i++) usleep(10000);
+    CHECK(mock_count("deepseek-tts", NULL) == 1, "request sent before interrupt");
+    kv_interrupt();
+    CHECK(wait_idle(800) && n_test == 1 && g_spk_samples == 0, "interrupt polls headers without waiting 20s");
     scen("tts second sentence disconnect is not masked by first playback");
     c = cfg("sk-ok", "sk-ok", KV_MODE_PIPE);
     c.tts_api = KV_SP_DEEPSEEK;

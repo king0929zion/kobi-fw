@@ -44,9 +44,10 @@ static int p_recv(kv_conn_t *c, void *b, size_t cap, int timeout_ms)
     struct pollfd p = {.fd = c->fd, .events = POLLIN};
     int r = poll(&p, 1, timeout_ms);
     if (r == 0) return 0;
-    if (r < 0) return errno == EINTR ? 0 : -1;
+    if (r < 0) return errno == EINTR ? 0 : KV_CONN_ERROR;
     ssize_t k = recv(c->fd, b, cap, 0);
-    return k > 0 ? (int)k : -1;
+    if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return k > 0 ? (int)k : k == 0 ? KV_CONN_EOF : KV_CONN_ERROR;
 }
 static void p_close(kv_conn_t *c) { if (c) { close(c->fd); free(c); } }
 

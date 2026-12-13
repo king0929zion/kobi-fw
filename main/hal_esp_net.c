@@ -415,7 +415,7 @@ uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *msgs, int max_to
 void hal_ai_cancel(uint32_t h) { xSemaphoreTake(s_rqmx, portMAX_DELAY); rq_cancel(&s_rq, h); xSemaphoreGive(s_rqmx); }
 
 /* ================= r4.2 通用 HTTPS 请求（kp_req_t） ================= */
-typedef struct { char url[400]; char hdrs[KP_HDR_MAX]; char *body; size_t blen, cap; char want[40]; int timeout; hal_req_cb_t cb; void *ud;
+typedef struct { char url[400]; char hdrs[KP_HDR_MAX]; char *body; size_t blen, cap; char want[40]; int timeout, total; bool raw_pcm; hal_req_cb_t cb; void *ud;
                  int st; char *resp; size_t rlen; char hv[48]; } req_job_t;
 static void req_ui(void *p) { req_job_t *j = (req_job_t *)p; j->cb(j->st, j->resp, j->rlen, j->hv[0] ? j->hv : NULL, j->ud); free(j->resp); free(j); }
 static esp_err_t req_evt(esp_http_client_event_t *e)   /* 响应头只能在事件里拿（get_header 读的是请求头） */
@@ -428,6 +428,12 @@ static esp_err_t req_evt(esp_http_client_event_t *e)   /* 响应头只能在事�
 static void req_task(void *p)
 {
     req_job_t *j = (req_job_t *)p;
+    if (j->raw_pcm) {
+        kv_http_audio_t info;
+        j->st = kv_http_probe_pcm(j->url, j->hdrs, j->body, j->blen, j->timeout, j->total, &info, &j->rlen);
+        snprintf(j->hv, sizeof j->hv, "%.47s", info.content_type);
+        goto finish;
+    }
     esp_http_client_config_t c = {.url = j->url, .method = HTTP_METHOD_POST, .timeout_ms = j->timeout, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .buffer_size_tx = 2048,
                                   .event_handler = req_evt, .user_data = j};
     esp_http_client_handle_t h = esp_http_client_init(&c);
@@ -445,14 +451,20 @@ static void req_task(void *p)
             bool tts = !strcmp(j->want, "Content-Type");
             j->resp = !tts || j->st == 200 ? (char *)malloc(j->cap + 1) : NULL; int n = 0;
             while (j->resp && j->rlen < j->cap && (n = esp_http_client_read(h, j->resp + j->rlen, (int)(j->cap - j->rlen))) > 0) j->rlen += (size_t)n;
-            if (tts && j->resp && (n < 0 || j->rlen == j->cap || hl > 0 || esp_http_client_is_chunked_response(h)) &&
-                !esp_http_client_is_complete_data_received(h)) j->st = KV_HTTP_INCOMPLETE;
+            if (tts && j->resp) {
+                if (hl > (int64_t)j->cap || (j->rlen == j->cap && !esp_http_client_is_complete_data_received(h)))
+                    j->st = KV_HTTP_LIMIT;
+                else if (n == -ESP_ERR_HTTP_EAGAIN) j->st = -2;
+                else if ((n < 0 || hl > 0 || esp_http_client_is_chunked_response(h)) &&
+                         !esp_http_client_is_complete_data_received(h)) j->st = KV_HTTP_INCOMPLETE;
+            }
             if (j->resp) j->resp[j->rlen] = 0;
         }
         esp_http_client_close(h); esp_http_client_cleanup(h);
     }
+finish:
     memset(j->hdrs, 0, sizeof j->hdrs); if (j->body) { memset(j->body, 0, j->blen); free(j->body); j->body = NULL; }
-    hal_ui_post(req_ui, j);
+    if (!hal_ui_post(req_ui, j)) { free(j->resp); free(j); }
     vTaskDelete(NULL);
 }
 void hal_http_req_async(const kp_req_t *r, size_t cap, const char *want, hal_req_cb_t cb, void *ud)
@@ -462,7 +474,13 @@ void hal_http_req_async(const kp_req_t *r, size_t cap, const char *want, hal_req
     snprintf(j->url, sizeof j->url, "%s", r->url); memcpy(j->hdrs, r->headers, sizeof j->hdrs);
     if (r->body_len) { j->body = (char *)malloc(r->body_len); if (j->body) memcpy(j->body, r->body, r->body_len); j->blen = j->body ? r->body_len : 0; }
     snprintf(j->want, sizeof j->want, "%s", want ? want : ""); j->cap = cap ? cap : 2048; j->timeout = r->first_ms > 0 ? r->first_ms : 20000; j->cb = cb; j->ud = ud;
-    if (xTaskCreate(req_task, "hreq", 6144, j, 5, NULL) != pdPASS) { free(j->body); free(j); cb(-1, NULL, 0, NULL, ud); }
+    j->raw_pcm = want && !strcmp(want, "Content-Type") && (r->api == KPA_OPENAI || r->api == KPA_DEEPSEEK);
+    j->total = r->total_ms > 0 ? r->total_ms : 60000;
+    if ((r->body_len && !j->body) || xTaskCreate(req_task, "hreq", 6144, j, 5, NULL) != pdPASS) {
+        memset(j->hdrs, 0, sizeof j->hdrs);
+        if (j->body) { memset(j->body, 0, j->blen); free(j->body); }
+        free(j); cb(-1, NULL, 0, NULL, ud);
+    }
 }
 
 /* ================= STT：multipart 上传（09：任务持有独立音频块；16：JSON 库解析） ================= */

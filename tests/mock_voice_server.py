@@ -15,6 +15,7 @@ import base64, socket, threading, json, base64, hashlib, struct, sys, math, time
 
 LOG = sys.argv[2] if len(sys.argv) > 2 else '/tmp/kvmock.log'
 lock = threading.Lock()
+retry_once_seen = False
 def log(msg):
     with lock:
         open(LOG, 'a').write(msg + '\n')
@@ -248,6 +249,41 @@ def handle_http_speech(c, path, hdr, body, key):
         log('deepseek-tts')
         if key.startswith('mock-tts-http-'):
             http_json(c, int(key.rsplit('-', 1)[1]), {'error': {'message': 'SYNTHETIC_PRIVATE_RESPONSE'}}); return
+        if key == 'mock-tts-silent-head':
+            time.sleep(2); return
+        if key in ('mock-probe-large-cl', 'mock-probe-large-chunk', 'mock-probe-large-cut', 'mock-tts-long-cut', 'mock-probe-stall', 'mock-probe-rst', 'mock-tts-retry'):
+            head = b'HTTP/1.1 200 OK\r\nContent-Type:\tapplication/octet-stream\r\n'
+            big = b'\x01\x02' * 37000  # 74,000 bytes (>64 KiB)
+            if key == 'mock-probe-large-cl':
+                c.sendall(head + b'Content-Length:\t74000 \t\r\n\r\n' + big); return
+            if key in ('mock-probe-large-chunk', 'mock-probe-large-cut'):
+                c.sendall(head + b'Transfer-Encoding:\tChunked \t\r\n\r\n')
+                for i in range(0, len(big), 5111):
+                    x = big[i:i + 5111]
+                    c.sendall(b'%x\r\n' % len(x) + x + b'\r\n')
+                if key == 'mock-probe-large-chunk':
+                    for tiny in (b'0', b'\r', b'\nX-Test: 1\r\n', b'\r', b'\n'):
+                        c.sendall(tiny); time.sleep(.003)
+                return
+            if key == 'mock-probe-rst':
+                c.sendall(head + b'\r\n\x01\x02')
+                time.sleep(.04)
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                return
+            if key == 'mock-probe-stall':
+                c.sendall(head + b'Content-Length: 4\r\n\r\n\x01')
+                time.sleep(.28)  # client polls 200 ms at a time, must continue after first poll
+                c.sendall(b'\x02\x03\x04'); return
+            if key == 'mock-tts-long-cut':
+                c.sendall(head + b'Content-Length: 90000\r\n\r\n' + big)
+                return
+            if key == 'mock-tts-retry':
+                global retry_once_seen
+                with lock:
+                    already = retry_once_seen
+                    retry_once_seen = True
+                c.sendall(head + b'Content-Length: 4\r\n\r\n' + (b'\x01\x02\x03\x04' if already else b'\x01\x02'))
+                return
         mock_bodies = {
             'mock-tts-empty': b'Content-Length: 0\r\n\r\n',
             'mock-tts-single': b'Content-Length: 1\r\n\r\n\x01',

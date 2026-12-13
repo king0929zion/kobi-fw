@@ -85,6 +85,7 @@ typedef void (*hal_http_cb_t)(int status, const char *body, size_t len, void *ud
 void hal_http_get_async(const char *url, hal_http_cb_t cb, void *ud);
 /* r4.2：通用 HTTPS 请求（供应商连通性测试 / ASR / TTS）。req 由 kprov 构造（URL、头、体），调用即复制；
  * 回调在 UI 线程：status（<0 网络失败，-2 超时）、响应体前 cap 字节（文本以 0 结尾）、want_hdr 的值（可空） */
+/* PCM 合成探测（请求 Content-Type）完整读取，只返回 len，不保留 body。 */
 typedef void (*hal_req_cb_t)(int status, const char *body, size_t len, const char *hdr_val, void *ud);
 void hal_http_req_async(const kp_req_t *req, size_t cap, const char *want_hdr, hal_req_cb_t cb, void *ud);
 /* r4.2 资源分区：把 res 分区映射进地址空间（设备 esp_partition_mmap，只读、不占 RAM；模拟器读文件）。失败 *base=NULL */

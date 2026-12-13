@@ -80,12 +80,12 @@ static void sp_cb(int st, const char *body, size_t len, const char *hv, void *ud
             size_t n = 0; ai_err_t ae; uint8_t *p = kp_tts_volc_pcm(body ? body : "", &n, &ae);
             if (!p) e = ae == AE_AUTH ? KV_E_TTS_AUTH : KV_E_TTS_REJECTED;
             else if (n < 2) e = KV_E_TTS_NO_AUDIO;
-            else if (n % 2) e = KV_E_TTS_CUT;
+            else if (n % 2) e = KV_E_TTS_ALIGNMENT;
             free(p);
         } else if (!e) {
             if (!kv_tts_pcm_media(hv)) e = KV_E_TTS_FORMAT;
-            else if (!body || len < 2) e = KV_E_TTS_NO_AUDIO;
-            else if (len % 2) e = KV_E_TTS_CUT;
+            else if (len < 2) e = KV_E_TTS_NO_AUDIO;
+            else if (len % 2) e = KV_E_TTS_ALIGNMENT;
         }
         finish(!e, kv_tts_error_code(e), e ? kv_err_reason(e) : NULL);
         return;

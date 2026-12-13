@@ -17,6 +17,8 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 
 #if KOBI_VOICE_HAVE_SR
@@ -28,7 +30,7 @@
 static const char *TAG = "kv";
 static kv_audio_ops_t s_audio;
 
-struct kv_conn { esp_tls_t *tls; int fd; };
+struct kv_conn { esp_tls_t *tls; int fd; bool audio_mode; };
 static kv_conn_t *e_open(const char *host, int port, bool tls, int timeout_ms)
 {
     kv_conn_t *c = (kv_conn_t *)calloc(1, sizeof *c);
@@ -52,12 +54,33 @@ static kv_conn_t *e_open(const char *host, int port, bool tls, int timeout_ms)
     freeaddrinfo(res);
     return c;
 }
+static bool e_audio_mode(kv_conn_t *c)
+{
+    /* TLS record may be partially available even after select(); a blocking read could turn
+     * a receive timeout into a fatal mbedTLS error. Use WANT_READ/WRITE only for TTS. */
+    int f = fcntl(c->fd, F_GETFL, 0);
+    c->audio_mode = f >= 0 && fcntl(c->fd, F_SETFL, f | O_NONBLOCK) == 0;
+    return c->audio_mode;
+}
 static int e_send(kv_conn_t *c, const void *b, size_t n)
 {
     size_t o = 0;
+    int64_t until = c->audio_mode ? esp_timer_get_time() + 10000000 : 0;
     while (o < n) {
         int k = c->tls ? (int)esp_tls_conn_write(c->tls, (const char *)b + o, n - o) : (int)send(c->fd, (const char *)b + o, n - o, 0);
-        if (k == ESP_TLS_ERR_SSL_WANT_READ || k == ESP_TLS_ERR_SSL_WANT_WRITE) continue;
+        bool want_r = c->tls && k == ESP_TLS_ERR_SSL_WANT_READ;
+        bool want_w = c->tls ? k == ESP_TLS_ERR_SSL_WANT_WRITE : c->audio_mode && k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+        if (want_r || want_w) {
+            if (!c->audio_mode) continue;
+            int64_t left = until - esp_timer_get_time();
+            if (left <= 0) return -1;
+            fd_set f; FD_ZERO(&f); FD_SET(c->fd, &f);
+            struct timeval tv = {.tv_sec = left / 1000000, .tv_usec = left % 1000000};
+            int r = select(c->fd + 1, want_r ? &f : NULL, want_w ? &f : NULL, NULL, &tv);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return -1;
+            continue;
+        }
         if (k <= 0) return -1;
         o += (size_t)k;
     }
@@ -71,11 +94,12 @@ static int e_recv(kv_conn_t *c, void *b, size_t cap, int timeout_ms)
         struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000};
         int r = select(c->fd + 1, &rf, NULL, NULL, &tv);
         if (r == 0) return 0;
-        if (r < 0) return -1;
+        if (r < 0) return errno == EINTR ? 0 : KV_CONN_ERROR;
     }
     int k = c->tls ? (int)esp_tls_conn_read(c->tls, b, cap) : (int)recv(c->fd, b, cap, 0);
     if (k == ESP_TLS_ERR_SSL_WANT_READ || k == ESP_TLS_ERR_SSL_WANT_WRITE) return 0;
-    return k > 0 ? k : -1;
+    if (!c->tls && k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return k > 0 ? k : k == 0 ? KV_CONN_EOF : KV_CONN_ERROR;
 }
 static void e_close(kv_conn_t *c)
 {
@@ -141,7 +165,7 @@ static bool e_wn_feed(const int16_t *pcm) { (void)pcm; return false; }
 #endif
 
 static const kv_os_t KV_ESP = {
-    .conn_open = e_open, .conn_send = e_send, .conn_recv = e_recv, .conn_close = e_close,
+    .conn_open = e_open, .conn_send = e_send, .conn_recv = e_recv, .conn_close = e_close, .conn_audio_mode = e_audio_mode,
     .audio_acquire = e_acq, .audio_release = e_rel, .mic_read = e_mic, .spk_write = e_spk, .spk_power = e_pow,
     .now_ms = e_now, .sleep_ms = e_sleep, .rand32 = e_rand, .thread = e_thread, .mutex_new = e_mx, .lock = e_lock, .unlock = e_unlock,
     .big_alloc = e_big, .wn_chunk = e_wn_chunk, .wn_feed = e_wn_feed, .log = e_log,

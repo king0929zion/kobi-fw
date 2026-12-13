@@ -398,13 +398,47 @@ static void pcm_data(const char *d, size_t n, void *ud)
     }
     if (n & 1) { p->odd = b[n - 1]; p->has_odd = true; }
 }
-typedef struct { kv_http_audio_t meta; pcm_ctx_t p; bool got_sample; } tts_oa_t;
+/* 250 ms 小缓冲：短音频完整验证后再交给扬声器；长音频仍边收边播。 */
+#define TTS_HOLD_BYTES (PREBUF * sizeof(int16_t))
+typedef struct {
+    kv_http_audio_t meta; pcm_ctx_t p; bool streamed;
+    uint8_t *hold; size_t held, seen;
+} tts_oa_t;
 static void tts_oa_data(const char *d, size_t n, void *ud)
 {
-    tts_oa_t *o = (tts_oa_t *)ud;
-    if (!o->got_sample && !kv_tts_pcm_media(o->meta.content_type)) return;
-    if (n >= 2 || (n && o->p.has_odd)) o->got_sample = true;
+    tts_oa_t *o = ud;
+    if (!o->seen && !kv_tts_pcm_media(o->meta.content_type)) return;
+    o->seen += n;
+    if (o->hold && !o->streamed && n <= TTS_HOLD_BYTES - o->held) {
+        memcpy(o->hold + o->held, d, n); o->held += n; return;
+    }
+    if (!o->streamed && o->held) pcm_data((const char *)o->hold, o->held, &o->p);
+    o->streamed = true;
     pcm_data(d, n, &o->p);
+}
+static kv_err_t tts_pcm_stream(const kp_req_t *r)
+{
+    uint8_t *hold = OS->big_alloc(TTS_HOLD_BYTES);
+    kv_err_t err = KV_OK;
+    for (int attempt = 0; attempt < 2 && !K.cancel; attempt++) {
+        tts_oa_t o = {.hold = hold};
+        int st = kv_http_post_audio(r->url, r->headers, r->body, r->body_len, r->first_ms, tts_oa_data, &o, &K.cancel, &o.meta);
+        if (K.cancel) break;
+        err = kv_tts_http_error(st);
+        if (!err && !kv_tts_pcm_media(o.meta.content_type)) err = KV_E_TTS_FORMAT;
+        else if (!err && o.seen < 2) err = KV_E_TTS_NO_AUDIO;
+        else if (!err && (o.seen % 2)) err = KV_E_TTS_ALIGNMENT;
+        if (!err && !o.streamed && o.held) pcm_data((const char *)hold, o.held, &o.p);
+        /* 确认接收了有效响应、未给扬声器任何本句样本且确实提前断开：只补一次。
+         * 格式/参数/鉴权错误不重试；已经播放的长句也不重复。 */
+        if (!attempt && err == KV_E_TTS_CUT && o.meta.status == 200 && hold && o.held && !o.streamed) {
+            OS->sleep_ms(150);
+            continue;
+        }
+        break;
+    }
+    free(hold);
+    return K.cancel ? KV_OK : err;
 }
 static kv_err_t tts_http_one(const char *text)
 {
@@ -414,15 +448,7 @@ static kv_err_t tts_http_one(const char *text)
     if (!kp_tts_request(api, &c, K.cfg.tts_key, text, kv_tts_rate(K.cfg.set.tts_speed), uuid, &r)) return KV_E_NOCFG;
     kv_err_t err = KV_OK;
     if (api == KPA_OPENAI || api == KPA_DEEPSEEK) {
-        /* 每句独立校验；已播出前一句不能把本句的网络错误或空响应掩盖掉。 */
-        tts_oa_t o = {0};
-        int st = kv_http_post_audio(r.url, r.headers, r.body, r.body_len, r.first_ms, tts_oa_data, &o, &K.cancel, &o.meta);
-        if (!K.cancel) {
-            err = kv_tts_http_error(st);
-            if (!err && !kv_tts_pcm_media(o.meta.content_type)) err = KV_E_TTS_FORMAT;
-            else if (!err && !o.got_sample) err = KV_E_TTS_NO_AUDIO;
-            else if (!err && o.p.has_odd) err = KV_E_TTS_CUT;
-        }
+        err = tts_pcm_stream(&r);
     } else {
         acc_t a = {0}; kv_http_audio_t meta;
         int st = kv_http_post_audio(r.url, r.headers, r.body, r.body_len, r.first_ms, acc_data, &a, &K.cancel, &meta);
@@ -432,7 +458,7 @@ static kv_err_t tts_http_one(const char *text)
                 size_t n = 0; ai_err_t ae; uint8_t *pcm = kp_tts_volc_pcm(a.b ? a.b : "", &n, &ae);
                 if (!pcm) err = ae == AE_AUTH ? KV_E_TTS_AUTH : KV_E_TTS_REJECTED;
                 else if (n < 2) err = KV_E_TTS_NO_AUDIO;
-                else if (n % 2) err = KV_E_TTS_CUT;
+                else if (n % 2) err = KV_E_TTS_ALIGNMENT;
                 else { pcm_ctx_t pc = {0}; pcm_data((const char *)pcm, n, &pc); }
                 free(pcm);
             }

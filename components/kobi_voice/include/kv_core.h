@@ -7,13 +7,15 @@ extern "C" {
 #endif
 
 /* ================= 平台抽象 ================= */
+enum { KV_CONN_ERROR = -1, KV_CONN_EOF = -2 };
 typedef struct kv_conn kv_conn_t;          /* 端口层定义的 TCP / TLS 连接 */
 typedef struct {
     /* 网络：tls=false 用于本地 mock（ws:// http://） */
     kv_conn_t *(*conn_open)(const char *host, int port, bool tls, int timeout_ms);
     int  (*conn_send)(kv_conn_t *c, const void *buf, size_t len);          /* 全部写完返回 len，失败 <0 */
-    int  (*conn_recv)(kv_conn_t *c, void *buf, size_t cap, int timeout_ms);/* >0 字节数；0 超时；<0 断开/错误 */
+    int  (*conn_recv)(kv_conn_t *c, void *buf, size_t cap, int timeout_ms);/* >0 字节数；0 暂无数据；KV_CONN_EOF 正常关闭；KV_CONN_ERROR 故障 */
     void (*conn_close)(kv_conn_t *c);
+    bool (*conn_audio_mode)(kv_conn_t *c); /* 可空；合成独立连接开启有界非阻塞读写 */
     /* 音频：24 kHz 单声道 16 bit */
     bool (*audio_acquire)(int timeout_ms);  /* 独占音频（与提示音、录音互斥） */
     void (*audio_release)(void);
@@ -113,12 +115,15 @@ int kv_http_post_ex(const char *url, const char *headers, const void *body, size
                     const char *want_hdr, char *hdr_out, size_t hcap);
 
 /* 原始合成/诊断：响应元数据在第一次数据回调前填好，非 200 不读响应体；
- * 若有明确长度或 chunked 分帧，截断或坏帧返回 KV_HTTP_INCOMPLETE。 */
+ * 不完整响应返回 KV_HTTP_INCOMPLETE，非法边界返回 KV_HTTP_BAD_FRAME。 */
 typedef struct { int status; char content_type[96]; } kv_http_audio_t;
-enum { KV_HTTP_INCOMPLETE = -4 };
+enum { KV_HTTP_INCOMPLETE = -4, KV_HTTP_BAD_FRAME = -5, KV_HTTP_LIMIT = -6 };
 int kv_http_post_audio(const char *url, const char *headers, const void *body, size_t body_len, int timeout_ms,
                        void (*on_data)(const char *d, size_t n, void *ud), void *ud, volatile bool *abort,
                        kv_http_audio_t *info);
+/* PCM 连通性探测不缓存、不播放：完整消费整个音频响应，仅计合成字节数。 */
+int kv_http_probe_pcm(const char *url, const char *headers, const void *body, size_t body_len, int timeout_ms,
+                      int total_ms, kv_http_audio_t *info, size_t *received);
 
 /* ================= 协议：DashScope 与 OpenAI 兼容 ================= */
 /* Paraformer 实时识别 */
