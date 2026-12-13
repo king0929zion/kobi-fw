@@ -8,7 +8,7 @@
 #include <stdlib.h>
 
 #define VMAX 512
-static lv_obj_t *s_kb, *s_in, *s_val_l, *s_comp_l, *s_cur, *s_ph, *s_cand, *s_keys, *s_eye;
+static lv_obj_t *s_kb, *s_in, *s_val_l, *s_comp_l, *s_cur, *s_ph, *s_cand, *s_keys, *s_eye, *s_space_l;
 static char s_val[VMAX], s_py[25];
 static int s_max;
 static kb_mode_t s_mode;
@@ -30,10 +30,8 @@ static void commit(const char *t)
 }
 static void render_keys(void);
 static void cand_cb(lv_event_t *e);
-static void render(void)
+static void render_input(void)
 {
-    if (!s_kb) return;
-    /* 输入框 */
     if (is_pw() && !s_reveal) {
         char dots[VMAX * 3 + 1]; size_t n = 0; int c = u8count(s_val);
         for (int i = 0; i < c && n + 3 < sizeof dots; i++) { memcpy(dots + n, "•", 3); n += 3; }
@@ -45,7 +43,11 @@ static void render(void)
     if (empty) lv_obj_remove_flag(s_ph, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_ph, LV_OBJ_FLAG_HIDDEN);
     lv_obj_update_layout(s_in);
     lv_obj_scroll_to_x(s_in, LV_COORD_MAX, LV_ANIM_OFF);
-    /* 候选 */
+}
+static void render_composition(void)
+{
+    /* 只有拼音变了才查词和重建候选；空格键只换文字，不替换对象。 */
+    if (s_space_l) lv_label_set_text(s_space_l, s_zh && s_py[0] ? "选定" : "空格");
     lv_obj_clean(s_cand);
     s_ncand = 0;
     if (s_zh && s_py[0] && !is_pw()) {
@@ -62,28 +64,32 @@ static void render(void)
         }
         lv_obj_scroll_to_x(s_cand, 0, LV_ANIM_OFF);
     }
-    render_keys();
 }
 static void cand_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i >= s_ncand) return;
+    if (s_closing || i < 0 || i >= s_ncand) return;
     commit(s_cands[i].text);
     memmove(s_py, s_py + s_cands[i].consume, strlen(s_py + s_cands[i].consume) + 1);
-    render();
+    render_input();
+    render_composition();
 }
 
 /* ---------- 关闭 ---------- */
-static void kb_free(void)
+static void stop_repeat(void)
 {
     if (s_rep) { lv_timer_delete(s_rep); s_rep = NULL; }
+}
+static void kb_free(void)
+{
+    stop_repeat();
     if (s_blink) { lv_timer_delete(s_blink); s_blink = NULL; }
 }
 static void kb_deleted(lv_event_t *e)
 {
     (void)e;
     kb_free();
-    s_kb = s_in = s_val_l = s_comp_l = s_cur = s_ph = s_cand = s_keys = s_eye = NULL;
+    s_kb = s_in = s_val_l = s_comp_l = s_cur = s_ph = s_cand = s_keys = s_eye = s_space_l = NULL;
     s_closing = false;
 }
 static void y_exec(void *o, int32_t v) { lv_obj_set_y((lv_obj_t *)o, v); }
@@ -117,15 +123,25 @@ typedef struct { uint8_t kind; char ch[8]; } kbkey_t;
 static kbkey_t s_kd[48]; static int s_nk;
 static void backspace(void)
 {
-    size_t n;
-    if (s_py[0]) { s_py[strlen(s_py) - 1] = 0; return; }
-    n = strlen(s_val);
-    if (n) { do { n--; } while (n && (s_val[n] & 0xC0) == 0x80); s_val[n] = 0; }
+    /* 回调期间必须保留被按下的键，LVGL 才能继续把松开/取消发给它。 */
+    if (s_py[0]) {
+        s_py[strlen(s_py) - 1] = 0;
+        render_composition();
+    } else {
+        size_t n = strlen(s_val);
+        if (!n) return;
+        do { n--; } while (n && (s_val[n] & 0xC0) == 0x80);
+        s_val[n] = 0;
+    }
+    render_input();
 }
 static void press(kbkey_t *k)
 {
+    if (!k || s_closing) return;
+    char old_py[sizeof s_py]; memcpy(old_py, s_py, sizeof old_py);
+    bool old_shift = s_shift, old_caps = s_caps, old_num = s_num, old_zh = s_zh;
     switch (k->kind) {
-    case K_BKSP: backspace(); break;
+    case K_BKSP: backspace(); return;
     case K_SHIFT: {
         uint32_t now = lv_tick_get();
         if (s_shift && now - s_shift_t < 350) { s_caps = true; s_shift = false; }
@@ -157,10 +173,12 @@ static void press(kbkey_t *k)
         if (s_shift) s_shift = false;
     }
     }
-    render();
+    if (old_shift != s_shift || old_caps != s_caps || old_num != s_num || old_zh != s_zh)
+        render_keys();
+    if (strcmp(old_py, s_py) != 0) render_composition();
+    render_input();
 }
 /* 按键气泡（原型 .key-pop，无阴影） */
-static void pop_del(lv_timer_t *t) { lv_obj_t *o = (lv_obj_t *)lv_timer_get_user_data(t); if (s_kb && o) lv_obj_delete(o); }
 static void key_pop(lv_obj_t *b, const char *txt)
 {
     lv_area_t a; lv_obj_get_coords(b, &a);
@@ -172,27 +190,35 @@ static void key_pop(lv_obj_t *b, const char *txt)
     lv_obj_set_style_bg_color(p, T.sc_lowest, 0); lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(p, 1, 0); lv_obj_set_style_border_color(p, T.outline_var, 0);   /* 用细描边区分层级，代替原型的投影 */
     lv_obj_t *l = kui_label(p, txt, &kobi_font_r20, T.on_surface); lv_obj_center(l);
-    lv_timer_t *t = lv_timer_create(pop_del, 160, p); lv_timer_set_repeat_count(t, 1);
+    /* 对象删除时 LVGL 自动撤销其动画，避免快速关闭再打开时命中旧指针。 */
+    lv_obj_delete_delayed(p, 160);
 }
-static void rep_tick(lv_timer_t *t) { (void)t; if (!s_kb) return; lv_timer_set_period(s_rep, 70); backspace(); render(); }
+static void rep_tick(lv_timer_t *t)
+{
+    if (!s_kb || s_closing) { stop_repeat(); return; }
+    lv_timer_set_period(t, 70);
+    backspace();
+    if (!s_py[0] && !s_val[0]) stop_repeat();
+}
 static void key_ev(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
     kbkey_t *k = &s_kd[(int)(intptr_t)lv_event_get_user_data(e)];
     lv_obj_t *b = lv_event_get_current_target(e);
+    if (s_closing) return;
     if (c == LV_EVENT_PRESSED) {
-        if (k->kind == K_CHAR) {
+        if (k->kind == K_CHAR && (!is_pw() || s_reveal)) {
             char t[8]; snprintf(t, sizeof t, "%s", k->ch);
             if (t[0] >= 'a' && t[0] <= 'z' && !t[1] && (s_shift || s_caps) && !s_zh) t[0] -= 32;
             key_pop(b, t);
         }
         if (k->kind == K_BKSP) {
-            backspace(); render();
-            if (s_rep) lv_timer_delete(s_rep);
-            s_rep = lv_timer_create(rep_tick, 420, NULL);
+            stop_repeat();
+            backspace();
+            if (s_py[0] || s_val[0]) s_rep = lv_timer_create(rep_tick, 420, NULL);
         }
-    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
-        if (s_rep) { lv_timer_delete(s_rep); s_rep = NULL; }
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST || c == LV_EVENT_INDEV_RESET) {
+        if (k->kind == K_BKSP) stop_repeat();
         if (c == LV_EVENT_RELEASED && k->kind != K_BKSP) press(k);
     }
 }
@@ -223,16 +249,19 @@ static void key(lv_obj_t *row, int kind, const char *ch, const char *label, cons
     lv_obj_set_style_transition(b, kui_tr_fast(), LV_STATE_PRESSED);
     if (icon) { lv_obj_t *ic = kui_icon(b, icon, 18, fg); lv_obj_center(ic); }
     else { lv_obj_t *l = kui_label(b, label, style == 1 ? &kobi_font_b12 : &kobi_font_r13, fg); lv_obj_center(l); }
+    if (kind == K_SPACE) s_space_l = lv_obj_get_child(b, 0);
     lv_obj_add_event_cb(b, key_ev, LV_EVENT_PRESSED, (void *)(intptr_t)idx);
     lv_obj_add_event_cb(b, key_ev, LV_EVENT_RELEASED, (void *)(intptr_t)idx);
     lv_obj_add_event_cb(b, key_ev, LV_EVENT_PRESS_LOST, (void *)(intptr_t)idx);
+    if (kind == K_BKSP) lv_obj_add_event_cb(b, key_ev, LV_EVENT_INDEV_RESET, (void *)(intptr_t)idx);
 }
 static const char *L1 = "qwertyuiop", *L2 = "asdfghjkl", *L3 = "zxcvbnm", *N1 = "1234567890";
 static const char *const N2_ZH[] = {"-", "/", "：", "；", "（", "）", "¥", "@", "“", "”"}, *const N2_EN[] = {"-", "/", ":", ";", "(", ")", "$", "@", "\"", "'"};
 static const char *const N3_ZH[] = {"。", "，", "？", "！", "、"}, *const N3_EN[] = {".", ",", "?", "!", "'"};
 static void render_keys(void)
 {
-    lv_obj_clean(s_keys); s_nk = 0;
+    stop_repeat();
+    lv_obj_clean(s_keys); s_space_l = NULL; s_nk = 0;
     bool up = s_shift || s_caps;
     char c[2] = {0, 0}, lab[2] = {0, 0};
     if (!s_num) {
@@ -265,7 +294,7 @@ static void render_keys(void)
 
 static void cancel_cb(lv_event_t *e) { (void)e; close_kb(false, true); }
 static void done_cb(lv_event_t *e) { (void)e; done(); }
-static void eye_cb(lv_event_t *e) { (void)e; s_reveal = !s_reveal; kui_icon_set(lv_obj_get_child(s_eye, 0), s_reveal ? "eyeoff" : "eye", 18); render(); }
+static void eye_cb(lv_event_t *e) { (void)e; if (s_closing) return; s_reveal = !s_reveal; kui_icon_set(lv_obj_get_child(s_eye, 0), s_reveal ? "eyeoff" : "eye", 18); render_input(); }
 static void blink_tick(lv_timer_t *t) { (void)t; if (s_cur) { if (lv_obj_has_flag(s_cur, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(s_cur, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_cur, LV_OBJ_FLAG_HIDDEN); } }
 static void in_exec(void *o, int32_t v) { lv_obj_set_y((lv_obj_t *)o, 240 - (int32_t)((int64_t)240 * v >> 10)); }
 
@@ -317,7 +346,9 @@ void kui_keyboard_open_ex(const char *title, const char *init, kb_mode_t mode, i
     lv_obj_set_style_pad_top(s_keys, 2, 0); lv_obj_set_style_pad_bottom(s_keys, 4, 0);
     lv_obj_set_flex_flow(s_keys, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s_keys, 4, 0);
-    render();
+    render_keys();
+    render_composition();
+    render_input();
     s_blink = lv_timer_create(blink_tick, 500, NULL);
     /* 从底部弹入：原型 Spring(240→0, SPR.def) */
     lv_anim_t a; lv_anim_init(&a);
@@ -361,3 +392,12 @@ void kui_kb_test_type(const char *s)
         press(&k);
     }
 }
+#ifdef KOBI_SIM
+/* Host LVGL regression probe. Always redact passwords/API keys, even with reveal on. */
+void kui_kb_sim_state(void)
+{
+    if (!s_kb || s_closing) { puts("KB closed"); return; }
+    const char *val = is_pw() ? (s_reveal ? "<revealed>" : lv_label_get_text(s_val_l)) : s_val;
+    printf("KB val=<%s> py=<%s> candidates=%d repeat=%d\n", val, s_py, s_ncand, s_rep != NULL);
+}
+#endif
