@@ -15,6 +15,7 @@ extern "C" {
 /* ---------- 设置存储（键值，真机 = NVS，模拟器 = 内存/文件） ---------- */
 bool   hal_kv_get_str(const char *key, char *out, size_t cap);
 void   hal_kv_set_str(const char *key, const char *val);
+bool   hal_kv_set_str_checked(const char *key, const char *val);   /* durable before one-shot notifications */
 int32_t hal_kv_get_i32(const char *key, int32_t def);
 void   hal_kv_set_i32(const char *key, int32_t v);
 void   hal_kv_erase_all(void);
@@ -35,7 +36,7 @@ bool hal_time_set_unix(int64_t unix_sec);    /* r4.3.2：App 对时（系统时�
 enum { HAL_MIC_UNKNOWN = 0, HAL_MIC_OK = 1, HAL_MIC_BUSY = 2, HAL_MIC_CODEC = 3, HAL_MIC_NOMEM = 4 };
 int  hal_mic_state(void);                   /* r4.3.2：麦克风最近一次启动结果 HAL_MIC_* */
 bool hal_time_synced(void);                /* 是否已通过 SNTP 校时 */
-/* r3：校时来源 0 未校时 1 RTC 2 SNTP；时区（分钟偏移） */
+/* 校时来源：0 不可信 / 未校时，1 RTC，2 SNTP，3 手机；时区（分钟偏移） */
 int  hal_time_source(void);
 void hal_time_set_tz(int minutes);
 /* r4.0 clock.ntp：开/关 SNTP 自动校时（关掉后只用 RTC，已校好的时间保留）；可重复调用，状态不变时不做事 */

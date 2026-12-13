@@ -87,8 +87,10 @@ static int timer_left_ms(void) { return TS.st == T_RUN ? (int)(TS.end_at - now_m
 
 /* 番茄钟服务 */
 typedef enum { PH_FOCUS, PH_SHORT, PH_LONG } phase_t;
-static struct { int focus, shortb, longb; phase_t ph; tstate_t st; int done; uint32_t end_at; int remain_ms; bool ready; } PS = {25, 5, 15, PH_FOCUS, T_IDLE, 0, 0, 25 * 60000, true};
+typedef struct { int focus, shortb, longb; phase_t ph; tstate_t st; int done; uint32_t end_at; int remain_ms, active_s; } pomo_state_t;
+static pomo_state_t PS = {25, 5, 15, PH_FOCUS, T_IDLE, 0, 0, 25 * 60000, 0};
 static int pomo_len_ms(void) { return (PS.ph == PH_FOCUS ? PS.focus : PS.ph == PH_SHORT ? PS.shortb : PS.longb) * 60000; }
+static int pomo_duration(void) { return PS.st == T_IDLE ? pomo_len_ms() / 1000 : PS.active_s; }
 static int pomo_left_ms(void) { return PS.st == T_RUN ? (int)(PS.end_at - now_ms()) : PS.remain_ms; }
 static void (*s_pomo_phase_end)(void);
 static void pomo_next(bool count)
@@ -98,59 +100,100 @@ static void pomo_next(bool count)
     PS.st = T_IDLE; PS.remain_ms = pomo_len_ms();
 }
 
-/* 第 3 节：开始 / 暂停 / 结束时持久化阶段、截止时刻（RTC 时间）和暂停剩余；重启后用 RTC 恢复，到期只补报一次 */
+/* Only wall-clock deadlines from a calibrated clock may survive a power cycle.
+   While powered, LVGL monotonic ticks remain authoritative even after sync. */
+static int64_t trusted_now(void)
+{
+    int64_t now = hal_time_source() ? hal_unix_now() : 0;
+    return now >= KOBI_TRUST_EPOCH ? now : 0;
+}
+static int64_t s_anchor;
+static uint32_t s_anchor_tick;
+static int secs_left(int left_ms) { return left_ms > 0 ? (left_ms + 999) / 1000 : 0; }
+static bool persist_timer(int64_t now)
+{
+    char b[96]; int left = secs_left(timer_left_ms());
+    tp_state_t t = {TS.st, TS.dur, TS.st == T_RUN && now ? now + left : 0, left, 0, 0};
+    tp_to_str(&t, b, sizeof b); return hal_kv_set_str_checked("tmr_st", b);
+}
+static bool persist_pomo(int64_t now)
+{
+    char b[96]; int left = secs_left(pomo_left_ms());
+    tp_state_t t = {PS.st, pomo_duration(), PS.st == T_RUN && now ? now + left : 0, left, PS.ph, PS.done};
+    tp_to_str(&t, b, sizeof b); return hal_kv_set_str_checked("pomo_st", b);
+}
 static void persist(void)
 {
-    char b[96]; tp_state_t t;
-    int64_t now = (int64_t)time(NULL);
-    t = (tp_state_t){TS.st, TS.dur, now + timer_left_ms() / 1000, timer_left_ms() / 1000, 0, 0};
-    tp_to_str(&t, b, sizeof b); hal_kv_set_str("tmr_st", b);
-    t = (tp_state_t){PS.st, pomo_len_ms() / 1000, now + pomo_left_ms() / 1000, pomo_left_ms() / 1000, PS.ph, PS.done};
-    tp_to_str(&t, b, sizeof b); hal_kv_set_str("pomo_st", b);
+    int64_t now = trusted_now();
+    bool timer = persist_timer(now), pomo = persist_pomo(now);
+    if (timer && pomo) { s_anchor = now; s_anchor_tick = now_ms(); }
 }
 bool tools_timer_running(void) { return TS.st == T_RUN || PS.st == T_RUN; }
 static lv_timer_t *s_svc;
 static void svc_init(void);
 void tools_service_start(void) { svc_init(); }
+static void finish_timer(bool restored)
+{
+    int old_remain = TS.remain_ms;
+    TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000;
+    /* Commit the consumed occurrence before any visible/audible effects. */
+    if (!persist_timer(0)) { TS.st = T_RUN; TS.remain_ms = old_remain; return; }
+    kui_notify(NK_TIMER, "timer", "计时结束", restored ? "计时在关机期间到点" : "设定的时间到了", "timer", 0);
+}
+static void finish_pomo(bool restored)
+{
+    pomo_state_t old = PS;
+    bool focus = PS.ph == PH_FOCUS;
+    pomo_next(true);   /* 下一阶段需要手动开始 */
+    if (!persist_pomo(0)) { PS = old; return; }
+    kui_notify(NK_POMO, "tomato", focus ? "专注完成" : "休息结束",
+               restored ? "在关机期间到点" : focus ? "休息一下吧" : "准备开始下一轮专注", "pomo", 0);
+    if (s_pomo_phase_end) s_pomo_phase_end();
+}
 static void svc_tick(lv_timer_t *t)
 {
     (void)t;
-    if (TS.st == T_RUN && timer_left_ms() <= 0) {
-        TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000;
-        persist();
-        kui_notify(NK_TIMER, "timer", "计时结束", "设定的时间到了", "timer", 0);
-    }
-    if (PS.st == T_RUN && pomo_left_ms() <= 0) {
-        bool focus = PS.ph == PH_FOCUS;
-        pomo_next(true);   /* 下一阶段需要手动开始 */
-        persist();
-        kui_notify(NK_POMO, "tomato", focus ? "专注完成" : "休息结束", focus ? "休息一下吧" : "准备开始下一轮专注", "pomo", 0);
-        if (s_pomo_phase_end) s_pomo_phase_end();
+    if (TS.st == T_RUN && timer_left_ms() <= 0) finish_timer(false);
+    if (PS.st == T_RUN && pomo_left_ms() <= 0) finish_pomo(false);
+    if (tools_timer_running()) {
+        int64_t now = trusted_now();
+        int64_t jump = now - s_anchor - (now_ms() - s_anchor_tick) / 1000;
+        if ((now != 0) != (s_anchor != 0) || (now && (jump > 2 || jump < -2))) {
+            /* Refresh the persisted deadline without altering the running timer. */
+            bool timer = TS.st != T_RUN || persist_timer(now);
+            bool pomo = PS.st != T_RUN || persist_pomo(now);
+            if (timer && pomo) { s_anchor = now; s_anchor_tick = now_ms(); }
+        }
     }
 }
 static void svc_init(void)
 {
     if (s_svc) return;
-    TS.dur = hal_kv_get_i32("timer_dur", 300); TS.remain_ms = TS.dur * 1000;
-    PS.focus = hal_kv_get_i32("pomo_f", 25); PS.shortb = hal_kv_get_i32("pomo_s", 5); PS.longb = hal_kv_get_i32("pomo_l", 15);
+    TS.dur = LV_CLAMP(1, hal_kv_get_i32("timer_dur", 300), TP_MAX_SEC); TS.remain_ms = TS.dur * 1000;
+    PS.focus = LV_CLAMP(5, hal_kv_get_i32("pomo_f", 25), 60);
+    PS.shortb = LV_CLAMP(1, hal_kv_get_i32("pomo_s", 5), 30);
+    PS.longb = LV_CLAMP(5, hal_kv_get_i32("pomo_l", 15), 45);
     PS.remain_ms = pomo_len_ms();
-    char b[96]; tp_state_t t; bool due; int64_t now = (int64_t)time(NULL);
-    if (hal_kv_get_str("tmr_st", b, sizeof b) && tp_from_str(&t, b) && t.st) {
+    char b[96]; tp_state_t t; bool due; int64_t now = trusted_now();
+    s_anchor = now; s_anchor_tick = now_ms();
+    if (hal_kv_get_str("tmr_st", b, sizeof b) && tp_from_str(&t, b)) {
+        bool was_running = t.st == T_RUN;
+        TS.dur = t.dur_s; TS.remain_ms = TS.dur * 1000;
         int left = tp_restore(&t, now, &due);
-        if (due) kui_notify(NK_TIMER, "timer", "计时结束", "计时在关机期间到点", "timer", 0);
-        else if (t.st == 1) { TS.st = T_RUN; TS.end_at = now_ms() + left * 1000; }
-        else if (t.st == 2) { TS.st = T_PAUSE; TS.remain_ms = left * 1000; }
+        if (due || t.st == T_RUN) { TS.st = T_RUN; TS.end_at = now_ms() + left * 1000; }
+        if (due) finish_timer(true);
+        else if (t.st == T_PAUSE) { TS.st = T_PAUSE; TS.remain_ms = left * 1000; if (was_running) persist_timer(0); }
     }
     if (hal_kv_get_str("pomo_st", b, sizeof b) && tp_from_str(&t, b)) {
-        PS.ph = (phase_t)LV_CLAMP(0, t.phase, 2); PS.done = t.done; PS.remain_ms = pomo_len_ms();
-        if (t.st) {
+        PS.ph = (phase_t)LV_CLAMP(0, t.phase, 2); PS.done = t.done; PS.remain_ms = pomo_len_ms(); PS.active_s = t.dur_s;
+        if (t.st != T_IDLE) {
+            bool was_running = t.st == T_RUN;
             int left = tp_restore(&t, now, &due);
-            if (due) { bool focus = PS.ph == PH_FOCUS; pomo_next(true); kui_notify(NK_POMO, "tomato", focus ? "专注完成" : "休息结束", "在关机期间到点", "pomo", 0); }
-            else if (t.st == 1) { PS.st = T_RUN; PS.end_at = now_ms() + left * 1000; }
-            else if (t.st == 2) { PS.st = T_PAUSE; PS.remain_ms = left * 1000; }
+            if (due || t.st == T_RUN) { PS.st = T_RUN; PS.end_at = now_ms() + left * 1000; }
+            if (due) finish_pomo(true);
+            else if (t.st == T_PAUSE) { PS.st = T_PAUSE; PS.remain_ms = left * 1000; if (was_running) persist_pomo(0); }
         }
     }
-    persist();
     s_svc = lv_timer_create(svc_tick, 250, NULL);
 }
 
@@ -204,7 +247,7 @@ static void timer_draw(lv_timer_t *t)
 static void timer_main(lv_event_t *e)
 {
     (void)e;
-    if (TS.st == T_RUN) { TS.remain_ms = timer_left_ms(); TS.st = T_PAUSE; }
+    if (TS.st == T_RUN) { TS.remain_ms = LV_MAX(0, timer_left_ms()); TS.st = T_PAUSE; }
     else { TS.end_at = now_ms() + TS.remain_ms; TS.st = T_RUN; }
     persist();
     timer_draw(NULL);
@@ -350,7 +393,7 @@ static void tset_ok(lv_event_t *e)
 {
     (void)e;
     int tot = s_wh[0].sel * 3600 + s_wh[1].sel * 60 + s_wh[2].sel;
-    if (tot > 0) { TS.dur = tot; hal_kv_set_i32("timer_dur", tot); if (TS.st == T_IDLE) TS.remain_ms = tot * 1000; }
+    if (tot > 0 && TS.st == T_IDLE) { TS.dur = tot; TS.remain_ms = tot * 1000; hal_kv_set_i32("timer_dur", tot); persist_timer(0); }
     nav_back();
 }
 static lv_obj_t *roller(lv_obj_t *p, const char *opts, int sel)
@@ -419,7 +462,7 @@ static void pomo_draw(lv_timer_t *t)
     fmt_dur(b, sizeof b, (L + 999) / 1000);
     lv_label_set_text(s_tm, b);
     bool foc = PS.ph == PH_FOCUS;
-    ring_set(s_pring, (float)L / pomo_len_ms(), PS.st == T_RUN);
+    ring_set(s_pring, (float)L / (pomo_duration() * 1000), PS.st == T_RUN);
     int key = PS.ph * 100 + PS.st * 10 + PS.done;
     if (key != s_pkey) {
         s_pkey = key;
@@ -456,11 +499,17 @@ static void pomo_draw(lv_timer_t *t)
         else kobi_look(s_pk, kui_rnd(-.6f, .6f), kui_rnd(-.3f, .3f), (int)kui_rnd(800, 1600), .6f);
     }
 }
+static void pomo_start(void)
+{
+    if (PS.st == T_IDLE) { PS.active_s = pomo_len_ms() / 1000; PS.remain_ms = PS.active_s * 1000; }
+    PS.end_at = now_ms() + PS.remain_ms;
+    PS.st = T_RUN;
+}
 static void pomo_main(lv_event_t *e)
 {
     (void)e;
-    if (PS.st == T_RUN) { PS.remain_ms = pomo_left_ms(); PS.st = T_PAUSE; }
-    else { PS.end_at = now_ms() + PS.remain_ms; PS.st = T_RUN; }
+    if (PS.st == T_RUN) { PS.remain_ms = LV_MAX(0, pomo_left_ms()); PS.st = T_PAUSE; }
+    else pomo_start();
     persist();
     s_pkey = -1; pomo_draw(NULL);
 }
@@ -472,7 +521,7 @@ static void menu_pick(lv_event_t *e)
 {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     menu_close();
-    if (k == 0) { pomo_next(false); s_pkey = -1; }      /* 跳过：不计数 */
+    if (k == 0) { pomo_next(false); s_pkey = -1; persist(); }      /* 跳过：不计数 */
     else if (k == 1) nav_go(&PAGE_POMOSET, NULL, VIA_SUB);
 }
 static void scrim_cb(lv_event_t *e) { (void)e; menu_close(); }
@@ -594,13 +643,13 @@ const kui_page_def_t PAGE_POMOSET = {"pomoSet", pset_create, NULL, false};
 const char *tools_voice_cmd(int kind, bool start, int minutes)
 {
     if (kind == 1) {
-        if (start) {
-            if (minutes > 0) { TS.dur = minutes * 60; TS.remain_ms = TS.dur * 1000; }
+        if (start && TS.st != T_RUN) {
+            if (minutes > 0) { TS.dur = LV_MIN(minutes, TP_MAX_SEC / 60) * 60; TS.remain_ms = TS.dur * 1000; }
             else if (TS.st == T_IDLE) TS.remain_ms = TS.dur * 1000;
-            if (TS.st != T_RUN) { TS.end_at = now_ms() + TS.remain_ms; TS.st = T_RUN; }
-        } else { TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000; }
+            TS.end_at = now_ms() + TS.remain_ms; TS.st = T_RUN;
+        } else if (!start) { TS.st = T_IDLE; TS.remain_ms = TS.dur * 1000; }
     } else {
-        if (start) { if (PS.st != T_RUN) { PS.end_at = now_ms() + PS.remain_ms; PS.st = T_RUN; } }
+        if (start) { if (PS.st != T_RUN) pomo_start(); }
         else { PS.st = T_IDLE; PS.remain_ms = pomo_len_ms(); }
     }
     persist();

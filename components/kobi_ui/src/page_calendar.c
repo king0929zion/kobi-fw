@@ -21,11 +21,18 @@ static const char *WD[] = {"周日", "周一", "周二", "周三", "周四", "�
 
 static int dim(int y, int m) { return sch_dim(y, m); }
 static int wday(int y, int m, int d) { return sch_wday(y, m, d); }
+static bool ev_write(void)
+{
+    if (s_corrupt) return false;
+    char *s = sch_to_json(E, NE, s_bad);
+    bool ok = s && kui_save_file("events.json", s);
+    free(s);
+    return ok;
+}
 static void ev_save(void)
 {
     if (s_corrupt) { kui_toast("日程文件损坏，已停止保存以保护原档"); return; }
-    char *s = sch_to_json(E, NE, s_bad); kui_save_file("events.json", s); free(s);
-    { extern void kapi_touch(const char *c); kapi_touch("calendar"); }   /* r4.0：设备上改了日程 → 推给 App */
+    if (ev_write()) kapi_touch("calendar");   /* r4.0：设备上改了日程 → 推给 App */
 }
 static void ev_load(void)
 {
@@ -57,12 +64,28 @@ static void remind_tick(lv_timer_t *t)
 {
     (void)t;
     ev_load();
-    int64_t now = now_min(); bool dirty = false;
+    if (!hal_time_source() || s_corrupt) return;
+    int64_t now = now_min();
+    /* Commit all occurrence keys before ringing or pushing an event. Retry
+       on storage failure instead of creating duplicates on each boot/poll. */
+    int64_t old_fired[SCH_MAX];
+    uint8_t old_fk[SCH_MAX], pending[SCH_MAX] = {0};
+    bool dirty = false;
     for (int i = 0; i < NE; i++) {
         ev_t *e = &E[i];
         int kind; int64_t o = sch_check(e, now, &kind);   /* 18：按每次发生的完整时间计算；r4.1：关机跨过窗口的补报 / 记错过 */
         if (o < 0) continue;
+        old_fired[i] = e->fired; old_fk[i] = e->fk; pending[i] = kind;
         e->fired = o; e->fk = kind; dirty = true;
+    }
+    if (!dirty) return;
+    if (!ev_write()) {
+        for (int i = 0; i < NE; i++) if (pending[i]) { E[i].fired = old_fired[i]; E[i].fk = old_fk[i]; }
+        return;
+    }
+    for (int i = 0; i < NE; i++) if (pending[i]) {
+        ev_t *e = &E[i];
+        int kind = pending[i]; int64_t o = e->fired;
         char txt[64];
         if (kind == SCH_FK_ON_TIME) { snprintf(txt, sizeof txt, "%02d:%02d %s", e->hh, e->mm, o > now ? "即将开始" : "现在开始"); kui_remind("cal", e->title, txt, "eventEdit", e->id); }   /* r4.0：sched.remindWay */
         else if (kind == SCH_FK_LATE) { snprintf(txt, sizeof txt, "%02d:%02d 已过 %d 分钟（补报）", e->hh, e->mm, (int)(now - o)); kui_remind("cal", e->title, txt, "eventEdit", e->id); }
@@ -71,7 +94,7 @@ static void remind_tick(lv_timer_t *t)
           static const char *const R[] = {"", "fired", "late", "missed"}; cJSON_AddStringToObject(d, "result", R[kind]); cJSON_AddNumberToObject(d, "late", (double)(now > o ? now - o : 0));
           kapi_emit("calendar.remind", d); }
     }
-    if (dirty) ev_save();
+    kapi_touch("calendar");
 }
 void calendar_service_start(void) { static lv_timer_t *t; if (!t) t = lv_timer_create(remind_tick, 20000, NULL); }
 void calendar_remind_check(void) { remind_tick(NULL); }   /* 模拟器 /__sim/remind：立即检查一次（不等 20 秒） */

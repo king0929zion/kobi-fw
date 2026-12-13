@@ -177,6 +177,17 @@ int main(int argc, char **argv)
       if (!bf) { bf = fopen(fp, "w"); if (bf) fputs("[{\"n\":\"Kobi Buds\",\"a\":\"A4:C1:38:11:22:33\",\"t\":0}]", bf); }   /* r3.2 公平对照：原型初始已配对 Kobi Buds */
       if (bf) fclose(bf); }
     { extern void kv_sim_port_init(void); kv_sim_port_init(); }   /* r4 语音：无网络无音频的端口 */
+    { /* Optional pre-boot NVS/RTC fixture. Values are synthetic timer states. */
+        const char *v; int source; long long epoch;
+        extern void sim_life_clock(int, int64_t);
+        if ((v = getenv("KOBI_SIM_LIFE_CLOCK")) && sscanf(v, "%d %lld", &source, &epoch) == 2) sim_life_clock(source, epoch);
+        if ((v = getenv("KOBI_SIM_LIFE_TMR"))) hal_kv_set_str("tmr_st", v);
+        if ((v = getenv("KOBI_SIM_LIFE_POMO"))) hal_kv_set_str("pomo_st", v);
+        if ((v = getenv("KOBI_SIM_LIFE_DND"))) {
+            hal_kv_set_i32("dnd", 1);
+            hal_kv_set_i32("dnd_alarm", atoi(v));
+        }
+    }
     kui_start();
     g_set.bt_on = true;   /* r3.2 公平对照：原型初始状态蓝牙为开（只影响模拟器输入，固件默认值不变） */
     /* r3.2 公平对照：存储页注入与原型相同的示意容量（原型 storage 页：系统 9.6 MB、应用 3.2 MB、便签 0.6 KB、画作 0、聊天与记忆 0.2 KB、临时缓存 1.8 MB + 天气缓存） */
@@ -193,6 +204,28 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "wait")) { sscanf(line, "%*s %d", &x); step(x); }
         else if (!strcmp(cmd, "time")) { extern int sim_hour, sim_min; sscanf(line, "%*s %d:%d", &sim_hour, &sim_min); }   /* r3.2：冻结时间与原型参考截图的拍摄时刻一致 */
         else if (!strcmp(cmd, "rlead")) { extern kapi_ext_t g_ext; sscanf(line, "%*s %d", &x); g_ext.remind_lead = x; }   /* r4.1：设置 sched.remindLead（公平对照：原型的模拟数据是「提前 15 分钟」） */
+        else if (!strcmp(cmd, "lifeclock")) {
+            extern void sim_life_clock(int, int64_t);
+            long long epoch; if (sscanf(line, "%*s %d %lld", &x, &epoch) == 2) sim_life_clock(x, epoch);
+        }
+        else if (!strcmp(cmd, "lifescreen")) { sscanf(line, "%*s %d", &x); kui_screen_off(x != 0); }
+        else if (!strcmp(cmd, "lifenoflash")) { extern bool sim_life_fail_nvs; sscanf(line, "%*s %d", &x); sim_life_fail_nvs = x != 0; }
+        else if (!strcmp(cmd, "lifecalendar")) { extern void calendar_remind_check(void); calendar_remind_check(); }
+        else if (!strcmp(cmd, "lifeprobe")) {
+            extern bool kui_sim_has_banner(void); extern int kui_sim_notif_count(void), sim_beeps;
+            extern void tools_status_json(int, cJSON *);
+            cJSON *o = cJSON_CreateObject();
+            tools_status_json(1, cJSON_AddObjectToObject(o, "timer"));
+            tools_status_json(0, cJSON_AddObjectToObject(o, "pomo"));
+            cJSON_AddBoolToObject(o, "off", kui_screen_is_off());
+            cJSON_AddBoolToObject(o, "banner", kui_sim_has_banner());
+            cJSON_AddNumberToObject(o, "sounds", sim_beeps);
+            cJSON_AddNumberToObject(o, "inbox", kui_sim_notif_count());
+            char snapshot[96];
+            if (hal_kv_get_str("tmr_st", snapshot, sizeof snapshot)) cJSON_AddStringToObject(o, "timerSnapshot", snapshot);
+            if (hal_kv_get_str("pomo_st", snapshot, sizeof snapshot)) cJSON_AddStringToObject(o, "pomoSnapshot", snapshot);
+            char *j = cJSON_PrintUnformatted(o); printf("LIFE %s\n", j); free(j); cJSON_Delete(o);
+        }
         else if (!strcmp(cmd, "shootmode")) { sscanf(line, "%*s %d", &x); kui_shoot_mode = x != 0; }   /* r3.2：等同原型 ?shoot=1 */
         else if (!strcmp(cmd, "appconn")) { extern void r43_debug_app_connected(void); r43_debug_app_connected(); step(100); }   /* r4.3：模拟 App 刚连上（kapi 判定见 test_r43_api） */
         else if (!strcmp(cmd, "r43set")) { const char *j = strchr(line, '{'); cJSON *o = NULL; int st = j ? kapi_internal("PATCH", "/api/v1/settings", NULL, j, &o) : 400; printf("R43SET %d\n", st); cJSON_Delete(o); step(100); }

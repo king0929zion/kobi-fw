@@ -332,6 +332,8 @@ TEST(t2_18_sched_full_time_reminders)
     /* 每天重复：第二天还会提醒 */
     sch_ev_t d = {3, "吃药", 2026, 12, 1, 8, 0, 0, 1, sch_min(2026, 12, 6, 8, 0)};
     CHECK(sch_due(&d, sch_min(2026, 12, 7, 8, 0)) == sch_min(2026, 12, 7, 8, 0));
+    /* Reboot/time correction back to an already consumed prior occurrence. */
+    CHECK(sch_due(&d, sch_min(2026, 12, 5, 8, 0)) < 0);
     int64_t f; CHECK(sch_next_occ(&d, sch_min(2026, 12, 7, 9, 0), &f) == sch_min(2026, 12, 8, 8, 0));
 }
 TEST(t3_calendar_input_leap_minute_year)
@@ -393,13 +395,57 @@ TEST(t3_fat_mount_no_autoformat)
 }
 TEST(t3_timer_restore_rtc)
 {
-    tp_state_t t = {1, 600, 1000 + 600, 600, 0, 0}; char s[96]; tp_to_str(&t, s, sizeof s);
+    int64_t boot = sch_min(2026, 12, 13, 3, 15) * 60;
+    tp_state_t t = {1, 600, boot + 600, 600, 0, 0}; char s[96]; tp_to_str(&t, s, sizeof s);
     tp_state_t r; CHECK(tp_from_str(&r, s)); bool due;
-    CHECK(tp_restore(&r, 1000 + 180, &due) == 420 && !due);            /* 10 分钟跑 3 分钟重启：剩 7 分钟 */
-    CHECK(tp_restore(&r, 1000 + 700, &due) == 0 && due && r.st == 0);  /* 到期：补报一次 */
-    CHECK(tp_restore(&r, 1000 + 800, &due) == 600 && !due);
-    tp_state_t p = {2, 600, 0, 123, 0, 0}; CHECK(tp_restore(&p, 99999, &due) == 123 && !due);   /* 暂停保持剩余 */
+    CHECK(tp_restore(&r, boot + 180, &due) == 420 && !due);
+    CHECK(tp_restore(&r, boot + 700, &due) == 0 && due && r.st == 0);
+    CHECK(tp_restore(&r, boot + 800, &due) == 600 && !due);
+    r = t; CHECK(tp_restore(&r, 0, &due) == 600 && !due && r.st == 2);
+    r = t; CHECK(tp_restore(&r, boot - 8 * 3600, &due) == 600 && !due && r.st == 2);
+    r = t; r.end_epoch = 600; CHECK(tp_restore(&r, boot, &due) == 600 && !due && r.st == 2);
+    tp_state_t p = {2, 600, 0, 123, 0, 0}; CHECK(tp_restore(&p, boot, &due) == 123 && !due && p.st == 2);
     CHECK(!tp_from_str(&r, "garbage"));
+    CHECK(!tp_from_str(&r, "1 90000 0 43200 0 0"));
+}
+typedef struct { int format, fail_format, format_writes, rtc_writes; bool fail_rtc; int64_t rtc; } rtc_test_t;
+static bool test_rtc_format(int fmt, void *arg)
+{
+    rtc_test_t *s = arg;
+    s->format_writes++;
+    if (fmt == s->fail_format) return false;
+    s->format = fmt;
+    return true;
+}
+static bool test_rtc_write(int64_t epoch, void *arg)
+{
+    rtc_test_t *s = arg;
+    s->rtc_writes++;
+    if (s->fail_rtc) return false;
+    s->rtc = epoch;
+    return true;
+}
+TEST(t3_rtc_migration_two_boots)
+{
+    const int64_t local = sch_min(2026, 12, 14, 0, 5) * 60;
+    const int64_t actual = sch_min(2026, 12, 13, 16, 5) * 60;
+    int64_t utc = 0;
+    rtc_test_t s = {.fail_format = -1, .rtc = local};
+    CHECK(rtc_restore_utc(s.format, s.rtc, test_rtc_format, test_rtc_write, &s, &utc));
+    CHECK(utc == actual && s.rtc == actual && s.format == RTC_FMT_UTC && s.rtc_writes == 1);
+    /* New offline boot, real chip advanced by 180 seconds. */
+    s.rtc += 180;
+    CHECK(rtc_restore_utc(s.format, s.rtc, test_rtc_format, test_rtc_write, &s, &utc));
+    CHECK(utc == actual + 180 && s.rtc_writes == 1 && s.format_writes == 2);
+    CHECK(!rtc_restore_utc(RTC_FMT_UTC, 0, test_rtc_format, test_rtc_write, &s, &utc));
+    s = (rtc_test_t){.fail_format = RTC_FMT_UTC, .rtc = local};
+    CHECK(!rtc_restore_utc(s.format, s.rtc, test_rtc_format, test_rtc_write, &s, &utc));
+    CHECK(s.format == RTC_FMT_PENDING && s.rtc == actual);
+    CHECK(!rtc_restore_utc(s.format, s.rtc, test_rtc_format, test_rtc_write, &s, &utc));
+    CHECK(s.rtc_writes == 1 && s.rtc == actual);
+    s = (rtc_test_t){.fail_format = RTC_FMT_PENDING, .rtc = local};
+    CHECK(!rtc_restore_utc(s.format, s.rtc, test_rtc_format, test_rtc_write, &s, &utc));
+    CHECK(s.rtc_writes == 0 && s.format == RTC_FMT_LEGACY_LOCAL && s.rtc == local);
 }
 TEST(t3_ai_cut_marked_not_success)
 {
@@ -566,6 +612,7 @@ int main(void)
     RUN(t2_13_beep_retry); RUN(t2_16_voice_json_roundtrip); RUN(t2_17_sched_bad_entry_isolated); RUN(t40_sched_legacy_kapi_format); RUN(t2_18_sched_full_time_reminders);
     RUN(t2_20_get_budget); RUN(t2_21_settings_diff_commit);
     RUN(t3_calendar_input_leap_minute_year); RUN(t3_fat_mount_no_autoformat); RUN(t3_timer_restore_rtc); RUN(t3_ai_cut_marked_not_success);
+    RUN(t3_rtc_migration_two_boots);
     RUN(t4_api_key_single_store_migration); RUN(t4_memory_rules); RUN(t4_persona_and_reply_language); RUN(t4_text_alternatives);
     RUN(t4_boot_record_safe_mode); RUN(t4_ota_metadata); RUN(t4_battery_percent);
     RUN(t5_backup_manifest_and_exclude_creds); RUN(t5_backup_restore_pull_card); RUN(t5_provision_form); RUN(t5_selftest_report_has_version); RUN(t5_rain_window);

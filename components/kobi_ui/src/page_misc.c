@@ -206,6 +206,9 @@ const kui_page_def_t PAGE_STORE_APPS = {"storeApps", sa_create, NULL, false};
 /* ======================= 通知中心 ======================= */
 typedef struct { char icon[12], title[48], text[96]; time_t ts; bool read; char page[16]; int param; } notif_t;
 static notif_t NF[30]; static int NNF;
+#ifdef KOBI_SIM
+int kui_sim_notif_count(void) { return NNF; }
+#endif
 void notif_add(const char *icon, const char *title, const char *text);
 void notif_add2(const char *icon, const char *title, const char *text, const char *page, int param)
 {

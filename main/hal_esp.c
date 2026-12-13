@@ -105,6 +105,10 @@ void hal_kv_set_str_nc(const char *key, const char *val) { if (nvs_ok()) nvs_set
 void hal_kv_set_i32_nc(const char *key, int32_t v) { if (nvs_ok()) nvs_set_i32(s_nvs, key, v); }
 void hal_kv_commit(void) { if (nvs_ok()) nvs_commit(s_nvs); }
 void hal_kv_set_str(const char *key, const char *val) { hal_kv_set_str_nc(key, val); hal_kv_commit(); }
+bool hal_kv_set_str_checked(const char *key, const char *val)
+{
+    return nvs_ok() && nvs_set_str(s_nvs, key, val) == ESP_OK && nvs_commit(s_nvs) == ESP_OK;
+}
 int32_t hal_kv_get_i32(const char *key, int32_t def) { int32_t v = def; if (nvs_ok()) nvs_get_i32(s_nvs, key, &v); return v; }
 void hal_kv_set_i32(const char *key, int32_t v) { hal_kv_set_i32_nc(key, v); hal_kv_commit(); }
 void hal_kv_erase(const char *key) { if (nvs_ok()) nvs_erase_key(s_nvs, key); }
@@ -471,19 +475,44 @@ void hal_play_wav_async(const char *path, hal_result_cb_t cb, void *ud)
 }
 
 /* ================= 时间：SNTP 校时写入 PCF85063，断网用 RTC ================= */
-static int s_tsrc;
+static atomic_int s_tsrc;
 extern void kapi_time_changed(const char *source);
 static void ntp_evt(void *p) { (void)p; kapi_time_changed("ntp"); }
+static int rtc_basis_read(void)
+{
+    int32_t format;
+    if (!nvs_ok()) return RTC_FMT_PENDING;
+    esp_err_t err = nvs_get_i32(s_nvs, "rtc_utc", &format);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return RTC_FMT_LEGACY_LOCAL;
+    return err == ESP_OK ? format : RTC_FMT_PENDING;
+}
+static bool rtc_basis_write(int format, void *ctx)
+{
+    (void)ctx;
+    return nvs_ok() && nvs_set_i32(s_nvs, "rtc_utc", format) == ESP_OK && nvs_commit(s_nvs) == ESP_OK;
+}
+static bool rtc_utc_write(int64_t epoch, void *ctx)
+{
+    (void)ctx;
+    time_t now = (time_t)epoch; struct tm tm;
+    if (!gmtime_r(&now, &tm) || tm.tm_year < 124 || tm.tm_year > 169) return false;
+    bsp_sensor_datetime_t d = {(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour, (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, (uint8_t)tm.tm_wday};
+    return bsp_rtc_set_datetime(&d) == ESP_OK;
+}
+static bool rtc_store_sync(int64_t epoch)
+{
+    if (rtc_basis_read() == RTC_FMT_UTC)
+        return rtc_utc_write(epoch, NULL);
+    return rtc_basis_write(RTC_FMT_PENDING, NULL) && rtc_utc_write(epoch, NULL) &&
+           rtc_basis_write(RTC_FMT_UTC, NULL);
+}
 static void sntp_cb(struct timeval *tv)
 {
     (void)tv;
-    bool first = s_tsrc != 2;
-    s_tsrc = 2;
+    bool first = atomic_exchange(&s_tsrc, 2) != 2;
     if (first) hal_ui_post(ntp_evt, NULL);   /* r4.3.2：time.changed（只在本次开机第一次同步时推） */
-    time_t now = time(NULL); struct tm tm; gmtime_r(&now, &tm);   /* RTC 存 UTC，时区变化不影响 */
-    bsp_sensor_datetime_t d = {(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour, (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, (uint8_t)tm.tm_wday};
-    bsp_rtc_set_datetime(&d);
-    ESP_LOGI(TAG, "SNTP 校时完成并写入 RTC（UTC）");
+    if (rtc_store_sync((int64_t)time(NULL))) ESP_LOGI(TAG, "SNTP 校时完成并写入 RTC（UTC）");
+    else ESP_LOGW(TAG, "SNTP 校时完成，但无法保存到 RTC");
 }
 void hal_time_set_tz(int minutes)
 {
@@ -495,16 +524,16 @@ void hal_time_set_tz(int minutes)
 static void time_init(void)
 {
     int32_t tzm = hal_kv_get_i32("tz", 480);
-    int32_t rtc_utc = hal_kv_get_i32("rtc_utc", 0);   /* r2 的 RTC 存的是东八区本地时间 */
-    setenv("TZ", "UTC0", 1); tzset();
     bsp_sensor_datetime_t d;
-    if (bsp_rtc_get_datetime(&d) == ESP_OK && d.year >= 2024) {
-        struct tm tm = {.tm_year = d.year - 1900, .tm_mon = d.month - 1, .tm_mday = d.day, .tm_hour = d.hour, .tm_min = d.minute, .tm_sec = d.second};
-        time_t t = mktime(&tm);
-        if (!rtc_utc) t -= 8 * 3600;
-        struct timeval tv = {t, 0}; settimeofday(&tv, NULL); s_tsrc = 1;
+    if (bsp_rtc_get_datetime(&d) == ESP_OK) {
+        int64_t raw = sch_min(d.year, d.month, d.day, d.hour, d.minute) * 60 + d.second, utc;
+        if (rtc_restore_utc(rtc_basis_read(), raw,
+                            rtc_basis_write, rtc_utc_write, NULL, &utc)) {
+            struct timeval tv = {(time_t)utc, 0};
+            if (settimeofday(&tv, NULL) == 0) s_tsrc = 1;
+        }
     }
-    if (!rtc_utc) hal_kv_set_i32("rtc_utc", 1);
+    if (!s_tsrc) ESP_LOGW(TAG, "没有可信的 RTC 时间，等待手机/NTP 校时");
     hal_time_set_tz(tzm);
     /* r4.0：clock.ntp（NVS x_ntp，缺键或越界按默认开）；之后 App 改设置由 hal_time_ntp_enable() 生效 */
     hal_time_ntp_enable(hal_kv_get_i32("x_ntp", 1) != 0);
@@ -535,17 +564,17 @@ bool hal_time_set_unix(int64_t t)
 {
     struct timeval tv = {(time_t)t, 0};
     if (settimeofday(&tv, NULL) != 0) return false;
-    time_t now = (time_t)t; struct tm tm; gmtime_r(&now, &tm);
-    bsp_sensor_datetime_t d = {(uint16_t)(tm.tm_year + 1900), (uint8_t)(tm.tm_mon + 1), (uint8_t)tm.tm_mday, (uint8_t)tm.tm_hour, (uint8_t)tm.tm_min, (uint8_t)tm.tm_sec, (uint8_t)tm.tm_wday};
-    bsp_rtc_set_datetime(&d);
-    if (s_tsrc != 2) s_tsrc = 3;
-    ESP_LOGI(TAG, "App 对时完成并写入 RTC（UTC）");
+    int was = atomic_load(&s_tsrc);
+    while (was != 2 && !atomic_compare_exchange_weak(&s_tsrc, &was, 3)) {}
+    if (rtc_store_sync(t)) ESP_LOGI(TAG, "App 对时完成并写入 RTC（UTC）");
+    else ESP_LOGW(TAG, "App 对时完成，但无法保存到 RTC");
     return true;
 }
 int  hal_time_source(void) { return s_tsrc; }
 bool hal_rtc_read(struct tm *o)
 {
     bsp_sensor_datetime_t d;
+    if (rtc_basis_read() != RTC_FMT_UTC) return false;
     if (bsp_rtc_get_datetime(&d) != ESP_OK) return false;
     memset(o, 0, sizeof *o); o->tm_year = d.year - 1900; o->tm_mon = d.month - 1; o->tm_mday = d.day; o->tm_hour = d.hour; o->tm_min = d.minute; o->tm_sec = d.second;
     return d.year >= 2024;
@@ -950,11 +979,12 @@ bool hal_factory_reset(void)
     if (s_ble_inited && s_ble_synced) ble_store_clear();  /* BLE 绑定 */
     ble_down();
     if (!s_data_ro) rm_tree("/data");
+    int32_t rtc_fmt = rtc_basis_read();
     if (s_nvs) { nvs_close(s_nvs); s_nvs = 0; }
     nvs_flash_deinit();
     esp_err_t r = nvs_flash_erase();                      /* 全部 NVS：设置、NimBLE 绑定、启动记录 */
     nvs_flash_init();
-    { nvs_handle_t h2; if (nvs_open("kobi", NVS_READWRITE, &h2) == ESP_OK) { nvs_set_i32(h2, "rtc_utc", 1); nvs_commit(h2); nvs_close(h2); } }
+    { nvs_handle_t h2; if (nvs_open("kobi", NVS_READWRITE, &h2) == ESP_OK) { nvs_set_i32(h2, "rtc_utc", rtc_fmt); nvs_commit(h2); nvs_close(h2); } }
     /* 核对：kobi 命名空间应为空，/data 应无文件 */
     nvs_handle_t h; bool clean = r == ESP_OK;
     if (nvs_open("kobi", NVS_READONLY, &h) == ESP_OK) { int32_t v; if (nvs_get_i32(h, "theme", &v) == ESP_OK || nvs_get_i32(h, "fat_ok", &v) == ESP_OK) clean = false; nvs_close(h); }

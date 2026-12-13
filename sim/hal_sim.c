@@ -17,6 +17,12 @@ static ent_t E[256]; static int NE;
 static ent_t *fnd(const char *k) { for (int i = 0; i < NE; i++) if (!strcmp(E[i].k, k)) return &E[i]; return NULL; }
 bool hal_kv_get_str(const char *k, char *o, size_t c) { ent_t *e = fnd(k); if (!e) return false; snprintf(o, c, "%s", e->v); return true; }
 void hal_kv_set_str(const char *k, const char *v) { ent_t *e = fnd(k); if (!e && NE < 256) { e = &E[NE++]; snprintf(e->k, 32, "%s", k); } if (e) snprintf(e->v, sizeof e->v, "%s", v); }
+bool sim_life_fail_nvs;
+bool hal_kv_set_str_checked(const char *k, const char *v)
+{
+    if (sim_life_fail_nvs) return false;
+    hal_kv_set_str(k, v); return fnd(k) != NULL;
+}
 int32_t hal_kv_get_i32(const char *k, int32_t d) { ent_t *e = fnd(k); return e ? atoi(e->v) : d; }
 void hal_kv_set_i32(const char *k, int32_t v) { char b[16]; snprintf(b, 16, "%d", (int)v); hal_kv_set_str(k, b); }
 void hal_kv_erase_all(void) { NE = 0; }
@@ -34,8 +40,19 @@ void hal_beep(void) { sim_beeps++; }
 
 /* 固定时间：2026-12-06 14:36（与原型截图一致） */
 int sim_hour = 14, sim_min = 36;
+/* Optional deterministic wall clock for reboot/RTC tests; other simulator
+   scripts keep the original frozen clock. */
+static int s_life_source = -1;
+static int64_t s_life_epoch;
+static uint32_t s_life_tick;
+void sim_life_clock(int source, int64_t epoch)
+{
+    s_life_source = source; s_life_epoch = epoch; s_life_tick = lv_tick_get();
+}
+static int64_t sim_life_now(void) { return s_life_epoch + (lv_tick_get() - s_life_tick) / 1000; }
 void hal_time_now(struct tm *o)
 {
+    if (s_life_source >= 0) { time_t t = (time_t)sim_life_now(); gmtime_r(&t, o); return; }
     memset(o, 0, sizeof *o);
     o->tm_year = 126; o->tm_mon = 11; o->tm_mday = 6; o->tm_hour = sim_hour; o->tm_min = sim_min; o->tm_wday = 0; o->tm_isdst = 0;
     struct tm c = *o; mktime(&c); o->tm_yday = c.tm_yday; o->tm_wday = c.tm_wday;   /* r3.2：补全 yday/wday（相对时间「昨天」依赖） */
@@ -47,13 +64,14 @@ bool hal_time_synced(void) { return sim_ntp_on; }
 
 bool hal_time_set_unix(int64_t t) { (void)t; return true; }
 int hal_mic_state(void) { return HAL_MIC_OK; }
-int hal_time_source(void) { return sim_ntp_on ? 2 : 1; }
+int hal_time_source(void) { return s_life_source >= 0 ? s_life_source : sim_ntp_on ? 2 : 1; }
 void hal_time_set_tz(int m) { (void)m; }
 bool hal_rtc_read(struct tm *o) { hal_time_now(o); return true; }
 /* r4.1：kapi 的闹钟 / 任务时限按 Unix 秒算，必须与模拟时钟（sim_hour:sim_min）一致：模拟时钟被拨动时重新对齐，之后按真实秒数流逝 */
 int64_t sim_skip_s;   /* r4.3：脚本 skip 快进的秒数（情绪衰减等按 Unix 秒计时的逻辑跟着快进） */
 int64_t hal_unix_now(void)
 {
+    if (s_life_source >= 0) return sim_life_now();
     static int lh = -1, lm = -1; static time_t set_real;
     if (sim_hour != lh || sim_min != lm) { lh = sim_hour; lm = sim_min; set_real = time(NULL); }
     struct tm t; hal_time_now(&t); t.tm_isdst = -1;

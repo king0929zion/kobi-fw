@@ -154,18 +154,8 @@ esp_err_t bsp_rtc_init(void)
     ESP_RETURN_ON_ERROR(init_locks(), TAG, "Board locks");
     xSemaphoreTake(sensor_mutex, portMAX_DELAY);
     esp_err_t ret = pcf85063a_init(&rtc, bsp_i2c_get_handle(), PCF85063A_ADDRESS);
-    if (ret == ESP_OK) {
-        pcf85063a_datetime_t value = {0};
-        uint8_t seconds = 0;
-        ret = pcf85063a_read_register(&rtc, PCF85063A_RTC_SECOND_ADDR, &seconds, 1);
-        if (ret == ESP_OK) ret = pcf85063a_get_time_date(&rtc, &value);
-        bsp_sensor_datetime_t date = {value.year,value.month,value.day,value.hour,value.min,value.sec,value.dotw};
-        if (ret == ESP_OK && ((seconds & 0x80) || !valid_date(&date))) {
-            value = (pcf85063a_datetime_t){.year=2025,.month=1,.day=1,.dotw=3,.hour=12};
-            ret = pcf85063a_set_time_date(&rtc, value);
-            ESP_LOGW(TAG, "RTC calendar invalid; set fallback 2025-01-01 12:00");
-        }
-    }
+    /* Do not clear oscillator-stop by writing a fake date. Leave the RTC
+       writable so phone/NTP can recover it, but reject untrusted readings. */
     rtc_ready = ret == ESP_OK;
     if (!rtc_ready && rtc.dev_handle) { i2c_master_bus_rm_device(rtc.dev_handle); memset(&rtc,0,sizeof(rtc)); }
     xSemaphoreGive(sensor_mutex);
@@ -176,11 +166,22 @@ esp_err_t bsp_rtc_get_datetime(bsp_sensor_datetime_t *date)
     if (!date) return ESP_ERR_INVALID_ARG;
     if (!rtc_ready) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(sensor_mutex, portMAX_DELAY);
-    pcf85063a_datetime_t v = {0};
-    esp_err_t ret = pcf85063a_get_time_date(&rtc, &v);
+    uint8_t raw[7];
+    esp_err_t ret = pcf85063a_read_register(&rtc, PCF85063A_RTC_SECOND_ADDR, raw, sizeof raw);
     if (ret == ESP_OK) {
-        *date = (bsp_sensor_datetime_t){v.year,v.month,v.day,v.hour,v.min,v.sec,v.dotw};
-        if (!valid_date(date)) ret = ESP_ERR_INVALID_RESPONSE;
+        /* Read OS and date in the same I2C snapshot. Driver get_time_date
+           masks OS and decodes invalid BCD as if it were legitimate. */
+        if (raw[0] & 0x80) ret = ESP_ERR_INVALID_STATE;
+        const uint8_t masks[7] = {0x7f, 0x7f, 0x3f, 0x3f, 0x07, 0x1f, 0xff};
+        for (unsigned i = 0; i < sizeof raw; ++i) {
+            uint8_t b = raw[i] & masks[i];
+            if ((b & 0xf) > 9 || (b >> 4) > 9) ret = ESP_ERR_INVALID_RESPONSE;
+            raw[i] = (b >> 4) * 10 + (b & 0xf);
+        }
+        if (ret == ESP_OK) {
+            *date = (bsp_sensor_datetime_t){YEAR_OFFSET + raw[6], raw[5], raw[3], raw[2], raw[1], raw[0], raw[4]};
+            if (!valid_date(date)) ret = ESP_ERR_INVALID_RESPONSE;
+        }
     }
     xSemaphoreGive(sensor_mutex);
     return ret;

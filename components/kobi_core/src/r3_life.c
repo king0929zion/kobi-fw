@@ -122,7 +122,7 @@ int64_t sch_due(const sch_ev_t *e, int64_t now)
         int y, m, d; sch_from_min(k * 1440, &y, &m, &d, NULL, NULL);
         if (!sch_on_day(e, y, m, d)) continue;
         int64_t o = sch_min(y, m, d, e->hh, e->mm);
-        if (o - e->remind <= now && now <= o + 5 && e->fired != o) return o;
+        if (o - e->remind <= now && now <= o + 5 && o > e->fired) return o;
     }
     return -1;
 }
@@ -209,22 +209,48 @@ int tq_feed(tq_t *q, const char *text, int from, bool final)
 }
 
 /* ================= 计时持久化 ================= */
+bool rtc_restore_utc(int format, int64_t raw_epoch, bool (*format_write)(int, void *),
+                     bool (*rtc_write)(int64_t, void *), void *ctx, int64_t *utc)
+{
+    const int64_t lower = KOBI_TRUST_EPOCH;
+    const int64_t upper = INT64_C(3155760000);   /* 2070-01-01, hardware stores 1970–2069 */
+    if (!utc || raw_epoch < lower || raw_epoch >= upper) return false;
+    if (format == RTC_FMT_UTC) { *utc = raw_epoch; return true; }
+    if (format != RTC_FMT_LEGACY_LOCAL || !format_write || !rtc_write) return false;
+    int64_t corrected = raw_epoch - 8 * 3600;   /* original fixed Asia/Shanghai convention */
+    if (corrected < lower) return false;
+    /* Persist pending before touching the chip. If either later write fails,
+       do not guess the basis after reboot (could otherwise subtract twice). */
+    if (!format_write(RTC_FMT_PENDING, ctx) || !rtc_write(corrected, ctx) ||
+        !format_write(RTC_FMT_UTC, ctx)) return false;
+    *utc = corrected;
+    return true;
+}
 void tp_to_str(const tp_state_t *t, char *o, size_t c) { snprintf(o, c, "%d %d %lld %d %d %d", t->st, t->dur_s, (long long)t->end_epoch, t->remain_s, t->phase, t->done); }
 bool tp_from_str(tp_state_t *t, const char *s)
 {
     long long e; memset(t, 0, sizeof *t);
     if (!s || sscanf(s, "%d %d %lld %d %d %d", &t->st, &t->dur_s, &e, &t->remain_s, &t->phase, &t->done) != 6) return false;
     t->end_epoch = e;
-    if (t->st < 0 || t->st > 2 || t->dur_s < 0 || t->remain_s < 0) { memset(t, 0, sizeof *t); return false; }
+    if (t->st < 0 || t->st > 2 || t->dur_s < 1 || t->dur_s > TP_MAX_SEC ||
+        t->remain_s < 0 || t->remain_s > t->dur_s || t->done < 0 || t->done > 1000000) {
+        memset(t, 0, sizeof *t); return false;
+    }
     return true;
 }
 int tp_restore(tp_state_t *t, int64_t now, bool *due)
 {
     *due = false;
     if (t->st == 1) {
+        /* A legacy snapshot written from default Unix time also has an
+           untrustworthy deadline, even after the current boot has synced. */
+        if (now < KOBI_TRUST_EPOCH || t->end_epoch < KOBI_TRUST_EPOCH) { t->st = 2; return t->remain_s; }
+        /* Bound before subtraction; a backward jump must not extend timers. */
+        if (t->end_epoch > now && t->end_epoch - now > t->remain_s) {
+            t->st = 2; return t->remain_s;
+        }
         int64_t left = t->end_epoch - now;
         if (left <= 0) { *due = true; t->st = 0; t->remain_s = t->dur_s; return 0; }
-        if (left > 7 * 86400) { t->st = 0; t->remain_s = t->dur_s; return t->remain_s; }   /* RTC 异常：不信任 */
         return (int)left;
     }
     return t->remain_s;

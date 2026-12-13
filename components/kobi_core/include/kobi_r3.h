@@ -161,10 +161,17 @@ bool tq_done_valid(const tq_t *q, uint32_t gen);
 int tq_feed(tq_t *q, const char *text, int from, bool final);
 
 /* ===================== 计时器 / 番茄钟持久化（第 3 节） ===================== */
+enum { RTC_FMT_LEGACY_LOCAL = 0, RTC_FMT_UTC = 1, RTC_FMT_PENDING = 2 };
+#define KOBI_TRUST_EPOCH INT64_C(1704067200)   /* 2024-01-01 UTC */
+/* raw_epoch is the Gregorian RTC fields interpreted as UTC, not local TZ. */
+bool rtc_restore_utc(int format, int64_t raw_epoch, bool (*format_write)(int, void *),
+                     bool (*rtc_write)(int64_t, void *), void *ctx, int64_t *utc);
 typedef struct { int st; int dur_s; int64_t end_epoch; int remain_s; int phase; int done; } tp_state_t;   /* st 0 空闲 1 运行 2 暂停 */
+#define TP_MAX_SEC 86399
 void tp_to_str(const tp_state_t *t, char *out, size_t cap);
 bool tp_from_str(tp_state_t *t, const char *s);
-/* 用 RTC 当前时间恢复：运行中返回剩余秒；已过期 → *due=true（补报一次）并转为空闲 */
+/* now_epoch==0 means untrusted clock. Keep remaining duration paused if
+   there is no credible wall-clock deadline. A due countdown becomes idle. */
 int  tp_restore(tp_state_t *t, int64_t now_epoch, bool *due);
 
 /* ===================== 长期记忆规则（第 4 节） ===================== */
