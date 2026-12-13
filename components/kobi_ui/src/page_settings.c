@@ -150,7 +150,7 @@ const kui_page_def_t PAGE_PERSONAL = {"personal", personal_create, NULL, false};
 /* One live character preview, three decoration shelves, one persisted decoration ID. */
 #include "kobi_deco.h"
 #include "kwardrobe.h"
-static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7}; /* cercle, galet, nuage, squircle, capsule, goutte */
+
 static kobi_t *s_dk;
 static lv_obj_t *s_dgrid, *s_dname, *s_dtab[3];
 static lv_image_dsc_t s_ddsc[KOBI_DECO_N];
@@ -288,7 +288,7 @@ static void deco_create(lv_obj_t *root, void *p)
     s_dk = kobi_create(pv, 104);
     if (s_dk) {
         kobi_set_pos(s_dk, 56, 90, 1);
-        kobi_set_shape(s_dk, SKIN_IDX[g_set.shape]);
+        kobi_set_shape(s_dk, kobi_shape_for_setting(g_set.shape));
     }
     s_dname = kui_label(pv, "", &kobi_font_b12, T.on_surface);
     lv_obj_align(s_dname, LV_ALIGN_BOTTOM_MID, 0, -10);
@@ -320,8 +320,8 @@ static void skin_cb(lv_event_t *e)
 {
     g_set.shape = (int)(intptr_t)lv_event_get_user_data(e);
     kui_settings_save();
-    kobi_set_shape(s_prev_k, SKIN_IDX[g_set.shape]);
-    if (KOBI) kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]);
+    kobi_set_shape(s_prev_k, kobi_shape_for_setting(g_set.shape));
+    if (KOBI) kobi_set_shape(KOBI, kobi_shape_for_setting(g_set.shape));
     skin_draw();
 }
 static kobi_t *s_mini[6];
@@ -340,7 +340,7 @@ static void skin_draw(void)
         lv_obj_t *l = kui_label(b, SKIN_NAMES[i], &kobi_font_b12, on ? T.on_primary_c : T.on_surface);
         lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -6);
         lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-        s_mini[i] = kobi_create_static(b, 36, SKIN_IDX[i], 42, 21);   /* 与原型一致：格子里画该形状的实心小样 */
+        s_mini[i] = kobi_create_static(b, 36, kobi_shape_for_setting(i), 42, 21);   /* 与原型一致：格子里画该形状的实心小样 */
         lv_obj_add_event_cb(b, skin_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
@@ -354,7 +354,7 @@ static void appear_create(lv_obj_t *root, void *p)
     lv_obj_set_size(decor, 58, 32);
     s_prev_k = kobi_create(root, 126);
     kobi_set_pos(s_prev_k, 70, 128, 1);
-    kobi_set_shape(s_prev_k, SKIN_IDX[g_set.shape]);
+    kobi_set_shape(s_prev_k, kobi_shape_for_setting(g_set.shape));
     s_skin_grid = kui_obj(root);
     lv_obj_set_pos(s_skin_grid, 136, 42); lv_obj_set_size(s_skin_grid, 176, 192);
     lv_obj_set_flex_flow(s_skin_grid, LV_FLEX_FLOW_ROW_WRAP);

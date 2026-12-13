@@ -253,8 +253,8 @@ void kui_start(void)
     lv_obj_set_style_text_font(scr, F_BODY_M, 0);
     nav_init(scr);
     KOBI = kobi_create(nav_kobi_layer(), 136);
-    static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7};
-    kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]);
+
+    kobi_set_shape(KOBI, kobi_shape_for_setting(g_set.shape));
     kobi_set_pos(KOBI, 160, 118, 1);
     s_off = kui_obj(lv_layer_top());
     lv_obj_set_size(s_off, KUI_W, KUI_H);

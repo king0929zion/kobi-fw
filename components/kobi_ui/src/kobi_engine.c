@@ -134,18 +134,18 @@ void kobi_engine_set_look(kobi_engine_t *e, const kobi_look_t *look, float now, 
     e->look_at = now; e->look_morph = morph;
 }
 
+float kobi_engine_shape_mix(const kobi_engine_t *e, float now)
+{
+    return e->shape_prev < 0 ? 1.f : ease_out_quint(clampf((now - e->shape_at) / .45f, 0.f, 1.f));
+}
 static void shape_now(kobi_engine_t *e, float now, float *out)
 {
     const float *to = KOBI_SHAPE_RADII[e->shape];
-    if (e->shape_prev < 0) { memcpy(out, to, sizeof(float) * 64); }
+    float t = kobi_engine_shape_mix(e, now);
+    if (t >= 1.f) memcpy(out, to, sizeof(float) * 64);
     else {
-        float k = (now - e->shape_at) / .45f;
-        if (k >= 1) memcpy(out, to, sizeof(float) * 64);
-        else {
-            float t = ease_out_quint(clampf(k, 0, 1));
-            const float *from = KOBI_SHAPE_RADII[e->shape_prev];
-            for (int i = 0; i < 64; i++) out[i] = lerpf(from[i], to[i], t);
-        }
+        const float *from = KOBI_SHAPE_RADII[e->shape_prev];
+        for (int i = 0; i < 64; i++) out[i] = lerpf(from[i], to[i], t);
     }
     if (e->deform) e->deform(e->deform_ud, out);
 }

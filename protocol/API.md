@@ -197,7 +197,7 @@ sealed = {"alg":"ks1","n":base64(nonce),"c":base64(c),"t":base64(tag)}
 | `kobi.animSpeed` | int | 75 \| 100 \| 125 | `100` | 动画速度 % |
 | `kobi.idleLife` | bool | true / false | `true` | 待机小动作（眨眼、张望、游动） |
 | `kobi.deco` | int | 0..15 | `0` | 角色装饰，0 无，1..15 见 capabilities.labels 的 kobi.deco |
-| `kobi.shape` | int | 0..5 | `0` | 身体形状（设备本地设置，App 可不显示） |
+| `kobi.shape` | int | 0..5 | `0` | 身体形状：Bloub、卵石、云朵、软方、胶囊、水滴；内置装饰位置见 [deco-fit.json](deco-fit.json) |
 | `kobi.sleepIdleMin` | int | 5 \| 10 \| 30 \| 0 | `10` | 桌面闲置多少分钟后 Kobi 打盹，0 = 从不 |
 | `kobi.nightSleep` | bool | true / false | `false` | 夜间休眠：时段内自动息屏（设备行为，不改变 Kobi 白天/夜晚的性格和活跃度） |
 | `kobi.nightFrom` | time | `HH:MM` | `"23:00"` | 夜间休眠开始 |

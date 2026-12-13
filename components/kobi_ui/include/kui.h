@@ -185,6 +185,8 @@ void    kobi_get_center(kobi_t *k, float *x, float *y);
 float   kobi_radius(kobi_t *k);
 void    kobi_set_running(kobi_t *k, bool on);
 void    kobi_set_visible(kobi_t *k, bool on);
+/* Stable settings/API indices 0..5 map to the actual 6 skin shapes in UI order. */
+int     kobi_shape_for_setting(int setting);
 void    kobi_set_shape(kobi_t *k, int idx);
 /* r3 角色装饰：-2 跟随设置（默认），-1 无，0..8 固定；所有 Kobi 渲染时读取设置，桌面 / AI / 时钟 / 番茄钟同步 */
 void    kobi_set_deco(kobi_t *k, int idx);

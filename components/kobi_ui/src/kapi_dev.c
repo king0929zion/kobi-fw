@@ -50,8 +50,8 @@ static void apply(const char *g)
         } else desk_wallpaper_apply();
         if (s_font != g_ext.font_size) { s_font = g_ext.font_size; notes_font_changed(); ai_font_changed(); }   /* 字号：只在真的变了时重排正在显示的便签 / 对话 */
     } else if (!strcmp(g, "kobi")) {
-        static const int SKIN_IDX[] = {0, 1, 6, 2, 3, 7};
-        if (KOBI) { kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]); kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]); }
+
+        if (KOBI) { kobi_set_shape(KOBI, kobi_shape_for_setting(g_set.shape)); kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]); }
     } else if (!strcmp(g, "device")) {
         hal_ble_enable(g_set.bt_on);
         /* Reply language is edited in AI advanced; a PATCH must not rebuild its active event. */

@@ -43,6 +43,7 @@ typedef struct {
 int  kobi_expr_index(const char *id);
 void kobi_engine_init(kobi_engine_t *e, int shape, int expr);
 void kobi_engine_set_shape(kobi_engine_t *e, int shape, float now);
+float kobi_engine_shape_mix(const kobi_engine_t *e, float now);
 void kobi_engine_set_expr(kobi_engine_t *e, const kobi_expr_t *x, int id, float now);
 void kobi_engine_set_look(kobi_engine_t *e, const kobi_look_t *look /* NULL = 不看 */, float now, float morph);
 void kobi_engine_sample(kobi_engine_t *e, float now, kobi_frame_t *out);

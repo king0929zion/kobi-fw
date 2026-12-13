@@ -197,6 +197,7 @@ int main(int argc, char **argv)
     if (!sc) { printf("无脚本\n"); return 1; }
     char line[256];
     bool booted = false;
+    lv_obj_t *fit_panel = NULL; kobi_t *fit_kobi = NULL;
     while (fgets(line, sizeof line, sc)) {
         char cmd[32] = {0}, a[128] = {0}; int x = 0, y = 0;
         if (line[0] == '#' || sscanf(line, "%31s", cmd) != 1) continue;
@@ -234,6 +235,23 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "r43state")) { cJSON *p = NULL, *m = NULL; kapi_internal("GET", "/api/v1/power", NULL, NULL, &p); kapi_internal("GET", "/api/v1/kobi/mood", NULL, NULL, &m);
             printf("R43 power=%s bl=%d mood=%s expr=%s top=%s\n", cJSON_GetStringValue(cJSON_GetObjectItem(p, "state")), sim_brightness, cJSON_GetStringValue(cJSON_GetObjectItem(m, "state")), cJSON_GetStringValue(cJSON_GetObjectItem(m, "expression")), nav_top_id()); cJSON_Delete(p); cJSON_Delete(m); }
         else if (!strcmp(cmd, "kapi")) { extern void kapi_dev_debug(const char *w); sscanf(line, "%*s %127s", a); kapi_dev_debug(a); step(200); }   /* r4.0 新界面状态 */
+        else if (!strcmp(cmd, "decofit")) { /* Deterministic 320x240 LVGL fixture, same body/sticker renderer as firmware. */
+            if (sscanf(line, "%*s %d %d", &x, &y) != 2 || x < 0 || x >= 6 || y < 0 || y > 15) return 2;
+            if (!fit_panel) {
+                fit_panel = kui_obj(lv_layer_top());
+                lv_obj_remove_flag(fit_panel, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_set_pos(fit_panel, 0, 0); lv_obj_set_size(fit_panel, KUI_W, KUI_H);
+                lv_obj_set_style_bg_opa(fit_panel, LV_OPA_COVER, 0);
+            }
+            lv_obj_set_style_bg_color(fit_panel, lv_color_hex(T.dark ? 0x24242D : 0xECEEF4), 0);
+            if (fit_kobi) kobi_destroy(fit_kobi);
+            fit_kobi = kobi_create_static(fit_panel, 190, kobi_shape_for_setting(x), 160, 121);
+            if (!fit_kobi) return 3;
+            kobi_set_running(fit_kobi, true);
+            kobi_tick(fit_kobi, .55f); /* 2.05 s: beyond the deterministic 1.4–1.58 s blink */
+            kobi_set_running(fit_kobi, false);
+            kobi_set_deco(fit_kobi, y - 1); step(30);
+        }
         else if (!strcmp(cmd, "deco")) { sscanf(line, "%*s %d", &x); g_set.deco = x; kui_settings_save(); step(40); }
         else if (!strcmp(cmd, "theme")) { sscanf(line, "%*s %127s", a); kui_set_theme(!strcmp(a, "dark")); step(50); }
         else if (!strcmp(cmd, "home")) { nav_home(); step(50); }
