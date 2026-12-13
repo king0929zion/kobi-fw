@@ -50,6 +50,8 @@ static const struct { const char *k, *v; } EXPR_MAP[] = {
     {"calm", "neutre"}, {"happy", "heureux"}, {"curious", "curieux"}, {"puzzled", "confus"}, {"aggrieved", "triste"},
     {"surprised", "surpris"}, {"sleepy", "somnolent"}, {"shy", "timide"}, {"listen", "attentif"}, {"closed", "ferme"},
     {"joy", "hilare"}, {"excited", "excite"},
+    /* Keep the bored mood/wire ID, but retire its two centered dash eyes. */
+    {"blase", "neutre"},
 };
 static int expr_idx(const char *id)
 {
