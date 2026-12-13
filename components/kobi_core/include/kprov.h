@@ -20,6 +20,7 @@ typedef enum { KPA_OPENAI = 0, KPA_ANTHROPIC = 1, KPA_GEMINI = 2, KPA_DASHSCOPE 
 
 /* ---------- 预设 ---------- */
 int  kp_llm_api(const char *preset, const char *base);    /* 预设 → KPA_*（custom 按 baseUrl 猜：anthropic.com → A，googleapis → G，其余 O） */
+bool kp_llm_needs_tool_reasoning(const char *base); /* official DeepSeek only */
 const char *kp_api_name(int api);                         /* openai / anthropic / gemini / dashscope / volc */
 /* 语音预设 */
 typedef struct { const char *id, *name; uint8_t api; const char *base, *model, *voice; bool need_app_id, streaming; } kp_speech_preset_t;
@@ -87,6 +88,8 @@ typedef struct { char id[64]; char name[48]; char *args; size_t len; } kp_tc_t;
 typedef struct {
     int api;
     char *line; size_t llen, lcap;
+    bool capture_tool_reasoning, reasoning_lost;
+    char *tool_reasoning; size_t reasoning_len, reasoning_cap;
     char *raw; size_t rlen;          /* 非 SSE 的错误体（前 2 KB） */
     bool done, api_error, overflow;
     int n_text, n_reason, bad_json;

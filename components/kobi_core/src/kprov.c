@@ -251,7 +251,7 @@ int kp_retry_delay(ai_err_t e, int attempt, bool started)
 }
 bool kp_tools_unsupported(int st, const char *body)
 {
-    return st == 400 && body && (ci_has(body, "tool") || ci_has(body, "function")) && !ci_has(body, "insufficient");
+    return st == 400 && body && (ci_has(body, "tool") || ci_has(body, "function")) && !ci_has(body, "insufficient") && !ci_has(body, "reasoning_content");
 }
 
 /* ======================= 请求 ======================= */
@@ -286,6 +286,13 @@ static const char *tc_name_by_id(const cJSON *msgs, const char *id)
     cJSON_ArrayForEach(m, msgs) cJSON_ArrayForEach(tc, cJSON_GetObjectItem(m, "tool_calls"))
         if (id && gs(tc, "id") && !strcmp(gs(tc, "id"), id)) return gs(cJSON_GetObjectItem(tc, "function"), "name");
     return "tool";
+}
+
+bool kp_llm_needs_tool_reasoning(const char *base)
+{
+    static const char host[] = "https://api.deepseek.com";
+    size_t n = sizeof host - 1;
+    return base && !strncmp(base, host, n) && (base[n] == 0 || base[n] == '/');
 }
 
 bool kp_llm_request(const ai_prov_t *p, const char *messages_json, const char *tools_json, int max_tokens, bool low_latency, kp_req_t *r)
@@ -398,11 +405,12 @@ bool kp_llm_request(const ai_prov_t *p, const char *messages_json, const char *t
 
 /* ======================= 流解析 ======================= */
 #define KP_LINE_MAX (64 * 1024)
+#define KP_TOOL_REASON_MAX (16 * 1024)
 void kp_stream_init(kp_stream_t *s, int api, void (*on_text)(const char *, void *), void (*on_reason)(void *), void *ud)
 {
     memset(s, 0, sizeof *s); s->api = api; s->on_text = on_text; s->on_reason = on_reason; s->ud = ud; s->cur_block = -1;
 }
-void kp_stream_free(kp_stream_t *s) { free(s->line); free(s->raw); for (int i = 0; i < s->n_tc; i++) free(s->tc[i].args); memset(s, 0, sizeof *s); }
+void kp_stream_free(kp_stream_t *s) { free(s->line); free(s->raw); free(s->tool_reasoning); for (int i = 0; i < s->n_tc; i++) free(s->tc[i].args); memset(s, 0, sizeof *s); }
 static void tc_append(kp_tc_t *t, const char *d, size_t n)
 {
     if (!d || !n) return;
@@ -417,6 +425,32 @@ static kp_tc_t *tc_at(kp_stream_t *s, int idx)
 }
 static void text(kp_stream_t *s, const char *t) { if (t && *t) { s->n_text++; if (s->on_text) s->on_text(t, s->ud); } }
 static void reason(kp_stream_t *s) { s->n_reason++; if (s->on_reason) s->on_reason(s->ud); }
+/* DeepSeek requires its own reasoning fragments back on the tool continuation.
+ * Keep them in RAM only, never pass them to UI/log/persistence. */
+static void remember_tool_reason(kp_stream_t *s, const char *d)
+{
+    if (!s->capture_tool_reasoning || s->reasoning_lost) return;
+    size_t n = strlen(d);
+    if (n > KP_TOOL_REASON_MAX - s->reasoning_len) goto lost;
+    size_t need = s->reasoning_len + n + 1;
+    if (need > s->reasoning_cap) {
+        size_t cap = s->reasoning_cap ? s->reasoning_cap : 256;
+        while (cap < need) cap *= 2;
+        if (cap > KP_TOOL_REASON_MAX + 1) cap = KP_TOOL_REASON_MAX + 1;
+        char *next = realloc(s->tool_reasoning, cap);
+        if (!next) goto lost;
+        s->tool_reasoning = next;
+        s->reasoning_cap = cap;
+    }
+    memcpy(s->tool_reasoning + s->reasoning_len, d, n + 1);
+    s->reasoning_len += n;
+    return;
+lost:
+    free(s->tool_reasoning);
+    s->tool_reasoning = NULL;
+    s->reasoning_len = s->reasoning_cap = 0;
+    s->reasoning_lost = true;
+}
 static void api_err(kp_stream_t *s, const cJSON *e)
 {
     s->api_error = true;
@@ -430,7 +464,8 @@ static void on_json(kp_stream_t *s, cJSON *j)
     if (s->api == KPA_OPENAI) {
         const cJSON *c0 = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "choices"), 0), *d = cJSON_GetObjectItem(c0, "delta");
         const char *ct = gs(d, "content"); text(s, ct);
-        if (gs(d, "reasoning_content") && *gs(d, "reasoning_content")) reason(s);
+        const char *rc = gs(d, "reasoning_content");
+        if (rc && *rc) { remember_tool_reason(s, rc); reason(s); }
         const cJSON *tc; cJSON_ArrayForEach(tc, cJSON_GetObjectItem(d, "tool_calls")) {
             const cJSON *ix = cJSON_GetObjectItem(tc, "index"); kp_tc_t *t = tc_at(s, cJSON_IsNumber(ix) ? ix->valueint : 0); if (!t) continue;
             if (gs(tc, "id")) cpy(t->id, sizeof t->id, gs(tc, "id"));
@@ -500,14 +535,16 @@ void kp_stream_end(kp_stream_t *s)
 ai_err_t kp_stream_status(const kp_stream_t *s)
 {
     if (s->api_error) return AE_SERVER;
-    if (s->overflow) return AE_TOOLONG;
+    if (s->overflow || (s->n_tc && s->reasoning_lost)) return AE_TOOLONG;
     if (!s->done && !s->finish[0]) return AE_CUT;
     return AE_NONE;
 }
 char *kp_msgs_add_tools(const char *msgs, const kp_stream_t *s, const char *const *results)
 {
+    if (s->reasoning_lost) return NULL;
     cJSON *a = cJSON_Parse(msgs ? msgs : "[]"); if (!cJSON_IsArray(a)) { cJSON_Delete(a); a = cJSON_CreateArray(); }
     cJSON *m = cJSON_CreateObject(); cJSON_AddStringToObject(m, "role", "assistant"); cJSON_AddStringToObject(m, "content", "");
+    if (s->tool_reasoning) cJSON_AddStringToObject(m, "reasoning_content", s->tool_reasoning);
     cJSON *tcs = cJSON_AddArrayToObject(m, "tool_calls");
     for (int i = 0; i < s->n_tc; i++) {
         cJSON *t = cJSON_CreateObject(); char id[64]; if (s->tc[i].id[0]) cpy(id, sizeof id, s->tc[i].id); else snprintf(id, sizeof id, "call_%d", i);

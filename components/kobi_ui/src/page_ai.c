@@ -296,7 +296,7 @@ static void tools_cb(kp_stream_t *ks, int st, const char *eb, void *ud)
 {
     if ((uint32_t)(uintptr_t)ud != s_seq || s_gen_idx < 0) { if (ks) { kp_stream_free(ks); free(ks); } return; }
     ai_prov_t *p = tl_prov();
-    if (st >= 400 && eb && !s_tfb && kp_tools_unsupported(st, eb) && p && p->tools == 0) {   /* auto：模型不支持 → 记住，改降级 */
+    if (!s_tcalls && st >= 400 && eb && !s_tfb && kp_tools_unsupported(st, eb) && p && p->tools == 0) {   /* auto：模型不支持 → 记住，改降级 */
         p->tools_fb = 1; kui_ai_save(); s_tredo_fb = true;
     } else if (ks && ks->n_tc > 0 && s_tround + 1 < AI_TOOL_ROUNDS) {
         char *res[KP_TC_MAX] = {0};
@@ -356,7 +356,7 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         free(s_tnext); s_tnext = NULL;
         s_req = -1;
         m->streaming = false; m->thinking = false;
-        if (!err && !m->text[0] && s_tcalls) { free(m->text); m->text = strdup(s_tcalls == 1 ? "好了。" : "都办好了。"); }
+        if (!err && !m->text[0] && s_tcalls) { free(m->text); m->text = strdup("工具已返回，但模型没有给出后续回复。"); }
         if (err == AE_CUT && m->text[0]) { m->cut = true; log_msg(true, m->text, true); }      /* 中断：保留文字并标「中断」，不当成功 */
         else if (err) m->err = err;
         else { log_msg(true, m->text, false); extern void r43_after_reply(void); r43_after_reply(); }   /* r4.3：回复完成后按需后台摘要 */

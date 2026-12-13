@@ -60,6 +60,40 @@ bool hal_ui_post(void (*fn)(void *), void *arg)
     if (!ok) free(x);
     return ok;
 }
+/* Chat stream fragments and completion must arrive FIFO. LVGL's individual
+ * zero-delay async timers run newest-first; retain one drain per pending batch. */
+typedef struct chat_ui_job { post_t post; struct chat_ui_job *next; } chat_ui_job_t;
+static chat_ui_job_t *s_chat_ui_head, *s_chat_ui_tail;
+static void chat_ui_drain(void *unused)
+{
+    (void)unused;
+    chat_ui_job_t *job = s_chat_ui_head;
+    s_chat_ui_head = s_chat_ui_tail = NULL;
+    while (job) {
+        chat_ui_job_t *next = job->next;
+        job->post.fn(job->post.arg);
+        free(job);
+        job = next;
+    }
+}
+bool hal_ui_post_chat_ordered(void (*fn)(void *), void *arg)
+{
+    chat_ui_job_t *job = malloc(sizeof *job);
+    if (!job) return false;
+    *job = (chat_ui_job_t){.post = {.fn = fn, .arg = arg}};
+    bool ok = false;
+    if (bsp_display_lock(UINT32_MAX)) {
+        ok = s_chat_ui_head || lv_async_call(chat_ui_drain, NULL) == LV_RESULT_OK;
+        if (ok) {
+            if (s_chat_ui_tail) s_chat_ui_tail->next = job;
+            else s_chat_ui_head = job;
+            s_chat_ui_tail = job;
+        }
+        bsp_display_unlock();
+    }
+    if (!ok) free(job);
+    return ok;
+}
 uint32_t hal_rand(void) { return esp_random(); }
 
 /* ================= 设置存储（NVS） =================

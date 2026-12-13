@@ -515,6 +515,7 @@ static kv_err_t think_and_speak(const char *user_text)
         kp_req_t r;
         if (!kp_llm_request(&p, msgs, tj, K.cfg.max_tokens, true, &r)) { err = KV_E_NOCFG; break; }
         kp_stream_t ks; kp_stream_init(&ks, r.api, llm_text, NULL, NULL);
+        ks.capture_tool_reasoning = tj && kp_llm_needs_tool_reasoning(p.base);
         int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, llm_data, &ks, &K.cancel, NULL, NULL, 0);
         kp_req_free(&r);
         kp_stream_end(&ks);
@@ -523,7 +524,7 @@ static kv_err_t think_and_speak(const char *user_text)
         else if (st < 0 && !(ks.done || ks.n_text || ks.n_tc)) err = KV_E_NET;
         else if (st >= 400) err = err_from_ai(kp_classify(st, ks.raw ? ks.raw : "", NULL, 0));
         else { int e = kp_stream_status(&ks); if (e) err = err_from_ai(e); }
-        if (err == KV_E_SERVER && st >= 400 && tj && kp_tools_unsupported(st, ks.raw ? ks.raw : "")) { err = KV_OK; tj = NULL; kp_stream_free(&ks); continue; }   /* 模型不支持 tools：去掉工具重发一次 */
+        if (round == 0 && err == KV_E_SERVER && st >= 400 && tj && kp_tools_unsupported(st, ks.raw ? ks.raw : "")) { err = KV_OK; tj = NULL; kp_stream_free(&ks); continue; }   /* 模型不支持 tools：去掉工具重发一次 */
         if (err) { kp_stream_free(&ks); break; }
         if (ks.n_tc > 0) {
             const char *res[KP_TC_MAX] = {0}; char *buf[KP_TC_MAX] = {0};

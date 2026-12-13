@@ -270,7 +270,7 @@ static void chat_post(chat_job_t *j, const char *delta, bool done, int err)
 {
     chat_post_t *c = (chat_post_t *)calloc(1, sizeof(chat_post_t)); if (!c) return;
     c->id = j->id; c->delta = delta ? strdup(delta) : NULL; c->done = done; c->err = err; c->cb = j->cb; c->ud = j->ud;
-    hal_ui_post(chat_ui, c);
+    if (!hal_ui_post_chat_ordered(chat_ui, c)) { free(c->delta); free(c); }
 }
 esp_http_client_handle_t hal_open_post(const hal_ai_cfg_t *cfg, const char *path, const char *ctype, int len, int timeout, esp_err_t *err)
 {
@@ -295,8 +295,19 @@ static int err_of_open(esp_err_t r)
 }
 /* r4.2：所有 LLM 请求经 kprov（请求构造 + 统一流解析 + 错误分类 + 重试）；本函数只负责 HTTPS 收发 */
 typedef struct { uint32_t id; ai_prov_t p; char *msgs, *tools; int max_tok; bool low; hal_chat_cb_t cb; hal_tools_cb_t tcb; void *ud; } llm_job_t;
-typedef struct { kp_stream_t *s; int st; char *eb; hal_tools_cb_t tcb; void *ud; uint32_t id; } llm_tc_t;
-static void llm_tc_ui(void *p) { llm_tc_t *t = (llm_tc_t *)p; if (!rq_is_cancelled(t->id)) t->tcb(t->s, t->st, t->eb, t->ud); else if (t->s) { kp_stream_free(t->s); free(t->s); } free(t->eb); free(t); }
+typedef struct { kp_stream_t *s; int st, err; char *eb; hal_tools_cb_t tcb; hal_chat_cb_t cb; void *ud; uint32_t id; } llm_tc_t;
+static void llm_tc_ui(void *p)
+{
+    llm_tc_t *t = (llm_tc_t *)p;
+    /* LVGL async timers are not a FIFO. Deliver tools and completion in
+     * the same UI callback so done cannot finish the turn before tools_cb. */
+    if (!rq_is_cancelled(t->id)) {
+        t->tcb(t->s, t->st, t->eb, t->ud);
+        if (!rq_is_cancelled(t->id)) t->cb(NULL, true, t->err, t->ud);
+    } else if (t->s) { kp_stream_free(t->s); free(t->s); }
+    xSemaphoreTake(s_rqmx, portMAX_DELAY); rq_end(&s_rq, t->id); xSemaphoreGive(s_rqmx);
+    free(t->eb); free(t);
+}
 static void llm_delta(const char *d, void *ud) { chat_post((chat_job_t *)ud, d, false, 0); }
 static bool s_think_sent;
 static void llm_reason(void *ud) { if (!s_think_sent) { s_think_sent = true; chat_post((chat_job_t *)ud, NULL, false, HAL_CHAT_THINKING); } }
@@ -337,6 +348,7 @@ static void llm_task(void *p)
                 } else {
                     ks = (kp_stream_t *)calloc(1, sizeof *ks); s_think_sent = false;
                     kp_stream_init(ks, r.api, llm_delta, llm_reason, &cj);
+                    ks->capture_tool_reasoning = j->tools && kp_llm_needs_tool_reasoning(j->p.base);
                     esp_http_client_set_timeout_ms(h, r.idle_ms);
                     char buf[512]; bool rd_err = false; int64_t t0 = esp_timer_get_time();
                     while (!rq_is_cancelled(j->id) && !ks->done) {
@@ -360,24 +372,36 @@ static void llm_task(void *p)
         if (ks) { kp_stream_free(ks); free(ks); ks = NULL; }
         vTaskDelay(pdMS_TO_TICKS(d));
     }
+    bool posted = false;
     if (j->tcb && !rq_is_cancelled(j->id)) {
         llm_tc_t *t = (llm_tc_t *)calloc(1, sizeof *t);
-        if (t) { t->s = ks; ks = NULL; t->st = st; t->eb = eb; eb = NULL; t->tcb = j->tcb; t->ud = j->ud; t->id = j->id; hal_ui_post(llm_tc_ui, t); }
+        if (t) {
+            t->s = err == AE_NONE ? ks : NULL;
+            t->st = st; t->err = err; t->eb = eb; t->tcb = j->tcb;
+            t->cb = j->cb; t->ud = j->ud; t->id = j->id;
+            bool handed_stream = t->s != NULL;
+            posted = hal_ui_post_chat_ordered(llm_tc_ui, t);
+            if (posted) { if (handed_stream) ks = NULL; eb = NULL; }
+            else free(t);
+        }
+        if (!posted && err == AE_NONE) err = AE_OTHER;
     }
     if (ks) { kp_stream_free(ks); free(ks); }
     free(eb);
-    chat_post(&cj, NULL, true, err);
+    if (!posted) chat_post(&cj, NULL, true, err);
     memset(&j->p, 0, sizeof j->p); free(j->msgs); free(j->tools); free(j);
     vTaskDeleteWithCaps(NULL);   /* xTaskCreateWithCaps 建的任务必须用 WithCaps 删除，否则 TCB/栈泄漏 */
 }
 uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, int max_tokens, bool low, hal_chat_cb_t cb, hal_tools_cb_t tcb, void *ud)
 {
+    xSemaphoreTake(s_rqmx, portMAX_DELAY); uint32_t id = rq_begin(&s_rq); xSemaphoreGive(s_rqmx);
     llm_job_t *j = (llm_job_t *)calloc(1, sizeof(llm_job_t));
-    xSemaphoreTake(s_rqmx, portMAX_DELAY); j->id = rq_begin(&s_rq); xSemaphoreGive(s_rqmx);
+    if (!j) { chat_job_t cj = {.id = id, .cb = cb, .ud = ud}; chat_post(&cj, NULL, true, AE_OTHER); return id; }
+    j->id = id;
     j->p = *p; j->msgs = strdup(msgs); j->tools = tools ? strdup(tools) : NULL; j->max_tok = max_tokens; j->low = low; j->cb = cb; j->tcb = tcb; j->ud = ud;
     /* 栈 12 KB：TLS 在 PSRAM（MBEDTLS_EXTERNAL_MEM_ALLOC），任务栈也允许放 PSRAM（FREERTOS_TASK_CREATE_ALLOW_EXT_MEM） */
-    if (xTaskCreateWithCaps(llm_task, "llm", 12288, j, 5, NULL, MALLOC_CAP_SPIRAM) != pdPASS) { chat_job_t cj = {.id = j->id, .cb = cb, .ud = ud}; chat_post(&cj, NULL, true, AE_OTHER); free(j->msgs); free(j->tools); free(j); }
-    return j->id;
+    if (!j->msgs || (tools && !j->tools) || xTaskCreateWithCaps(llm_task, "llm", 12288, j, 5, NULL, MALLOC_CAP_SPIRAM) != pdPASS) { chat_job_t cj = {.id = id, .cb = cb, .ud = ud}; chat_post(&cj, NULL, true, AE_OTHER); memset(&j->p, 0, sizeof j->p); free(j->msgs); free(j->tools); free(j); }
+    return id;
 }
 uint32_t hal_ai_chat_async(const hal_ai_cfg_t *cfg, const char *msgs, int max_tokens, hal_chat_cb_t cb, void *ud)
 {

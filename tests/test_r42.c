@@ -349,6 +349,34 @@ static void t_prov(void)
     CHECK(!strcmp(g_txt, "好") && g_reason == 1 && s.n_tc == 1 && !strcmp(s.tc[0].name, "set_volume") && !strcmp(s.tc[0].args, "{\"level\":30}") && kp_stream_status(&s) == AE_NONE, "OpenAI");
     const char *rs[1] = {"{\"ok\":true}"}; char *m2 = kp_msgs_add_tools("[]", &s, rs);
     CHECK(strstr(m2, "\"tool_call_id\":\"call_1\"") && strstr(m2, "\"arguments\":\"{\\\"level\\\":30}\""), "回填 messages"); free(m2); kp_stream_free(&s);
+    CASE("DeepSeek tool continuation preserves reasoning fragments only for the official endpoint");
+    CHECK(kp_llm_needs_tool_reasoning("https://api.deepseek.com/v1") &&
+          !kp_llm_needs_tool_reasoning("https://api.deepseek.com.example/v1") &&
+          !kp_llm_needs_tool_reasoning("https://example.com/deepseek"), "exact host only");
+    CHECK(!kp_tools_unsupported(400, "reasoning_content is required after tool calls"), "reasoning error must not disable tools");
+    kp_stream_init(&s, KPA_OPENAI, NULL, NULL, NULL);
+    s.capture_tool_reasoning = true;
+    feed_bytewise(&s, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先\"}}]}\n\n");
+    feed_bytewise(&s, OA);
+    m2 = kp_msgs_add_tools(MSGS, &s, rs);
+    b = m2 ? cJSON_Parse(m2) : NULL;
+    int len = cJSON_GetArraySize(b);
+    const cJSON *m_reason = cJSON_GetObjectItem(cJSON_GetArrayItem(b,len-2), "reasoning_content");
+    CHECK(cJSON_IsString(m_reason) && !strcmp(m_reason->valuestring, "先想") &&
+          !strcmp(sget(cJSON_GetArrayItem(b,len-1), "tool_call_id"), "call_1"), "tool id and all reasoning fragments are sent back");
+    p = P("deepseek", "https://api.deepseek.com/v1", "deepseek-reasoner");
+    CHECK(m2 && kp_llm_request(&p,m2,NULL,200,false,&r) && strstr(r.body,"\"reasoning_content\":\"先想\""), "follow-up keeps reasoning in provider request");
+    kp_req_free(&r); free(m2); cJSON_Delete(b); kp_stream_free(&s);
+    kp_stream_init(&s, KPA_OPENAI, NULL, NULL, NULL);
+    s.capture_tool_reasoning = true;
+    char over[17000]; memset(over,'a',sizeof over);
+    const char *begin = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"";
+    const char *end = "\"}}]}\n\n";
+    kp_stream_feed(&s,begin,strlen(begin)); kp_stream_feed(&s,over,sizeof over); kp_stream_feed(&s,end,strlen(end));
+    feed_bytewise(&s, OA);
+    CHECK(s.reasoning_lost && kp_stream_status(&s) == AE_TOOLONG &&
+          !kp_msgs_add_tools("[]",&s,rs), "over budget fails before dispatch instead of replaying an unsafe incomplete turn");
+    kp_stream_free(&s);
     const char *AN = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
         "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
         "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"马上\"}}\n\n"
