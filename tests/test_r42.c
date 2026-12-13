@@ -850,6 +850,14 @@ static void t_settings_precondition(void)
     cJSON_Delete(o);
     CHECK(call("PATCH", "/api/v1/settings", "ifRev=1&ifRev=2", put, 0, false, NULL, &o) == 400, "拒绝重复 revision");
     cJSON_Delete(o);
+    CHECK(call("PATCH", "/api/v1/settings", "ifRev=999999999999999", put, 0, false, NULL, &o) == 400, "拒绝溢出 revision");
+    cJSON_Delete(o);
+    snprintf(match, sizeof match, "ifRev=%d", current);
+    g_set.brightness = 35;  /* 机身刚改，尚未派发 settings.changed */
+    CHECK(call("PATCH", "/api/v1/settings", match, put, 0, false, NULL, &o) == 409 &&
+          g_set.brightness == 35 && nget(cJSON_GetObjectItem(o, "error"), "currentRev") > current,
+          "立即阻止覆盖尚未广播的机身改动");
+    cJSON_Delete(o);
     CHECK(J13("PATCH", "/api/v1/settings", "{\"display\":{\"brightness\":63}}", NULL) == 200 &&
           g_set.brightness == 63, "老客户端不带 revision 仍兼容");
     snprintf(match, sizeof match, "ifRev=%d", current);
