@@ -1,18 +1,18 @@
 {
  "sigv": 2,
  "board": "esp32c5-touch-lcd-2.8",
- "version": "r4.3.4",
+ "version": "r4.3.5",
  "secureVersion": 1,
  "channel": "stable",
  "ptab": "kobi-pt-r431",
- "size": 4056400,
- "sha256": "413025a44cbbdf11720353990a8bb4a499013f9c381abb8522c65f4a02231918",
- "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/r4.3.4/kobi_os_fw.bin",
+ "size": 4187248,
+ "sha256": "2aa5f4d2042d0718bfda8fc398d1dd27c55b7b38da66db6ac1ff23b329d52d2f",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/r4.3.5/kobi_os_fw.bin",
  "sigs": [
   {
    "alg": "rsa-pss-3072",
    "kid": "5992bff34543d6ed",
-   "sig": "0Mygt1kcVts8u4zkNa+xaDKW6MTyp0la05Hp9zOtIxPOVNERZm+2pXLQaKNv2slaXwZzeclyg4B9diqTCvTxi2pq97A0gZJpoG0I6R9XyGUrlYBCxj+qLUPqi9Za8MJKDn2/3YIFIkrtvsAQdHjkWTLfNg2xdKCpTHXuh8GAt9EFp+UWTntk2zdObw3YhWq3+AwNQcHbbMZfEx4cL0mKUlnV1kF8FsLeK4MbUtKSsp+WzmOWTrDJPYgbL1oMBnFfr3N47p6ECkjPUhJfkW2D0uP8pBrk6kIyOpBk+yTmeppBCKww6UiikDeAVNRKhWEdlofQrnD+5wpwy1a8kK6K172knQVH53QWNwBXeX5D87PBpccoFxDIaKLvviOxPkNGnZGbDAe9qqpIQZhme5aPvN48/fIvDRE59ReJC/sPddDRu1HuZC/hZdjpTQJ6VBloltuHyojpVhCsU3dWM54SbCY84aseV0szQBZ4yR3Nd7TtgoC3H0iHRYE7GAQlwsFP"
+   "sig": "TMEHAbovY8Dj+D1gjO4dWDvD2ERazrw7OelRYHUibwZvQyiqw5tqZsZoBFs6OXu8daDqP1tv+w5n7Oy3k59uQPYyzhLexeSZLUXVnriIC4CwwAmL5KhKHMeqLLxykqnzTDCNO4UIwKuzxjecUStboC93rAr+fGHaPUvLGoNek7SDenlnhjmh8c6Xrc1RRXmrLYJsUh1UUPKFPUU1qCtpBndP9xCFIq2I+z79eUVr2vQwLQdr05fB+JDS1D1YQYuaIJShHFpgGiwN4N3k5ZXfX/Gyi0Syyp2t3QNkCrwRDlgpMQHzc1i/x5tVRi+E9viiScNTdjpAepLV+b9tpATNE0w06mcle8i9rFUfkqo8iyvMEI2dvZluEwvsf9+uZEhtoC2nkwifXDWXsClEjp9A7m3OWQV+W94fvGuQnhBn/iSQHyeI0keEjcB2rYGqmipj0+Ic4jyYX5cnQbkahCIvgg+BPnXU2nnnfYWh7+HbF2UJ+NyqEC/WHfntOS3F1C+L"
   }
  ]
 }
