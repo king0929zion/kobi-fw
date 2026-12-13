@@ -5,20 +5,24 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { FIELD_Y = 40, FIELD_H = 179, TICK = 25, CAL_N = 20 };
+/* Preserve the top navigation strip; use the rest of the LCD as the field. */
+enum { FIELD_Y = 40, FIELD_END = KUI_H - 5, FIELD_H = FIELD_END - FIELD_Y, TICK = 25, CAL_N = 20 };
+enum { LEVEL_COLS = 3, LEVEL_PER_PAGE = 6, LEVEL_PAGES = (KM_LEVELS + LEVEL_PER_PAGE - 1) / LEVEL_PER_PAGE };
 enum { CAL = 0, TILT = 1 };
 
 static unsigned selected_level;
 
 static struct {
     lv_obj_t *root, *board, *ball, *levels, *overlay, *cal_text, *cal_btn;
+    lv_obj_t *menu, *menu_grid, *menu_status, *menu_prev, *menu_next;
+    unsigned menu_page;
     lv_timer_t *timer;
     km_game g;
     km_cal cal;
     km_vec poses[3], sum, lo, hi;
     uint32_t last, sample_at;
     int mode, stage, n, missed, settle, px, py;
-    bool sampling, stream, was_visible, menu_open;
+    bool sampling, stream, was_visible;
 } S;
 
 static lv_obj_t *shape(lv_obj_t *p, int x, int y, int w, int h, int radius, lv_color_t c)
@@ -77,36 +81,113 @@ static void draw_board(void)
     ball_draw();
 }
 
-static const char *const level_labels[KM_LEVELS] = {"第 1 关", "第 2 关", "第 3 关"};
-static void restart(unsigned level)
+static void level_text(char *buf, size_t size, unsigned level)
 {
-    selected_level = level;
-    km_start(&S.g, level);
-    draw_board();
-    kui_btn_set_text(S.levels, level_labels[S.g.level]);
+    snprintf(buf, size, "第 %u 关", level + 1);
 }
 
-static void level_pick(int index, void *ud)
+static void restart(unsigned level)
 {
-    (void)ud;
-    if (index >= 0 && index < KM_LEVELS) restart((unsigned)index);
+    km_start(&S.g, level);
+    selected_level = S.g.level;
+    draw_board();
+    char text[20]; level_text(text, sizeof text, S.g.level);
+    kui_btn_set_text(S.levels, text);
 }
-static void level_menu_closed(lv_event_t *e) { (void)e; S.menu_open = false; }
+
+static void level_close(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) == lv_event_get_target(e) && S.menu)
+        lv_obj_delete_async(S.menu);
+}
+
+static void level_menu_closed(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == S.menu)
+        S.menu = S.menu_grid = S.menu_prev = S.menu_next = S.menu_status = NULL;
+}
+
+static void level_pick(lv_event_t *e)
+{
+    unsigned level = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+    if (!S.menu || level >= KM_LEVELS) return;
+    kui_user_activity();
+    restart(level);
+    /* A held tilt while making a selection must not launch the new ball. */
+    if (S.mode == TILT) S.settle = 1;
+    lv_obj_delete_async(S.menu);
+}
+
+static void level_page_draw(void)
+{
+    lv_obj_clean(S.menu_grid);
+    for (unsigned i = 0; i < LEVEL_PER_PAGE; ++i) {
+        unsigned level = S.menu_page * LEVEL_PER_PAGE + i;
+        if (level >= KM_LEVELS) break;
+        bool current = level == S.g.level;
+        char text[20]; level_text(text, sizeof text, level);
+        lv_obj_t *b = kui_btn(S.menu_grid, current ? "check" : NULL, text,
+                             current ? BTN_FILLED : BTN_TONAL, level_pick, (void *)(uintptr_t)level);
+        lv_obj_set_style_pad_hor(b, 3, 0); /* Leave room for the check on 320 px displays. */
+        lv_obj_set_pos(b, (int)(i % LEVEL_COLS)*86, (int)(i / LEVEL_COLS)*54);
+        lv_obj_set_size(b, 80, 46);
+    }
+    lv_label_set_text_fmt(S.menu_status, "%u / %u", S.menu_page + 1, (unsigned)LEVEL_PAGES);
+    if (!S.menu_page) lv_obj_add_state(S.menu_prev, LV_STATE_DISABLED);
+    else lv_obj_remove_state(S.menu_prev, LV_STATE_DISABLED);
+    if (S.menu_page + 1 >= LEVEL_PAGES) lv_obj_add_state(S.menu_next, LV_STATE_DISABLED);
+    else lv_obj_remove_state(S.menu_next, LV_STATE_DISABLED);
+}
+
+static void level_page(lv_event_t *e)
+{
+    bool next = lv_event_get_user_data(e) != NULL;
+    if (!S.menu || (next ? S.menu_page + 1 >= LEVEL_PAGES : !S.menu_page)) return;
+    kui_user_activity();
+    if (next) ++S.menu_page; else --S.menu_page;
+    level_page_draw();
+}
 
 static void level_menu(lv_event_t *e)
 {
     (void)e;
     kui_user_activity();
-    if (S.sampling || S.menu_open) return;
-    const char *icons[KM_LEVELS] = {NULL};
-    icons[S.g.level] = "check";
-    lv_obj_t *overlay = nav_overlay();
-    uint32_t before = lv_obj_get_child_count(overlay);
-    kui_menu(188, 43, level_labels, icons, KM_LEVELS, -1, level_pick, NULL);
-    if (lv_obj_get_child_count(overlay) > before) {
-        S.menu_open = true;
-        lv_obj_add_event_cb(lv_obj_get_child(overlay, (int32_t)before), level_menu_closed, LV_EVENT_DELETE, NULL);
-    }
+    if (S.sampling || S.menu || !S.root) return;
+    km_stop(&S.g);
+    stream(false);
+    S.menu_page = S.g.level / LEVEL_PER_PAGE;
+
+    S.menu = kui_obj(nav_overlay());
+    lv_obj_set_size(S.menu, KUI_W, KUI_H);
+    lv_obj_set_style_bg_color(S.menu, T.dark ? lv_color_black() : lv_color_hex(0x120c1e), 0);
+    lv_obj_set_style_bg_opa(S.menu, T.dark ? 140 : 97, 0);
+    lv_obj_add_flag(S.menu, LV_OBJ_FLAG_CLICKABLE | KUI_FLAG_MODAL);
+    lv_obj_add_event_cb(S.menu, level_close, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(S.menu, level_menu_closed, LV_EVENT_DELETE, NULL);
+
+    lv_obj_t *panel = shape(S.menu, 20, 18, 280, 204, 22, T.sc_high);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *title = kui_label(panel, "选择关卡", &kobi_font_b14, T.on_surface);
+    lv_obj_set_pos(title, 14, 13);
+    lv_obj_t *current = kui_label(panel, "", &kobi_font_r12, T.on_surface_var);
+    lv_label_set_text_fmt(current, "当前第 %u 关", S.g.level + 1);
+    lv_obj_align(current, LV_ALIGN_TOP_RIGHT, -15, 15);
+
+    S.menu_grid = kui_obj(panel);
+    lv_obj_set_pos(S.menu_grid, 14, 44);
+    lv_obj_set_size(S.menu_grid, 252, 100);
+
+    S.menu_prev = kui_btn(panel, "back", "上页", BTN_TEXT, level_page, NULL);
+    S.menu_next = kui_btn(panel, NULL, "下页", BTN_TEXT, level_page, (void *)(uintptr_t)1);
+    lv_obj_set_pos(S.menu_prev, 14, 156);
+    lv_obj_set_pos(S.menu_next, 186, 156);
+    lv_obj_set_size(S.menu_prev, 80, 40);
+    lv_obj_set_size(S.menu_next, 80, 40);
+    lv_obj_set_style_opa(S.menu_prev, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(S.menu_next, LV_OPA_40, LV_STATE_DISABLED);
+    S.menu_status = kui_label(panel, "", &kobi_font_r13, T.on_surface_var);
+    lv_obj_align(S.menu_status, LV_ALIGN_BOTTOM_MID, 0, -20);
+    level_page_draw();
 }
 
 static const char *const instructions[] = {
@@ -210,7 +291,7 @@ static void tick(lv_timer_t *t)
     (void)t;
     uint32_t now = lv_tick_get(), dt = now - S.last;
     S.last = now;
-    bool on = !strcmp(nav_top_id(), "maze") && !kui_screen_is_off() && !nav_transition_active() && !S.menu_open;
+    bool on = !strcmp(nav_top_id(), "maze") && !kui_screen_is_off() && !nav_transition_active() && !S.menu;
     stream(on && !S.g.won);
     if (!on) {
         if (S.was_visible) {
@@ -288,6 +369,7 @@ static void create(lv_obj_t *root, void *param)
 static void destroy(void)
 {
     stream(false);
+    if (S.menu) lv_obj_delete(S.menu);
     if (S.timer) lv_timer_delete(S.timer);
     memset(&S, 0, sizeof S);
 }
@@ -296,7 +378,8 @@ const kui_page_def_t PAGE_MAZE = {"maze", create, destroy, false};
 #ifdef KOBI_SIM
 void maze_sim_state(void)
 {
-    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d\n",
-        S.root != NULL, S.g.level, S.mode, S.stage, S.sampling, S.g.x, S.g.y, S.g.won, S.stream);
+    printf("MAZE live=%d level=%u mode=%d stage=%d sample=%d x=%.3f y=%.3f won=%d stream=%d selectorPage=%u\n",
+        S.root != NULL, S.g.level, S.mode, S.stage, S.sampling, S.g.x, S.g.y, S.g.won, S.stream,
+        S.menu ? S.menu_page + 1 : 0);
 }
 #endif

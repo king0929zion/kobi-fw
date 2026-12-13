@@ -14,7 +14,7 @@ static void clear_ball(const km_game *g)
     }
 }
 
-static int test_solve(unsigned level)
+static int test_solve(unsigned level, int *turns)
 {
     km_game g;
     km_start(&g, level);
@@ -41,7 +41,12 @@ static int test_solve(unsigned level)
     }
     assert((unsigned)len == mask && seen[goal] >= 0);
     for (int p = goal; p != start; p = seen[p]) path[steps++] = p;
+    int last = 0;
+    *turns = 0;
     for (int i = steps-1; i >= 0; --i) {
+        int dir = path[i] - (i == steps-1 ? start : path[i+1]);
+        *turns += last != 0 && last != dir;
+        last = dir;
         float tx = path[i]%KM_COLS + .5f, ty = path[i]/KM_COLS + .5f;
         for (int j = 0; j < 260 && !g.won; ++j) {
             float dx = tx-g.x, dy = ty-g.y;
@@ -68,8 +73,65 @@ static int test_solve(unsigned level)
         km_step(&g, a, b, i%17 ? 25 : 30000);
         clear_ball(&g);
     }
-    printf("Level %u: %d solution steps, no wall penetration\n", level+1, steps);
+    printf("Level %u: %d solution steps, %d turns, no wall penetration\n", level+1, steps, *turns);
     return steps;
+}
+static unsigned layout_hash(unsigned level)
+{
+    uint32_t h = 2166136261u;
+    for (int y = 0; y < KM_ROWS; ++y)
+        for (int x = 0; x < KM_COLS; ++x)
+            h = (h ^ (unsigned)km_cell(level, x, y)) * 16777619u;
+    return h;
+}
+
+static void test_unique_layouts(void)
+{
+    for (unsigned a = 0; a < KM_LEVELS; ++a)
+        for (unsigned b = a + 1; b < KM_LEVELS; ++b)
+            for (int reflect = 0; reflect < 4; ++reflect) {
+                unsigned diff = 0;
+                for (int y = 1; y < KM_ROWS-1; ++y)
+                    for (int x = 1; x < KM_COLS-1; ++x)
+                        diff += (km_cell(a,x,y)=='#') !=
+                                (km_cell(b,reflect&1 ? KM_COLS-1-x : x,
+                                           reflect&2 ? KM_ROWS-1-y : y)=='#');
+                assert(diff >= 10);  /* No copy or simple mirror with moved goals. */
+            }
+}
+
+static float speed_at(float tilt)
+{
+    km_game g = {.x=7.42f,.y=7.5f,.gx=-4,.gy=-4,.level=0};
+    for (unsigned i=0; i<120; ++i) { km_step(&g,tilt,0,8); clear_ball(&g); }
+    assert(g.y==7.5f && g.x>8.5f && g.x<13.72f);
+    return g.vx;
+}
+
+static void test_tuning(void)
+{
+    float moderate = speed_at(.25f), firm = speed_at(.45f);
+    /* Compared with the old measured speeds at 960 ms of 3.18 / 5.72 cells/s. */
+    assert(moderate > 3.86f && moderate < 4.0f);
+    assert(firm > 6.99f && firm < 7.15f);
+    printf("Tilt 0.25g / 0.45g: %.2f / %.2f cells/s\n", moderate, firm);
+
+    km_game wall;
+    km_start(&wall,0);
+    wall.x=3.6f; wall.vx=7.8f; wall.ax=.65f;
+    km_step(&wall,.65f,0,30000);
+    clear_ball(&wall);
+    assert(wall.x>3.71f && wall.x<3.721f && wall.vx==0.f);
+    km_game corner;
+    km_start(&corner,0);
+    corner.x=3.32f; corner.y=1.6f; corner.vx=7.8f; corner.vy=7.8f;
+    corner.ax=corner.ay=.65f;
+    for (unsigned i=0; i<100; ++i) {
+        km_step(&corner,.65f,.65f, i % 3 ? 6 : 30000);
+        clear_ball(&corner);
+        assert(corner.y<=7.721f);
+        if (corner.y < 7.f) assert(corner.x<=3.721f);
+    }
 }
 int main(void)
 {
@@ -85,7 +147,15 @@ int main(void)
     assert(km_calibrate(&c,f,(km_vec){0,-.44f,.898f},(km_vec){.52f,0,.854f}));
     km_project(&c,(km_vec){0,-.44f,.898f},&x,&y);
     assert(x>.43f && fabsf(y)<.01f);
-    int last = 0;
-    for (unsigned i=0;i<KM_LEVELS;++i) { int n = test_solve(i); assert(n>last); last=n; }
+    test_tuning();
+    test_unique_layouts();
+    assert(layout_hash(0)==0xd2cd2c05u && layout_hash(1)==0x4ef4fc99u && layout_hash(2)==0xd4f47a3du);
+    int last = 0, last_turns = 0;
+    for (unsigned i=0;i<KM_LEVELS;++i) {
+        int turns, n = test_solve(i, &turns);
+        assert(n > last);
+        assert(turns > last_turns);
+        last = n; last_turns = turns;
+    }
     puts("MAZE HOST PASS");
 }

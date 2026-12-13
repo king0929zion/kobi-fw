@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { KM_COLS = 15, KM_ROWS = 9, KM_LEVELS = 3 };
+enum { KM_COLS = 15, KM_ROWS = 9, KM_LEVELS = 9 };
 #define KM_BALL_R .28f
 
 typedef struct { float x, y, z; } km_vec;
