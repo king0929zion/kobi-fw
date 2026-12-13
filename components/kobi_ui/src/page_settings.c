@@ -27,28 +27,37 @@ static void main_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, st("设置", "Settings"), NULL);
-    lv_obj_t *b = kui_scroll_body(root, 40);
-    lv_obj_set_style_pad_hor(b, 12, 0);
-    lv_obj_set_style_pad_row(b, 7, 0);
+    /* The original r4.3.7 Bento: first six cards keep their order, sizes,
+     * and palette. The additional destinations continue in the same scroll. */
+    lv_obj_t *b = kui_obj(root);
+    lv_obj_set_pos(b, 0, 40);
+    lv_obj_set_size(b, KUI_W, KUI_H - 40);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_set_scroll_dir(b, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(b, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(b, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(b, T.outline_var, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(b, LV_OPA_70, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(b, 4, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_bottom(b, 12, 0);
-    kui_sec(b, st("Kobi", "Kobi"));
-    lv_obj_t *l = kui_list(b);
-    settings_link(l, "sparkle", st("AI 与语音", "AI & voice"), &PAGE_AISVC);
-    settings_link(l, "kobi", st("个性化", "Personalization"), &PAGE_PERSONAL);
-    kui_list_done(l);
-    kui_sec(b, st("设备", "Device"));
-    l = kui_list(b);
-    settings_link(l, "globe", st("网络与连接", "Network & connectivity"), &PAGE_NETWORK);
-    settings_link(l, "display", st("显示与声音", "Display & sound"), &PAGE_DISPLAY);
-    settings_link(l, "clock", st("时间与提醒", "Time & reminders"), &PAGE_CLOCKSETTINGS);
-    settings_link(l, "sun", st("天气城市", "Weather city"), &PAGE_CITY);
-    kui_list_done(l);
-    kui_sec(b, st("系统", "System"));
-    l = kui_list(b);
-    settings_link(l, "update", st("固件升级", "Firmware update"), &PAGE_UPDATE);
-    settings_link(l, "storage", st("存储空间", "Storage"), &PAGE_STORAGE);
-    settings_link(l, "info", st("关于设备", "About device"), &PAGE_ABOUT);
-    kui_list_done(l);
+    struct { const char *icon, *zh, *en; char color; const kui_page_def_t *page; } const cards[] = {
+        {"kobi", "个性化", "Personalize", 'p', &PAGE_PERSONAL},
+        {"sparkle", "AI 与语音", "AI & voice", 's', &PAGE_AISVC},
+        {"globe", "网络与连接", "Network", 't', &PAGE_NETWORK},
+        {"display", "显示与声音", "Display & sound", 'a', &PAGE_DISPLAY},
+        {"storage", "存储空间", "Storage", 'r', &PAGE_STORAGE},
+        {"info", "关于设备", "About device", 'n', &PAGE_ABOUT},
+        {"clock", "时间与提醒", "Time & alerts", 's', &PAGE_CLOCKSETTINGS},
+        {"sun", "天气城市", "Weather city", 'a', &PAGE_CITY},
+        {"update", "固件更新", "Firmware update", 'p', &PAGE_UPDATE},
+    };
+    enum { LEFT = 12, GAP = 8, W = KUI_W - 2 * LEFT, CW = (W - GAP) / 2, CH = 55 };
+    for (unsigned i = 0; i < sizeof cards / sizeof cards[0]; ++i) {
+        int col = i % 2, row = i / 2;
+        kui_bcard(b, cards[i].icon, st(cards[i].zh, cards[i].en), cards[i].color, cards[i].page,
+                  LEFT + col*(CW + GAP), 6 + row*(CH + GAP), row == 4 ? W : CW, CH, true);
+    }
 }
 const kui_page_def_t PAGE_SETTINGS = {"settings", main_create, NULL, false};
 
