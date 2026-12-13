@@ -29,6 +29,10 @@ void kapi_apply_tz(void)
     g_set.tz = KAPI_TZ_MIN[g_ext.tz_idx];
 }
 extern void kvui_apply(void);
+extern void kui_ai_settings_changed(void);
+extern void kui_time_settings_changed(void);
+extern void kui_ai_remote_reload(void);
+extern void kvui_cfg_changed(void);
 extern void desk_wallpaper_apply(void);
 extern void clock_settings_changed(void);
 extern void notes_font_changed(void);
@@ -50,10 +54,17 @@ static void apply(const char *g)
         if (KOBI) { kobi_set_shape(KOBI, SKIN_IDX[g_set.shape]); kobi_set_base(KOBI, KAPI_EXPR5[g_ext.expression]); }
     } else if (!strcmp(g, "device")) {
         hal_ble_enable(g_set.bt_on);
-        nav_rebuild();
+        /* Reply language is edited in AI advanced; a PATCH must not rebuild its active event. */
+        if (!strcmp(nav_top_id(), "aiAdv")) kui_ai_settings_changed();
+        else nav_rebuild();
     } else if (!strcmp(g, "clock")) {
         kapi_apply_tz(); clock_settings_changed();
         hal_time_ntp_enable(g_ext.ntp);   /* clock.ntp：开关 SNTP 自动校时（关掉后只用 RTC） */
+        kui_time_settings_changed();
+    } else if (!strcmp(g, "notify")) {
+        kui_time_settings_changed();
+    } else if (!strcmp(g, "ai")) {
+        kui_ai_settings_changed();
     } else if (!strcmp(g, "voice")) {
         kvui_apply();
     } else if (!strcmp(g, "weather")) {
@@ -66,7 +77,8 @@ static void changed(const char *w)
     bool all = !strcmp(w, "*");
     if (all || !strcmp(w, "notes")) notes_reload();
     if (all || !strcmp(w, "calendar")) calendar_reload();
-    if (all || !strcmp(w, "ai")) { kui_ai_load(); extern void kvui_cfg_changed(void); kvui_cfg_changed(); }
+    if (all || !strcmp(w, "ai")) { kui_ai_remote_reload(); kvui_cfg_changed(); }
+    if (!strcmp(w, "speech")) kvui_cfg_changed();
     if (all) { draw_reload(); chats_reload(); ltm_reload(); }
     if (all || !strcmp(w, "alarms") || !strcmp(w, "stars") || !strcmp(w, "dreams")) {
         const char *top = nav_top_id();

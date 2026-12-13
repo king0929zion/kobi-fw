@@ -52,6 +52,7 @@ static kapi_host_t HOST = {
 
 /* ---------------- 请求 ---------------- */
 static char g_auth[96];
+static uint8_t g_client_seal[32];
 static int call(const char *m, const char *p, const char *q, const char *body, size_t blen, bool v11, const char *confirm, cJSON **out)
 {
     kapi_req_t rq = {m, p, q, body, body ? (blen ? blen : strlen(body)) : 0, g_auth[0] ? g_auth : NULL, confirm, v11 ? "1.1" : NULL};
@@ -110,7 +111,9 @@ static bool pair(const char *cid)
     snprintf(b, sizeof b, "{\"clientId\":\"%s\",\"proof\":\"%s\"}", cid, pf);
     st = J("POST", "/api/v1/pair/finish", b, &o); if (st != 200) { cJSON_Delete(o); return false; }
     char *in = kc_unseal(K, cJSON_GetObjectItem(o, "sealed")); cJSON_Delete(o); if (!in) return false;
-    cJSON *t = cJSON_Parse(in); free(in); snprintf(g_auth, sizeof g_auth, "Bearer %s", sget(t, "token")); cJSON_Delete(t);
+    cJSON *t = cJSON_Parse(in); free(in); snprintf(g_auth, sizeof g_auth, "Bearer %s", sget(t, "token"));
+    if (kc_b64dec(sget(t, "sealKey"), g_client_seal, sizeof g_client_seal) != 32) { cJSON_Delete(t); return false; }
+    cJSON_Delete(t);
     g_now += 11;   /* 跨过 10 秒配对限频 */
     return true;
 }
@@ -547,6 +550,100 @@ static void t_keys(void)
     J13("PATCH", "/api/v1/settings", "{\"voice\":{\"asrProvider\":\"dashscope\",\"ttsProvider\":\"dashscope\"}}", NULL);
 }
 
+
+static cJSON *speech_row(cJSON *o, const char *group)
+{
+    cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItem(cJSON_GetObjectItem(o, group), "items"))
+        if (seq(sget(it, "id"), "deepseek")) return it;
+    return NULL;
+}
+static void t_board_phone_voice(void)
+{
+    CASE("机身与 App 共用 DeepSeek 音色、语音 Key、唤醒与连续对话；切换事件双向同步");
+    fresh("board-phone-voice"); g_now = T0; HOST.deepseek_speech_only = true; kapi_voice_migrate();
+    kp_keys_backend(&KVB);
+    CHECK(pair("voice-sync-013"), "配对 1.3");
+    cJSON *o = NULL, *it;
+    CHECK(J13("GET", "/api/v1/capabilities", NULL, &o) == 200 &&
+          cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "features"), "realtime")), "只启用实际支持的语音能力");
+    cJSON_Delete(o);
+    /* Use model-layer persistence so no assumptions about ai.json serialization. */
+    ai_cfg_t *ai = calloc(1, sizeof *ai);
+    if (ai) {
+        ai_cfg_defaults(ai);
+        ai_prov_t p = {0};
+        for (int q = 0; q < AI_PRESET_N; q++) if (!strcmp(AI_PRESETS[q].id, "deepseek")) ai_cfg_apply_preset(&p, &AI_PRESETS[q]);
+        snprintf(p.key, sizeof p.key, "%s", "test-inherited-chat-key");
+        int k = ai_cfg_upsert(ai, &p, 42);
+        CHECK(k >= 0, "准备官方模型假数据");
+        if (k >= 0) snprintf(ai->def_id, sizeof ai->def_id, "%s", ai->p[k].id);
+        char *text = ai_cfg_to_json(ai);
+        CHECK(text != NULL, "准备官方模型已持久化");
+        if (text) { wr("ai.json", text); free(text); }
+        memset(ai, 0, sizeof *ai); free(ai);
+    }
+    CHECK(J13("GET", "/api/v1/providers", NULL, &o) == 200, "App 可读取供应商");
+    it = speech_row(o, "tts");
+    CHECK(seq(sget(it, "voice"), "stella") && seq(sget(it, "keyFrom"), "llm:deepseek") &&
+          cJSON_IsFalse(cJSON_GetObjectItem(it, "hasKey")) && seq(sget(it, "keyMask"), ""), "继承 Key 不伪装成独立设置或显示掩码");
+    cJSON_Delete(o);
+
+    uint32_t from = kapi_seq();
+    CHECK(J13("PUT", "/api/v1/providers/tts/deepseek", "{\"voice\":\"tide\"}", NULL) == 200, "App 改为 Tide");
+    CHECK(kapi_local_deepseek_speech(KP_ASR, NULL, "test-explicit-asr-key"), "机身保存识别 Key");
+    CHECK(J13("GET", "/api/v1/providers", NULL, &o) == 200 &&
+          seq(sget(speech_row(o, "tts"), "voice"), "tide") &&
+          cJSON_IsTrue(cJSON_GetObjectItem(speech_row(o, "asr"), "hasKey")), "机身只改目标字段，Tide 不被旧表单覆盖");
+    cJSON_Delete(o);
+    CHECK(has_event(from, "providers.changed", "source", "app") && has_event(from, "providers.changed", "source", "device"), "两边事件均可读回");
+    CHECK(kapi_local_deepseek_speech(KP_TTS, "stella", "test-explicit-tts-key"), "机身更改音色与单独 Key");
+    CHECK(J13("GET", "/api/v1/providers", NULL, &o) == 200, "App 读回机身修改");
+    it = speech_row(o, "tts");
+    char *json = cJSON_PrintUnformatted(o);
+    CHECK(seq(sget(it, "voice"), "stella") && cJSON_IsTrue(cJSON_GetObjectItem(it, "hasKey")) &&
+          json && !strstr(json, "test-explicit") && !strstr(json,"test-inherited"), "只出掩码、永不回传原 Key");
+    free(json); cJSON_Delete(o);
+    CHECK(!kapi_local_deepseek_speech(KP_TTS, "nova", "unwanted") &&
+          !kapi_local_deepseek_speech(KP_TTS, "tide", "invalid key"), "旧音色和无效 Key 原子拒绝");
+    kfs_fail_match = "speech.json";
+    CHECK(!kapi_local_deepseek_speech(KP_TTS, "tide", "test-would-not-save"), "文件失败拒绝整个保存");
+    cJSON *patch = cJSON_CreateObject();
+    cJSON_AddStringToObject(patch, "voice", "tide");
+    cJSON_AddItemToObject(patch, "key", kc_seal(g_client_seal, "test-phone-tts-key"));
+    char *body = cJSON_PrintUnformatted(patch); cJSON_Delete(patch);
+    CHECK(J13("PUT", "/api/v1/providers/tts/deepseek", body, NULL) == 507, "带密封 Key 的手机保存适用同一失败规则");
+    kfs_fail_match = NULL;
+    char key[200];
+    CHECK(kp_key_get(KP_TTS, "deepseek", key, sizeof key) && !strcmp(key, "test-explicit-tts-key"), "保存失败后旧 Key 不丢");
+    memset(key, 0, sizeof key);
+    CHECK(J13("PUT", "/api/v1/providers/tts/deepseek", body, NULL) == 200, "手机密封语音 Key 与音色成功写入");
+    free(body);
+    CHECK(kp_key_get(KP_TTS, "deepseek", key, sizeof key) && !strcmp(key, "test-phone-tts-key"), "机身读回手机新 Key");
+    memset(key, 0, sizeof key);
+    CHECK(kapi_local_deepseek_speech(KP_TTS, "stella", NULL), "机身只改音色不动手机新 Key");
+    CHECK(kapi_local_deepseek_speech(KP_TTS, NULL, "") && !kp_key_has(KP_TTS, "deepseek"), "机身清除仅单独 TTS Key");
+    CHECK(J13("GET", "/api/v1/providers", NULL, &o) == 200 &&
+          seq(sget(speech_row(o, "tts"), "voice"), "stella") &&
+          seq(sget(speech_row(o, "tts"), "keyFrom"), "llm:deepseek") &&
+          cJSON_IsTrue(cJSON_GetObjectItem(speech_row(o, "asr"), "hasKey")), "不改音色、对话 Key 或 ASR Key");
+    cJSON_Delete(o);
+    from = kapi_seq();
+    CHECK(kapi_internal("PATCH", "/api/v1/settings/voice", NULL, "{\"continuous\":false}", NULL) == 200 &&
+          J13("GET", "/api/v1/settings/voice", NULL, &o) == 200 &&
+          cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(o, "values"), "continuous")) && g_i32("v_cont", -1) == 0,
+          "机身连续对话从 App 读回并已落盘");
+    cJSON_Delete(o);
+    CHECK(has_event(from, "settings.changed", "source", "device"), "设备设置变更事件");
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"voice\":{\"wake\":true},\"ai\":{\"ctxBudget\":12000,\"maxTokens\":512,\"useMemory\":true}}", NULL) == 200 &&
+          g_ext.v_wake && g_set.max_tokens == 512 && g_set.ctx_budget == 12000 && g_set.ltm_on, "App 写入唤醒与 AI 高级立即到宿主");
+    CHECK(J13("PATCH", "/api/v1/settings", "{\"voice\":{\"mode\":\"realtime\"}}", NULL) == 400, "不接受设备不支持的实时模式");
+    from = kapi_seq();
+    kapi_local_llm_saved();
+    CHECK(has_event(from, "providers.changed", "kind", "llm"), "机身保存模型时 App 更新列表");
+    HOST.deepseek_speech_only = false;
+}
+
 /* ====================================================================== 气泡 */
 static int64_t B_now; static int B_quiet; static int B_shows, B_hides;
 static int64_t b_now(void) { return B_now; }
@@ -650,7 +747,7 @@ int main(void)
 {
     tz("CST-8"); srand(42);
     if (system("mkdir -p build-host/r42")) {}
-    t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_bubble(); t_env();
+    t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_board_phone_voice(); t_bubble(); t_env();
     printf("r4.2 验收：通过 %d 项，失败 %d 项\n", passes, fails);
     return fails ? 1 : 0;
 }

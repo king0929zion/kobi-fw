@@ -93,7 +93,14 @@ static void r42_init(void)
 
 static void sp_mirror_active(void);   /* r4.3.2，kapi_r432.inc */
 /* ---------- 语音供应商配置（/data/speech.json） ---------- */
-static void sp_load(kp_speech_t *s) { char p[256]; char *j = kfs_read(dpath(p, sizeof p, "speech.json"), 16 * 1024, NULL, NULL); kp_speech_from_json(s, j); free(j); }
+static bool sp_load(kp_speech_t *s)
+{
+    char p[256]; kfs_err_t e;
+    char *j = kfs_read_valid(dpath(p, sizeof p, "speech.json"), 16 * 1024, kfs_json_valid, NULL, &e, NULL);
+    bool parsed = kp_speech_from_json(s, j);
+    free(j);
+    return parsed || e == KFS_NOTFOUND;
+}
 static bool sp_store(const kp_speech_t *s) { char p[256]; char *j = kp_speech_to_json(s); bool ok = j && kfs_write_str(dpath(p, sizeof p, "speech.json"), j) == KFS_OK; free(j); return ok; }
 static const char *const ASR_ID[] = {"dashscope", "openai", "volc", "deepseek"};
 static cJSON *prov_llm_view(ai_cfg_t *c)
@@ -133,7 +140,9 @@ static cJSON *prov_speech_view(int kind, const kp_speech_t *s, const ai_cfg_t *a
         cJSON_AddStringToObject(x, "model", i == 0 ? (kind == KP_ASR ? H->ext->v_stt : H->ext->v_tts) : c->model);   /* r4.3.2：dashscope 实际用的是 voice.sttModel / ttsModel */
         if (kind == KP_TTS) cJSON_AddStringToObject(x, "voice", i == 0 ? H->ext->v_voice : c->voice);
         if (i == 2) cJSON_AddStringToObject(x, "appId", c->app_id);
-        cJSON_AddBoolToObject(x, "hasKey", key[0] != 0); kp_mask(key, m, sizeof m); cJSON_AddStringToObject(x, "keyMask", m);
+        /* DeepSeek separates explicit credentials from inheritance. Keep DashScope’s older compatibility view. */
+        bool visible_key = key[0] && (i != KP_DEEPSEEK || !kf[0]);
+        cJSON_AddBoolToObject(x, "hasKey", visible_key); kp_mask(visible_key ? key : NULL, m, sizeof m); cJSON_AddStringToObject(x, "keyMask", m);
         if (kf[0]) cJSON_AddStringToObject(x, "keyFrom", kf); else cJSON_AddNullToObject(x, "keyFrom");
         cJSON_AddBoolToObject(x, "ready", ready); cJSON_AddBoolToObject(x, "streaming", P[i].streaming);
         memset(key, 0, sizeof key);
@@ -166,11 +175,53 @@ static cJSON *prov_view(void)
 }
 static bool url_ok(const cJSON *v) { return cJSON_IsString(v) && (!strncmp(v->valuestring, "http://", 7) || !strncmp(v->valuestring, "https://", 8)) && strlen(v->valuestring) <= 159 && !strpbrk(v->valuestring, " \t\r\n"); }
 static bool str_len(const cJSON *v, size_t lo, size_t hi) { return cJSON_IsString(v) && strlen(v->valuestring) >= lo && strlen(v->valuestring) <= hi && !strpbrk(v->valuestring, "\r\n"); }
+static void emit_prov_changed(const char *kind, const char *source)
+{
+    cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "kind", kind); cJSON_AddStringToObject(d, "source", source);
+    kapi_emit("providers.changed", d);
+}
 static void prov_changed(const char *kind)
 {
-    cJSON *d = cJSON_CreateObject(); cJSON_AddStringToObject(d, "kind", kind); cJSON_AddStringToObject(d, "source", s_internal ? "ai" : "app"); kapi_emit("providers.changed", d);
-    if (H->changed) H->changed("ai");
-    kapi_voice_recheck();   /* r4.3.2 */
+    emit_prov_changed(kind, s_internal ? "ai" : "app");
+    if (H->changed) H->changed(!strcmp(kind, "llm") ? "ai" : "speech");
+    kapi_voice_recheck();
+}
+void kapi_local_llm_saved(void)
+{
+    if (!H || !s_snap) return;
+    emit_prov_changed("llm", "device");
+    kapi_voice_recheck();
+}
+static bool deepseek_voice_ok(const char *v) { return v && (!strcmp(v, "stella") || !strcmp(v, "tide")); }
+static bool store_deepseek_speech(int kind, const char *voice, const char *key)
+{
+    /* Load at commit, not when the editor opens. Never re-save another provider's stale draft. */
+    kp_speech_t *s = malloc(sizeof *s);
+    if (!s) return false;
+    if (!sp_load(s)) { free(s); return false; }
+    char previous[200] = "";
+    bool had_key = key && kp_key_get(kind, "deepseek", previous, sizeof previous);
+    bool ok = !key || kp_key_set(kind, "deepseek", key);
+    if (ok && voice && (strcmp(s->t[KP_DEEPSEEK].voice, voice) || !s->t_saved[KP_DEEPSEEK])) {
+        cpy(s->t[KP_DEEPSEEK].voice, sizeof s->t[KP_DEEPSEEK].voice, voice);
+        s->t_saved[KP_DEEPSEEK] = true;
+        ok = sp_store(s);
+    }
+    if (!ok && key) kp_key_set(kind, "deepseek", had_key ? previous : NULL);
+    memset(previous, 0, sizeof previous); free(s);
+    return ok;
+}
+bool kapi_local_deepseek_speech(int kind, const char *voice, const char *key)
+{
+    if (!H || !s_snap || (kind != KP_ASR && kind != KP_TTS)) return false;
+    if (voice && (kind != KP_TTS || !deepseek_voice_ok(voice))) return false;
+    if (key && (strlen(key) > 199 || strpbrk(key, " \t\r\n"))) return false;
+    if (!voice && !key) return true;
+    if (!store_deepseek_speech(kind, voice, key)) return false;
+    emit_prov_changed(kind == KP_ASR ? "asr" : "tts", "device");
+    if (H->changed) H->changed("speech");
+    kapi_voice_recheck();
+    return true;
 }
 #define NEEDB(m) do { if (!M(rq, m)) { err(rs, 405, "method_not_allowed", "方法不对", NULL); return true; } } while (0)
 static bool r42_put_llm(const char *id, const kapi_req_t *rq, kapi_resp_t *rs, const uint8_t *SK)
@@ -222,10 +273,15 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
     if (H->deepseek_speech_only && i >= 0 && i != KP_DEEPSEEK && !M(rq,"DELETE")) { err(rs, 400, "unsupported", "仅支持 DeepSeek", NULL); return true; }
     if (i < 0) { err(rs, 404, "not_found", "没有这个语音服务商", NULL); return true; }
     kp_speech_t *s = malloc(sizeof *s); if (!s) { err(rs, 500, "internal", "内存不足", NULL); return true; }
-    sp_load(s);
+    if (!sp_load(s)) { free(s); err(rs, 507, "storage_readonly", "语音配置无法读取，已保留原档", NULL); return true; }
     bool *saved = kind == KP_ASR ? &s->a_saved[i] : &s->t_saved[i]; kp_speech_cfg_t *c = kind == KP_ASR ? &s->a[i] : &s->t[i];
     int *act = kind == KP_ASR ? &H->ext->asr_prov : &H->ext->tts_prov;
     if (M(rq, "DELETE")) {
+        if (H->deepseek_speech_only && i == KP_DEEPSEEK) {
+            free(s);
+            if (!store_deepseek_speech(kind, NULL, "")) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
+            prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
+        }
         if (i == 0 || i == KP_DEEPSEEK) { kp_key_set(kind, id, NULL); }   /* dashscope 只删自己的 Key（之后沿用通义千问的 Key） */
         else if (!*saved) { free(s); err(rs, 404, "not_found", "没有保存这个语音服务商", NULL); return true; }
         else { *saved = false; kp_key_set(kind, id, NULL); const kp_speech_preset_t *P = kind == KP_ASR ? KP_ASR_PRESETS : KP_TTS_PRESETS;
@@ -256,7 +312,7 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
         if (kind != KP_TTS) { ok = false; ferr(&e, 400, "bad_value", "voice", "只有 TTS"); }
         else if (i == 0) { ok = false; for (int j = 0; j < 6; j++) if (cJSON_IsString(vo) && !strcmp(vo->valuestring, TTS_V[j])) ok = true;
             if (!ok) ferr(&e, 400, "bad_value", "voice", "dashscope 音色见 capabilities.enums voice.ttsVoice"); else { cpy(H->ext->v_voice, sizeof H->ext->v_voice, vo->valuestring); ds_ext = true; } }
-        else { ok = str_len(vo, 1, 63) && (i != KP_DEEPSEEK || !strcmp(vo->valuestring,"stella") || !strcmp(vo->valuestring,"tide")); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63"); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
+        else { ok = str_len(vo, 1, 63) && (i != KP_DEEPSEEK || deepseek_voice_ok(vo->valuestring)); if (!ok) ferr(&e, 400, "bad_value", "voice", "1..63"); else cpy(c->voice, sizeof c->voice, vo->valuestring); }
     }
     if (ok && ap) { ok = i == 2 && str_len(ap, 1, 32); if (!ok) ferr(&e, 400, "bad_value", "appId", "1..32（只有火山引擎）"); else cpy(c->app_id, sizeof c->app_id, ap->valuestring); }
     if (ok && ky) {
@@ -264,8 +320,18 @@ static bool r42_put_speech(int kind, const char *id, const kapi_req_t *rq, kapi_
         else { k2 = s_internal ? NULL : kc_unseal(SK, ky); ok = k2 && strlen(k2) >= 1 && strlen(k2) <= 199 && !strpbrk(k2, " \t\r\n");
             if (!ok) { ferr(&e, 400, "bad_value", "key", k2 ? "1..199 字符，无空白" : "解密失败（ks1）"); if (k2) { memset(k2, 0, strlen(k2)); free(k2); k2 = NULL; } } }
     }
+    bool update_voice = vo != NULL;
     cJSON_Delete(b);
     if (!ok) { memcpy(H->ext->v_stt, o_stt, sizeof o_stt); memcpy(H->ext->v_tts, o_tts, sizeof o_tts); memcpy(H->ext->v_voice, o_vo, sizeof o_vo); free(s); rs_err(rs, &e, NULL); return true; }
+    if (H->deepseek_speech_only && i == KP_DEEPSEEK) {
+        char voice[sizeof c->voice];
+        if (update_voice) cpy(voice, sizeof voice, c->voice);
+        free(s);
+        bool sv = store_deepseek_speech(kind, update_voice ? voice : NULL, kdel ? "" : k2);
+        if (k2) { memset(k2, 0, strlen(k2)); free(k2); }
+        if (!sv) { err(rs, 507, "storage_readonly", "写入失败", NULL); return true; }
+        prov_changed(kind == KP_ASR ? "asr" : "tts"); rs_json(rs, 200, prov_view()); return true;
+    }
     *saved = true;
     bool sv = sp_store(s);
     if (sv && k2) sv = kp_key_set(kind, id, k2);

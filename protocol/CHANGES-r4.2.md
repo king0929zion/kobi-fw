@@ -93,6 +93,7 @@
 ```
 - `items` 只列已保存的；`presets` 列全部可选预设（LLM 11 个：deepseek、qwen、moonshot、zhipu、doubao、siliconflow、openrouter、openai、anthropic、gemini、custom；ASR：dashscope、openai、volc；TTS：dashscope、openai、volc）。
 - **Key 永不以明文返回**：`hasKey` + `keyMask`（前 3 + `…` + 后 4；Key 短于 10 字符时只给 `"…"`）。
+- DeepSeek 语音提供者在继承官方对话 Key 时返回 `keyFrom:"llm:deepseek"`、`hasKey:false` 和空 `keyMask`；`ready` 仍表示实际可用。单独填写后才显示独立 Key 的掩码。DashScope 旧返回值不变。
 - `kind`：`openai`（兼容）/ `anthropic` / `gemini`。
 - `tools`：`auto|on|off`（用户设置）；`toolsEffective`：`native|fallback|off`（`auto` 时设备是否已因模型不支持而降级为文本协议）。
 - `keyFrom`：语音供应商 dashscope 没有单独 Key 时沿用 `llm:qwen` 的 Key（r4 行为）。

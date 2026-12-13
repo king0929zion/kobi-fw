@@ -195,7 +195,7 @@ static void render(void)
     if (s_tag) {
         extern const char *ai_voice_hint(void);
         const char *vh = ai_voice_hint();
-        lv_label_set_text(s_tag, vh ? vh : kobi_settings_ai_ready(&g_set) ? "" : "AI 未配置 · 请在设置 › AI 服务中填写");
+        lv_label_set_text(s_tag, vh ? vh : kobi_settings_ai_ready(&g_set) ? "" : "AI 未配置 · 请在设置 › AI 与语音中填写");
     }
 }
 /* 06：流式增量合并刷新 —— 只改当前气泡文字（约 80 ms 一次），不重建 40 条历史；用户上翻时不抢滚动位置 */
@@ -216,11 +216,6 @@ static void live_update(void)
 }
 
 /* ================= TTS ================= */
-static bool voice_cfg(bool tts, hal_ai_cfg_t *c)
-{
-    kui_ai_load();
-    return ai_voice_resolve(&g_ai, tts ? &g_ai.tts : &g_ai.stt, c->base, sizeof c->base, c->key, sizeof c->key, c->model, sizeof c->model);
-}
 extern kv_err_t kvui_say(const char *text);
 static void tts_stop_all(void)
 {
@@ -484,7 +479,7 @@ extern bool kvui_ready(void);
 extern bool kvui_available(void);
 extern kv_err_t kvui_start(bool ptt);
 static bool s_vptt;               /* 本次是按住说话 */
-static struct { bool on, cancel; uint32_t t0; lv_point_t start; } REC;
+static struct { bool on, cancel; lv_point_t start; } REC;
 static float s_vlevel;
 static int s_vuser = -1;          /* 实时模式：用户话语占位气泡下标 */
 static const kui_page_def_t *s_vpage;   /* 函数调用要打开的页面：本轮回答结束后再打开 */
@@ -667,57 +662,21 @@ static void play_cb(lv_event_t *e)
     }
 }
 
-/* 按住说话：松开发送，上滑取消；09：启动失败立即结束本次按压，不上传；第 3 节：15 秒上限即结束并提示 */
-static void stt_edit_done(const char *t, void *ud) { (void)ud; if (t && *t) ask(t, true); }
-static vp_t s_vp;
-static uint32_t s_stt_seq;
-static void stt_cb(const char *text, const char *err, void *ud)
-{
-    if ((uint32_t)(uintptr_t)ud != s_stt_seq) return;   /* 旧识别结果：丢弃 */
-    s_listen[0] = 0;
-    if (err || !text || !*text) {
-        ST = S_IDLE;
-        kui_toast(err ? err : "没有听清，请再说一次");
-        render();
-        return;
-    }
-    if (!g_ai.stt.stream) { ST = S_IDLE; render(); kui_keyboard_open("确认识别结果", text, false, stt_edit_done, NULL); return; }   /* 「自动发送」（识别后自动发送）关闭：先确认再发送 */
-    ask(text, true);
-}
+/* 按住说话：仅使用设置页中的同一条语音管线。上滑或系统取消不发送。 */
 static void rec_finish(bool cancel)
 {
     REC.on = false;
-    if (s_vptt) {   /* r4：按住说话松开 = 本句结束；上滑松开 = 取消 */
-        s_vptt = false;
-        lv_obj_set_style_bg_color(s_mic, T.primary, 0); lv_obj_set_style_radius(s_mic, 19, 0);
-        lv_label_set_text(s_mic_l, ""); lv_obj_remove_flag(s_mic_ic, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_wave, LV_OBJ_FLAG_HIDDEN);
-        if (cancel) kv_interrupt(); else kv_ptt_release();
-        return;
-    }
-    lv_obj_set_style_bg_color(s_mic, T.primary, 0);
-    lv_obj_set_style_radius(s_mic, 19, 0);
-    lv_label_set_text(s_mic_l, "");
-    lv_obj_remove_flag(s_mic_ic, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_wave, LV_OBJ_FLAG_HIDDEN);
-    vp_act_t act = vp_release(&s_vp, cancel, lv_tick_get());
-    if (act == VP_ACT_NONE) { ST = s_req >= 0 ? S_REPLY : S_IDLE; render(); return; }
-    if (act == VP_ACT_CANCEL) { hal_rec_cancel(); ST = s_req >= 0 ? S_REPLY : S_IDLE; render(); return; }
-    hal_rec_stop();
-    if (!kobi_settings_ai_ready(&g_set)) { hal_rec_cancel(); ST = S_IDLE; ask("（语音）", true); return; }
-    ST = S_THINK;
-    snprintf(s_listen, sizeof s_listen, "识别中…");
-    render();
-    hal_ai_cfg_t cfg;
-    if (!voice_cfg(false, &cfg)) { hal_rec_cancel(); s_listen[0] = 0; ST = S_IDLE; kui_toast("STT 未配置：设置 › AI 服务 › 语音服务"); render(); return; }
-    hal_stt_async(&cfg, stt_lang_code(g_set.lang), stt_cb, (void *)(uintptr_t)(++s_stt_seq));   /* 识别语言跟随设置 */
+    s_vptt = false;
+    lv_obj_set_style_bg_color(s_mic, T.primary, 0); lv_obj_set_style_radius(s_mic, 19, 0);
+    lv_label_set_text(s_mic_l, ""); lv_obj_remove_flag(s_mic_ic, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_wave, LV_OBJ_FLAG_HIDDEN);
+    if (cancel) kv_interrupt(); else kv_ptt_release();
 }
 static void wave_tick(lv_timer_t *t)
 {
     (void)t;
     bool handsfree=!REC.on && s_vst==KV_ST_LISTENING;
     if ((!REC.on && !handsfree) || !s_wave) return;
-    if (REC.on && !s_vptt && (vp_tick(&s_vp, lv_tick_get()) || hal_rec_limit_hit())) { kui_toast("已到 15 秒上限，已结束录音"); rec_finish(false); return; }
-    float lv = (handsfree || s_vptt) ? s_vlevel : hal_rec_level();
+    float lv = s_vlevel;
     uint32_t now = lv_tick_get();
     for (int i = 0; i < 14; i++) {
         float h = 5 + fabsf(sinf(now / 160.f + i * .8f)) * 16 * (.35f + .65f * lv) * kui_rnd(.6f, 1);
@@ -741,7 +700,7 @@ static void voice_nocfg_toast(void)
     static char t[128];
     if (!kvui_available()) { kui_toast("语音模块没有启动（内存不足），请回传串口日志"); return; }
     const char *m = kvui_missing();
-    snprintf(t, sizeof t, "语音未配置：缺%s · 在手机 App 或 设置 › AI 服务 › 语音服务 填写", m ? kp_voice_missing_text(m) : "语音服务");
+    snprintf(t, sizeof t, "语音未配置：缺%s · 在手机 App 或 设置 › AI 与语音 › 语音 填写", m ? kp_voice_missing_text(m) : "语音服务");
     kui_toast(t);
 }
 void ai_voice_err_text(int err, char *out, size_t cap)
@@ -763,13 +722,18 @@ void ai_start_wake_capture(void)
 static void mic_ev(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
-    lv_point_t p; lv_indev_get_point(lv_indev_active(), &p);
+    lv_point_t p = {0};
+    if (c == LV_EVENT_PRESSED || c == LV_EVENT_PRESSING) {
+        lv_indev_t *in = lv_indev_active();
+        if (!in) { if (REC.on) rec_finish(true); return; }
+        lv_indev_get_point(in, &p);
+    }
     if (c == LV_EVENT_PRESSED && kvui_available() && kvui_ready()) {   /* r4：语音已配置 → 流式识别的按住说话 */
         if (kv_busy()) { kv_interrupt(); return; }
         cut_gen(); tts_stop_all();
         kv_err_t r = kvui_start(true);
         if (r) { v_err_now(r); return; }
-        s_vptt = true; REC.on = true; REC.cancel = false; REC.t0 = lv_tick_get(); REC.start = p;
+        s_vptt = true; REC.on = true; REC.cancel = false; REC.start = p;
         lv_obj_set_style_radius(s_mic, 12, 0);
         lv_obj_add_flag(s_mic_ic, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_wave, LV_OBJ_FLAG_HIDDEN);
@@ -777,20 +741,8 @@ static void mic_ev(lv_event_t *e)
         return;
     }
     if (c == LV_EVENT_PRESSED) {
-        /* 旧的「整段录音 → STT」路径只在旧 STT 已配置时使用；都没配 → 明确说缺什么，不去开麦克风 */
-        hal_ai_cfg_t lc;
-        if (!voice_cfg(false, &lc)) { memset(&lc, 0, sizeof lc); REC.on = false; voice_nocfg_toast(); return; }
-        memset(&lc, 0, sizeof lc);
-        tts_stop_all();
-        bool ok = hal_rec_start();
-        vp_press(&s_vp, ok, lv_tick_get());
-        if (!ok) { kui_toast(mic_fail_text()); REC.on = false; return; }   /* 启动失败：本次按压直接结束 */
-        REC.on = true; REC.cancel = false; REC.t0 = lv_tick_get(); REC.start = p;
-        ST = S_LISTEN; s_listen[0] = 0;
-        lv_obj_set_style_radius(s_mic, 12, 0);
-        lv_obj_add_flag(s_mic_ic, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_wave, LV_OBJ_FLAG_HIDDEN);
-        render();
+        /* A Key/endpoint hidden in an old backup must not silently receive microphone data. */
+        voice_nocfg_toast();
     } else if (c == LV_EVENT_PRESSING && REC.on) {
         bool cc = (p.y - REC.start.y) < -46;
         if (cc != REC.cancel) {
@@ -799,7 +751,7 @@ static void mic_ev(lv_event_t *e)
             lv_label_set_text(s_mic_l, cc ? "松开取消" : "");
         }
     } else if ((c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) && REC.on) {
-        rec_finish(REC.cancel);
+        rec_finish(REC.cancel || c == LV_EVENT_PRESS_LOST);
     }
 }
 /* 第 4 节：页面不可见或熄屏时暂停动画与波形定时器 */
@@ -898,8 +850,9 @@ void ai_font_changed(void) { if (s_visible) render(); }
 static void destroy(void)
 {
     s_visible = false;
-    if (!s_vrebuild && kv_busy()) { if (s_vptt) { s_vptt = false; REC.on = false; } kv_stop(); }   /* 离开 AI 页结束语音会话；工具切换主题的重建除外 */
-    if (REC.on) { hal_rec_cancel(); REC.on = false; vp_release(&s_vp, true, lv_tick_get()); }
+    if (!s_vrebuild && kv_busy()) kv_stop();   /* 离开 AI 页结束语音会话；工具切换主题的重建除外 */
+    else if (REC.on) kv_interrupt();         /* 重建打断的手势没有松开事件 */
+    REC.on = false; s_vptt = false;
     if (s_flush) { lv_timer_delete(s_flush); s_flush = NULL; }
     s_partial = s_live = NULL;
     kui_anim_visibility(false);

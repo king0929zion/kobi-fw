@@ -181,6 +181,11 @@ const char *kapi_event_at(uint32_t seq);                 /* 单条事件 JSON（
 void kapi_emit(const char *type, cJSON *data);           /* 接管 data */
 /* 设备侧任何设置保存后调用（kui_settings_save 等）：与上次快照比较，推 settings.changed（source=device|voice） */
 void kapi_sync(const char *source);
+/* Local UI thread only: changes share the App's settings and provider records.
+ * voice/key NULL = keep; key "" clears only the explicit key, never the inherited LLM key. */
+bool kapi_local_deepseek_speech(int kind, const char *voice, const char *key);
+void kapi_local_llm_saved(void);
+
 /* 设备侧改了某集合（便签、日程页保存）：重新扫描并推 *.changed */
 void kapi_touch(const char *coll);
 /* 每秒调用：闹钟到点、定时勿扰 */

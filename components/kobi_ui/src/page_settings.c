@@ -10,67 +10,116 @@
 
 extern void nav_back_cb(lv_event_t *e);
 
-/* ---------- Bento 卡片 ---------- */
-static void bcard(lv_obj_t *grid, const char *icon, const char *name, char c, const kui_page_def_t *pg, int w, int h)
+/* The phone groups these in Device / Reminders / System; Kobi lists the same
+ * device-owned destinations, without Android permissions or phone preferences. */
+static const char *st(const char *zh, const char *en) { return g_set.ui_lang == 1 ? en : zh; }
+static void settings_open(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
+static void settings_link(lv_obj_t *parent, const char *icon, const char *name, const kui_page_def_t *page)
 {
-    lv_color_t bg, fg;
-    switch (c) {
-    case 'p': bg = T.primary_c; fg = T.on_primary_c; break;
-    case 's': bg = T.secondary_c; fg = T.on_secondary_c; break;
-    case 't': bg = T.tertiary_c; fg = T.on_tertiary_c; break;
-    case 'a': bg = T.apricot_c; fg = T.on_apricot_c; break;
-    case 'r': bg = T.rose_c; fg = T.on_rose_c; break;
-    default: bg = T.sc_high; fg = T.on_surface; break;
-    }
-    lv_obj_t *b = kui_obj(grid);
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(b, w, h);
-    lv_obj_set_style_radius(b, 20, 0);
-    lv_obj_set_style_radius(b, 12, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(b, bg, 0);
-    lv_obj_set_style_bg_color(b, lv_color_mix(fg, bg, 20), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_left(b, 12, 0); lv_obj_set_style_pad_right(b, 12, 0);
-    lv_obj_set_style_pad_top(b, 11, 0); lv_obj_set_style_pad_bottom(b, 10, 0);
-    lv_obj_t *ic = kui_icon(b, icon, 20, fg);
-    lv_obj_t *nm = kui_label(b, name, &kobi_font_b12, fg);
-    if (h < 64) {   /* 扁卡：图标与名字同一行 */
-        lv_obj_align(ic, LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_align(nm, LV_ALIGN_LEFT_MID, 28, 0);
-    } else {
-        lv_obj_align(ic, LV_ALIGN_TOP_LEFT, 0, 0);
-        lv_obj_align(nm, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    }
-    lv_obj_set_user_data(b, (void *)pg);
+    kui_row(parent, icon, name, NULL, true, settings_open, (void *)page);
 }
-static void bcard_click(lv_event_t *e)
-{
-    lv_obj_t *t = lv_event_get_target(e);
-    while (t && !lv_obj_get_user_data(t)) t = lv_obj_get_parent(t);
-    if (t) nav_go((const kui_page_def_t *)lv_obj_get_user_data(t), NULL, VIA_SUB);
-}
-static lv_obj_t *bento(lv_obj_t *root)
-{
-    lv_obj_t *g = kui_obj(root);
-    lv_obj_set_pos(g, 12, 46); lv_obj_set_size(g, 296, 240 - 46 - 12);
-    lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(g, 8, 0); lv_obj_set_style_pad_row(g, 8, 0);
-    lv_obj_add_flag(g, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(g, bcard_click, LV_EVENT_CLICKED, NULL);
-    return g;
-}
-#define BC(g, i, n, c, p, w, h) do { bcard(g, i, n, c, p, w, h); lv_obj_add_flag(lv_obj_get_child(g, -1), LV_OBJ_FLAG_EVENT_BUBBLE); } while (0)
+
+static void time_create(lv_obj_t *root, void *p);
+static void time_destroy(void);
+const kui_page_def_t PAGE_CLOCKSETTINGS = {"settingClock", time_create, time_destroy, false};
 
 static void main_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, "设置", NULL);
-    static const char *const I[] = {"kobi", "sparkle", "globe", "display", "storage", "info"};
-    static const char *const N[] = {"个性化", "AI 服务", "网络与连接", "显示与声音", "存储空间", "关于设备"};
-    const kui_page_def_t *const P[] = {&PAGE_PERSONAL, &PAGE_AISVC, &PAGE_NETWORK, &PAGE_DISPLAY, &PAGE_STORAGE, &PAGE_ABOUT};
-    kui_bento(root, I, N, "pstarn", P, 6, 2, 3, true, 0, false);
+    kui_bar(root, st("设置", "Settings"), NULL);
+    lv_obj_t *b = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(b, 12, 0);
+    lv_obj_set_style_pad_row(b, 7, 0);
+    lv_obj_set_style_pad_bottom(b, 12, 0);
+    kui_sec(b, st("Kobi", "Kobi"));
+    lv_obj_t *l = kui_list(b);
+    settings_link(l, "sparkle", st("AI 与语音", "AI & voice"), &PAGE_AISVC);
+    settings_link(l, "kobi", st("个性化", "Personalization"), &PAGE_PERSONAL);
+    kui_list_done(l);
+    kui_sec(b, st("设备", "Device"));
+    l = kui_list(b);
+    settings_link(l, "globe", st("网络与连接", "Network & connectivity"), &PAGE_NETWORK);
+    settings_link(l, "display", st("显示与声音", "Display & sound"), &PAGE_DISPLAY);
+    settings_link(l, "clock", st("时间与提醒", "Time & reminders"), &PAGE_CLOCKSETTINGS);
+    settings_link(l, "sun", st("天气城市", "Weather city"), &PAGE_CITY);
+    kui_list_done(l);
+    kui_sec(b, st("系统", "System"));
+    l = kui_list(b);
+    settings_link(l, "update", st("固件升级", "Firmware update"), &PAGE_UPDATE);
+    settings_link(l, "storage", st("存储空间", "Storage"), &PAGE_STORAGE);
+    settings_link(l, "info", st("关于设备", "About device"), &PAGE_ABOUT);
+    kui_list_done(l);
 }
 const kui_page_def_t PAGE_SETTINGS = {"settings", main_create, NULL, false};
+
+static lv_obj_t *s_time;
+static void time_draw(void);
+typedef struct { const char *group, *field; bool *value; } time_toggle_t;
+static const time_toggle_t TIME_TOGGLES[] = {
+    {"clock", "showSeconds", &g_ext.show_sec}, {"clock", "showDate", &g_ext.show_date},
+    {"clock", "showWeekday", &g_ext.show_week}, {"clock", "ntp", &g_ext.ntp},
+    {"notify", "dnd", &g_set.dnd}, {"notify", "dndAllowAlarm", &g_set.dnd_alarm}
+};
+static void time_refresh(void *ud) { (void)ud; if (s_time && !strcmp(nav_top_id(), "settingClock")) time_draw(); }
+void kui_time_settings_changed(void) { if (s_time && !strcmp(nav_top_id(), "settingClock")) lv_async_call(time_refresh, NULL); }
+static void time_set(const char *group, const char *j)
+{
+    char path[48]; snprintf(path, sizeof path, "/api/v1/settings/%s", group);
+    if (kapi_internal("PATCH", path, NULL, j, NULL) != 200) {
+        kui_toast(st("未能保存", "Could not save"));
+        kui_time_settings_changed();
+    }
+}
+static void time_hour(int i)
+{
+    if (i == 0 || i == 1) time_set("clock", i ? "{\"hourFormat\":\"12\"}" : "{\"hourFormat\":\"24\"}");
+}
+static void time_sw(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= (int)(sizeof TIME_TOGGLES / sizeof TIME_TOGGLES[0])) return;
+    const time_toggle_t *t = &TIME_TOGGLES[i];
+    char b[48]; snprintf(b, sizeof b, "{\"%s\":%s}", t->field, *t->value ? "false" : "true");
+    time_set(t->group, b);
+}
+static void time_row(lv_obj_t *l, const char *text, int i)
+{
+    lv_obj_t *r = kui_row(l, NULL, text, NULL, false, NULL, NULL);
+    kui_switch(r, *TIME_TOGGLES[i].value, time_sw, (void *)(intptr_t)i);
+}
+static void time_draw(void)
+{
+    int y = lv_obj_get_scroll_y(s_time);
+    lv_obj_clean(s_time);
+    kui_sec(s_time, st("时钟", "Clock"));
+    static const char *const zh_hours[] = {"24 小时制", "12 小时制"}, *const en_hours[] = {"24-hour", "12-hour"};
+    kui_seg(s_time, g_set.ui_lang == 1 ? en_hours : zh_hours, NULL, 2, g_ext.hour12, 36, time_hour);
+    lv_obj_t *l = kui_list(s_time);
+    time_row(l, st("显示秒", "Show seconds"), 0);
+    time_row(l, st("显示日期", "Show date"), 1);
+    time_row(l, st("显示星期", "Show weekday"), 2);
+    time_row(l, st("网络校时", "Network time"), 3);
+    kui_list_done(l);
+    kui_sec(s_time, st("提醒", "Reminders"));
+    l = kui_list(s_time);
+    time_row(l, st("勿扰", "Do not disturb"), 4);
+    time_row(l, st("勿扰时允许闹钟", "Allow alarms in DND"), 5);
+    settings_link(l, "bell", st("闹钟", "Alarms"), &PAGE_ALARMS);
+    kui_list_done(l);
+    lv_obj_update_layout(s_time);
+    lv_obj_scroll_to_y(s_time, y, LV_ANIM_OFF);
+}
+static void time_create(lv_obj_t *root, void *p)
+{
+    (void)p;
+    kui_bar(root, st("时间与提醒", "Time & reminders"), NULL);
+    s_time = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(s_time, 12, 0);
+    lv_obj_set_style_pad_row(s_time, 7, 0);
+    lv_obj_set_style_pad_bottom(s_time, 12, 0);
+    time_draw();
+}
+static void time_destroy(void) { s_time = NULL; }
 
 /* ---------- 个性化 ---------- */
 extern const kui_page_def_t PAGE_KNAME, PAGE_PERSONA, PAGE_VOICE;
@@ -78,7 +127,7 @@ static void personal_create(lv_obj_t *root, void *p)
 {
     (void)p;
     kui_bar(root, "个性化", NULL);
-    static const char *const I[] = {"kobi", "badge", "mood", "wave"}, *const N[] = {"角色外观", "角色名称", "性格与语言", "语音音色"};
+    static const char *const I[] = {"kobi", "badge", "mood", "wave"}, *const N[] = {"角色外观", "角色名称", "性格与语言", "语音"};
     const kui_page_def_t *const P[] = {&PAGE_APPEARANCE, &PAGE_KNAME, &PAGE_PERSONA, &PAGE_VOICE};
     kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
     /* r3：第 5 张卡「角色装饰」在下方，页面可上下滑动（首屏保持原型的 2×2） */
@@ -330,39 +379,6 @@ static void persona_create(lv_obj_t *root, void *p)
 }
 static void persona_destroy(void) { s_pg = NULL; }
 const kui_page_def_t PAGE_PERSONA = {"persona", persona_create, persona_destroy, false};
-
-/* 语音音色：映射到 OpenAI TTS voice */
-static const char *VOICE_NAMES[] = {"软糯", "清亮", "温和", "元气"};
-static const char *VOICE_IDS[] = {"nova", "shimmer", "alloy", "coral"};
-static lv_obj_t *s_vlist;
-static void voice_draw(void);
-static void voice_pick(lv_event_t *e)
-{
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    g_set.voice = i; snprintf(g_set.tts_voice, sizeof g_set.tts_voice, "%s", VOICE_IDS[i]);
-    kui_settings_save(); voice_draw();
-}
-static void voice_done(bool ok, const char *m, void *ud) { (void)ud; if (!ok) kui_toast(m && *m ? m : "试听失败"); }
-static void voice_try(lv_event_t *e)
-{
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    hal_ai_cfg_t c; kui_ai_load();
-    if (!ai_voice_resolve(&g_ai, &g_ai.tts, c.base, sizeof c.base, c.key, sizeof c.key, c.model, sizeof c.model)) { kui_toast("请先在 AI 服务里配置 TTS"); return; }
-    char nm[48]; snprintf(nm, sizeof nm, "你好，我是%s。", g_set.kobi_name);
-    hal_tts_async(&c, VOICE_IDS[i], nm, kv_tts_rate(g_ext.tts_speed), voice_done, NULL);
-}
-static void voice_draw(void)
-{
-    lv_obj_clean(s_vlist);
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t *r = kui_row(s_vlist, g_set.voice == i ? "sel" : "unsel", VOICE_NAMES[i], VOICE_IDS[i], false, voice_pick, (void *)(intptr_t)i);
-        lv_obj_t *pb = kui_ibtn(r, "play", 18, IB_PLAIN, voice_try, (void *)(intptr_t)i);
-        lv_obj_set_size(pb, 32, 32);
-    }
-}
-static void voice_create(lv_obj_t *root, void *p) { (void)p; kui_bar(root, "语音音色", NULL); s_vlist = kui_scroll_body(root, 40); voice_draw(); }
-static void voice_destroy(void) { s_vlist = NULL; }
-const kui_page_def_t PAGE_VOICE = {"voice", voice_create, voice_destroy, false};
 
 /* ---------- 网络与连接 ---------- */
 static void network_create(lv_obj_t *root, void *p)
@@ -946,14 +962,12 @@ static void upd_draw(bool checking)
     }
     /* 更新源 */
     lv_obj_t *l = kui_list(s_ub); lv_obj_set_style_margin_top(l, 10, 0);
-    lv_obj_t *r = kui_row(l, "globe", def ? "更新源（默认 · 占位）" : "更新源（自定义）", NULL, false, upd_url, NULL);
+    lv_obj_t *r = kui_row(l, "globe", def ? "更新源（默认）" : "更新源（自定义）", NULL, false, upd_url, NULL);
     (void)r;
     kui_list_done(l);
     lv_obj_t *u = kui_label(s_ub, def ? KOBI_OTA_DEFAULT_URL : g_set.ota_url, F_BODY_S, T.on_surface_var);
     lv_obj_set_width(u, lv_pct(100)); lv_label_set_long_mode(u, LV_LABEL_LONG_WRAP); lv_obj_set_style_margin_top(u, 6, 0); lv_obj_set_style_pad_hor(u, 4, 0);
-    const char *note = def ? "· 默认源是私有仓库，设备无法匿名读取\n· 更新源待定，可改成自己的 https 地址\n"
-                             "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本"
-                           : "· 只认 RSA-3072 正式签名（过渡期也认开发签名）\n· 仅 HTTPS；板型、分区表不符或版本更旧一律拒绝\n· 新版本运行正常后才确认，失败自动回到旧版本\n· USB 烧录始终可用（见烧录说明）";
+    const char *note = "检查更新不会安装。下载前检查板型、版本和签名；新版本启动失败时自动回到旧版本。";
     lv_obj_t *n = kui_label(s_ub, note, F_BODY_M, T.on_surface_var);
     lv_obj_set_width(n, lv_pct(100)); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_line_space(n, 5, 0); lv_obj_set_style_margin_top(n, 8, 0); lv_obj_set_style_margin_bottom(n, 10, 0);

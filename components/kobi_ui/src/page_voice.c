@@ -74,19 +74,6 @@ void kvui_speech_load(kp_speech_t *sp)
     snprintf(sp->asr, sizeof sp->asr, "%s", kp_speech_id(KP_ASR, g_ext.asr_prov));
     snprintf(sp->tts, sizeof sp->tts, "%s", kp_speech_id(KP_TTS, g_ext.tts_prov));
 }
-static void vready_dirty(void);
-bool kvui_speech_save(const kp_speech_t *sp)
-{
-    char *j = kp_speech_to_json(sp); if (!j) return false;
-    bool ok = kui_save_file("speech.json", j); free(j);
-    int a = kp_speech_index(KP_ASR, sp->asr), t = kp_speech_index(KP_TTS, sp->tts);
-    if (a >= 0 && t >= 0 && (a != g_ext.asr_prov || t != g_ext.tts_prov)) {   /* 设备设置页选了别的服务商 → 写唯一真相并推给 App */
-        g_ext.asr_prov = a; g_ext.tts_prov = t; kapi_ext_save(&g_ext, kui_kv());
-        extern void kapi_sync(const char *src); kapi_sync("device");
-    }
-    vready_dirty(); kapi_voice_recheck();
-    return ok;
-}
 bool kvui_build_cfg(kv_config_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -300,28 +287,28 @@ bool ai_voice_tool(const char *name, const char *args, char *res, size_t cap)
 static lv_obj_t *s_body, *s_msg;
 static char s_msgtxt[96];
 static void vc_draw(void);
-static void mode_cb(int i) { g_kvset.mode = i ? KV_MODE_REALTIME : KV_MODE_PIPE; kvui_settings_save(); s_msgtxt[0] = 0; vc_draw(); }
-static void voice_pick(lv_event_t *e)
+static const char *txt(const char *zh, const char *en) { return kvui_lang() == 1 ? en : zh; }
+static bool bool_setting(const char *field, bool on)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (g_kvset.mode == KV_MODE_REALTIME) snprintf(g_kvset.rt_voice, sizeof g_kvset.rt_voice, "%s", KV_RT_VOICES[i].id);
-    else snprintf(g_kvset.tts_voice, sizeof g_kvset.tts_voice, "%s", KV_TTS_VOICES[i].id);
-    kvui_settings_save(); vc_draw();
+    char body[48];
+    snprintf(body, sizeof body, "{\"%s\":%s}", field, on ? "true" : "false");
+    return kapi_internal("PATCH", "/api/v1/settings/voice", NULL, body, NULL) == 200;
 }
-static void rtm_pick(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); snprintf(g_kvset.rt_model, sizeof g_kvset.rt_model, "%s", KV_RT_MODELS[i].id); kvui_settings_save(); vc_draw(); }
 static void wake_sw(lv_event_t *e)
 {
     (void)e;
-    if (!kv_wake_available()) { kui_toast(S(KS_WAKE_NA)); vc_draw(); return; }
-    g_kvset.wake = !g_kvset.wake; kvui_settings_save(); kv_wake_enable(g_kvset.wake); vc_draw();
+    if (!kv_wake_available()) { kui_toast(S(KS_WAKE_NA)); return; }
+    if (!bool_setting("wake", !g_kvset.wake)) kui_toast(txt("未能保存唤醒设置", "Could not save wake setting"));
 }
-static void cont_sw(lv_event_t *e) { (void)e; g_kvset.continuous = !g_kvset.continuous; kvui_settings_save(); vc_draw(); }
-static void key_row(lv_event_t *e) { (void)e; nav_go(&PAGE_MODELS, NULL, VIA_SUB); }
-/* 三段式的对话模型 = AI 服务里的默认模型：DeepSeek 与 Qwen 在「默认模型」页切换（不擅自自动切换） */
-static void chat_row(lv_event_t *e) { (void)e; nav_go(&PAGE_DEFMODEL, NULL, VIA_SUB); }
-extern const char *kvui_speech_label(int kind, bool *ready);   /* page_speech.c */
-static void asr_row(lv_event_t *e) { (void)e; nav_go(&PAGE_SPPROV, (void *)(intptr_t)KP_ASR, VIA_SUB); }
-static void tts_row(lv_event_t *e) { (void)e; nav_go(&PAGE_SPPROV, (void *)(intptr_t)KP_TTS, VIA_SUB); }
+static void cont_sw(lv_event_t *e)
+{
+    (void)e;
+    if (!bool_setting("continuous", !g_kvset.continuous)) kui_toast(txt("未能保存连续对话设置", "Could not save continuous listening"));
+}
+static void asr_row(lv_event_t *e) { (void)e; nav_go(&PAGE_STT, NULL, VIA_SUB); }
+static void tts_row(lv_event_t *e) { (void)e; nav_go(&PAGE_TTS, NULL, VIA_SUB); }
+extern void kvui_speech_summary(char *voice, size_t cap, bool *asr_ready, bool *tts_ready);
+extern void kvui_speech_refresh(void);
 static void test_cb(lv_event_t *e)
 {
     (void)e;
@@ -348,8 +335,26 @@ bool kvui_test_start2(void (*done)(int err, const char *why), int *sync_err)
     s_api_test = NULL; s_api_test2 = done; return true;
 }
 bool kvui_busy_state(int *st) { *st = s_kv_ok ? (int)kv_state() : 0; return true; }
-void kvui_apply(void) { kvui_settings_load(); vready_dirty(); if (s_kv_ok && kv_wake_available()) kv_wake_enable(g_kvset.wake); }
-void kvui_cfg_changed(void) { vready_dirty(); }   /* AI 服务商（Key / 模型）变了：kapi_dev changed("ai") 调用 */
+static bool s_refresh_queued;
+static void refresh(void *ud)
+{
+    (void)ud; s_refresh_queued = false;
+    /* API changes arrive on the UI thread, but never destroy controls in their own event. */
+    const char *id = nav_top_id();
+    if (s_body && (!strcmp(id, "voicechat") || !strcmp(id, "voicesvc") || !strcmp(id, "voice"))) vc_draw();
+    kvui_speech_refresh();
+}
+void kvui_cfg_changed(void)
+{
+    vready_dirty();
+    if (!s_refresh_queued && lv_async_call(refresh, NULL) == LV_RESULT_OK) s_refresh_queued = true;
+}
+void kvui_apply(void)
+{
+    kvui_settings_load();
+    if (s_kv_ok && kv_wake_available()) kv_wake_enable(g_kvset.wake);
+    kvui_cfg_changed();
+}
 static void test_result(const kv_event_t *e)
 {
     if (s_api_test) { s_api_test(e->err == KV_OK, e->err ? kv_err_reason(e->err) : NULL); s_api_test = NULL; }
@@ -359,7 +364,7 @@ static void test_result(const kv_event_t *e)
     else snprintf(s_msgtxt, sizeof s_msgtxt, "%s", S(KS_TEST_OK));
     if (s_msg) lv_label_set_text(s_msg, s_msgtxt);
 }
-static lv_obj_t *sw_row(lv_obj_t *parent, const char *t, bool on, lv_event_cb_t cb)
+static lv_obj_t *sw_row(lv_obj_t *parent, const char *t, bool on, bool enabled, lv_event_cb_t cb)
 {
     lv_obj_t *r = kui_obj(parent);
     lv_obj_set_size(r, lv_pct(100), 40);
@@ -367,7 +372,8 @@ static lv_obj_t *sw_row(lv_obj_t *parent, const char *t, bool on, lv_event_cb_t 
     lv_obj_set_style_pad_hor(r, 12, 0);
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_t *l = kui_label(r, t, F_BODY_M, T.on_surface); lv_obj_set_flex_grow(l, 1);
-    kui_switch(r, on, cb, NULL);
+    lv_obj_t *sw = kui_switch(r, on, cb, NULL);
+    if (!enabled) { lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_style_opa(sw, LV_OPA_50, 0); }
     return r;
 }
 static lv_obj_t *info_row(lv_obj_t *parent, const char *t, const char *v, bool warn, lv_event_cb_t cb)
@@ -391,32 +397,31 @@ static lv_obj_t *sec(lv_obj_t *b, const char *t)
     lv_obj_set_style_pad_left(l, 2, 0); lv_obj_set_style_pad_top(l, 4, 0);
     return l;
 }
-static lv_obj_t *chips(lv_obj_t *b)
-{
-    lv_obj_t *w = kui_obj(b);
-    lv_obj_set_size(w, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(w, LV_FLEX_FLOW_ROW_WRAP); lv_obj_set_style_pad_column(w, 6, 0); lv_obj_set_style_pad_row(w, 6, 0);
-    return w;
-}
 static void vc_draw(void)
 {
     if (!s_body) return;
+    int y = lv_obj_get_scroll_y(s_body);
     lv_obj_clean(s_body);
-    sec(s_body,"DeepSeek");
-    char v[96];
-    bool ar=false, tts_ready=false;
-    kvui_speech_label(KP_ASR,&ar);
-    kvui_speech_label(KP_TTS,&tts_ready);
-    info_row(s_body,S(KS_STT),ar?"DeepSeek":"DeepSeek · 未配置",!ar,asr_row);
-    const ai_prov_t *p=ai_cfg_default(&g_ai);
-    if (p) snprintf(v,sizeof v,"%s · %s",p->name,p->model);
-    info_row(s_body,S(KS_CHAT),p?v:S(KS_NOCFG),!p,chat_row);
-    info_row(s_body,S(KS_TTS),tts_ready?"DeepSeek":"DeepSeek · 未配置",!tts_ready,tts_row);
-    snprintf(v, sizeof v, "%s「%s」", S(KS_WAKE), kv_wake_word());
-    sw_row(s_body, v, g_kvset.wake && kv_wake_available(), wake_sw);
-    lv_obj_t *h = kui_label(s_body, kv_wake_available() ? S(KS_WAKE_HINT) : S(KS_WAKE_NA), F_BODY_S, T.on_surface_var);
-    lv_obj_set_width(h, lv_pct(100)); lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_hor(h, 4, 0);
-    sw_row(s_body, S(KS_CONTINUOUS), g_kvset.continuous, cont_sw);
+    char voice[8], status[72];
+    bool asr_ready, tts_ready;
+    kvui_speech_summary(voice, sizeof voice, &asr_ready, &tts_ready);
+    const char *m = kvui_missing();
+    snprintf(status, sizeof status, "%s", !m ? txt("语音已就绪", "Voice ready") :
+             !strcmp(m, "chat") ? txt("先配置对话模型", "Set a chat model first") :
+             !strcmp(m, "stt") ? txt("请配置语音识别", "Set up speech to text") :
+             !strcmp(m, "tts") ? txt("请配置语音合成", "Set up text to speech") :
+             S(KS_NOCFG));
+    lv_obj_t *st = kui_label(s_body, status, &kobi_font_b12, m ? T.error : T.tertiary);
+    lv_obj_set_style_pad_left(st, 4, 0);
+    lv_obj_set_style_pad_top(st, 3, 0);
+    info_row(s_body, S(KS_STT), asr_ready ? "DeepSeek" : txt("DeepSeek · 未配置", "DeepSeek · Not set"), !asr_ready, asr_row);
+    info_row(s_body, S(KS_TTS), tts_ready ? "DeepSeek" : txt("DeepSeek · 未配置", "DeepSeek · Not set"), !tts_ready, tts_row);
+    info_row(s_body, S(KS_VOICE), !strcmp(voice, "tide") ? "Tide" : !strcmp(voice, "stella") ? "Stella" : "—", false, tts_row);
+    sec(s_body, txt("对话与唤醒", "Conversation & wake"));
+    sw_row(s_body, S(KS_CONTINUOUS), g_kvset.continuous, true, cont_sw);
+    bool wake = kv_wake_available();
+    sw_row(s_body, txt("语音唤醒", "Voice wake"), g_kvset.wake && wake, wake, wake_sw);
+    info_row(s_body, S(KS_WAKE), wake ? kv_wake_word() : S(KS_WAKE_NA), !wake, NULL);
     lv_obj_t *tr = kui_obj(s_body);
     lv_obj_set_size(tr, lv_pct(100), 40);
     lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(tr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -424,11 +429,13 @@ static void vc_draw(void)
     kui_btn(tr, "api", S(KS_TEST), BTN_TONAL, test_cb, NULL);
     s_msg = kui_label(tr, s_msgtxt, F_BODY_S, T.on_surface_var);
     lv_obj_set_flex_grow(s_msg, 1); lv_label_set_long_mode(s_msg, LV_LABEL_LONG_DOT);
+    lv_obj_update_layout(s_body);
+    lv_obj_scroll_to_y(s_body, y, LV_ANIM_OFF);
 }
 static void vc_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, S(KS_TITLE), NULL);
+    kui_bar(root, txt("语音", "Voice"), NULL);
     s_body = kui_scroll_body(root, 40);
     lv_obj_set_style_pad_hor(s_body, 12, 0);
     lv_obj_set_style_pad_row(s_body, 6, 0);
@@ -437,3 +444,6 @@ static void vc_create(lv_obj_t *root, void *p)
 }
 static void vc_destroy(void) { s_body = s_msg = NULL; }
 const kui_page_def_t PAGE_VOICECHAT = {"voicechat", vc_create, vc_destroy, false};
+/* Legacy page IDs remain navigable, but all show the same live settings. */
+const kui_page_def_t PAGE_VOICESVC = {"voicesvc", vc_create, vc_destroy, false};
+const kui_page_def_t PAGE_VOICE = {"voice", vc_create, vc_destroy, false};

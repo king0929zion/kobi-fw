@@ -60,8 +60,9 @@ bool kp_key_set(int kind, const char *id, const char *key)
     if (!key || !*key) { if (KV->erase) KV->erase(k); else KV->set_str(k, ""); }
     else KV->set_str(k, key);
     if (KV->commit) KV->commit();
-    if (!key || !*key) return true;
-    char rb[200]; bool ok = KV->get_str && KV->get_str(k, rb, sizeof rb) && !strcmp(rb, key);   /* 读回核对：写失败（NVS 满）不当成功 */
+    char rb[200] = "";
+    bool present = KV->get_str && KV->get_str(k, rb, sizeof rb) && rb[0];
+    bool ok = KV->get_str && ((!key || !*key) ? !present : present && !strcmp(rb, key));   /* 读回核对：写失败（NVS 满）不当成功 */
     memset(rb, 0, sizeof rb); return ok;
 }
 bool kp_key_has(int kind, const char *id) { char b[200]; bool r = kp_key_get(kind, id, b, sizeof b); memset(b, 0, sizeof b); return r; }

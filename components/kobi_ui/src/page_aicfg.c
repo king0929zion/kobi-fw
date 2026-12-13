@@ -13,6 +13,7 @@
 ai_cfg_t g_ai;
 chatlog_t g_chats;
 static bool s_ai_loaded, s_chats_loaded;
+static uint32_t s_ai_remote_revision;
 
 /* ---------------- 存储（r3：原子写；读失败时不覆盖原档） ---------------- */
 static bool s_ai_corrupt;
@@ -49,9 +50,14 @@ void kui_ai_save(void)
 {
     if (s_ai_corrupt) { kui_toast("AI 配置文件损坏，已停止保存以保护原档"); return; }
     char *j = ai_cfg_to_json(&g_ai);
-    if (j) { kui_save_file("ai.json", j); free(j); }
+    if (!j) return;
+    bool ok = kui_save_file("ai.json", j);
+    memset(j, 0, strlen(j)); free(j);
+    if (!ok) return;
     sync_settings();
     kui_settings_save();
+    kapi_local_llm_saved();
+    extern void kvui_cfg_changed(void); kvui_cfg_changed();
 }
 bool kui_ai_cfg(hal_ai_cfg_t *c)
 {
@@ -83,30 +89,113 @@ bool kui_chat_sess_save(cl_session_t *s)
 bool kui_chat_sess_load(cl_session_t *s) { return cl_store_load_sess(s, hal_data_dir()); }
 void chats_reload(void) { cl_free(&g_chats); s_chats_loaded = false; kui_chats_load(); }
 
-/* ---------------- AI 服务（四宫格） ---------------- */
+/* ---------------- AI 与语音：与手机相同的设置分组 ---------------- */
+static bool eng(void) { return g_set.ui_lang == 1; }
+static const char *tr(const char *zh, const char *en) { return eng() ? en : zh; }
+static void ai_nav(lv_event_t *e) { nav_go((const kui_page_def_t *)lv_event_get_user_data(e), NULL, VIA_SUB); }
+static void ai_advanced_create(lv_obj_t *root, void *p);
+static void ai_adv_destroy(void);
+const kui_page_def_t PAGE_AI_ADV = {"aiAdv", ai_advanced_create, ai_adv_destroy, false};
 static void aisvc_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, "AI 服务", NULL);
-    static const char *const I[] = {"key", "cube", "wave", "bulb"}, *const N[] = {"模型与 API", "默认模型", "语音服务", "对话记忆"};
-    const kui_page_def_t *const P[] = {&PAGE_MODELS, &PAGE_DEFMODEL, &PAGE_VOICESVC, &PAGE_MEMORY};
-    kui_bento(root, I, N, "psta", P, 4, 2, 2, false, 0, false);
+    kui_bar(root, tr("AI 与语音", "AI & voice"), NULL);
+    lv_obj_t *b = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(b, 12, 0);
+    lv_obj_set_style_pad_row(b, 8, 0);
+    lv_obj_t *l = kui_list(b);
+    kui_row(l, "key", tr("模型与服务商", "Models & providers"), NULL, true, ai_nav, (void *)&PAGE_MODELS);
+    kui_row(l, "cube", tr("默认模型", "Default model"), NULL, true, ai_nav, (void *)&PAGE_DEFMODEL);
+    kui_row(l, "wave", tr("语音", "Voice"), NULL, true, ai_nav, (void *)&PAGE_VOICECHAT);
+    kui_row(l, "tune", tr("AI 高级", "Advanced AI"), NULL, true, ai_nav, (void *)&PAGE_AI_ADV);
+    kui_row(l, "bulb", tr("对话记忆", "Conversation memory"), NULL, true, ai_nav, (void *)&PAGE_MEMORY);
+    kui_list_done(l);
 }
 const kui_page_def_t PAGE_AISVC = {"aisvc", aisvc_create, NULL, false};
 
-static void voicesvc_create(lv_obj_t *root, void *p)
+static bool ai_patch(const char *group, const char *body)
+{
+    char path[36]; snprintf(path, sizeof path, "/api/v1/settings/%s", group);
+    if (kapi_internal("PATCH", path, NULL, body, NULL) == 200) return true;
+    kui_toast(tr("设置未保存", "Setting was not saved"));
+    return false;
+}
+static lv_obj_t *s_adv;
+static void ai_adv_draw(void);
+static const int TOKENS[] = {0, 256, 512, 1024}, CONTEXT[] = {2000, 6000, 12000, 24000};
+static void ai_lang(int i)
+{
+    static const char *const p[] = {"{\"replyLang\":\"zh\"}", "{\"replyLang\":\"en\"}", "{\"replyLang\":\"auto\"}"};
+    if (i >= 0 && i < 3) ai_patch("device", p[i]);
+}
+static void ai_pick(int i, void *ud)
+{
+    if (i < 0 || i >= 4) return;
+    bool context = (intptr_t)ud != 0;
+    char b[48];
+    snprintf(b, sizeof b, "{\"%s\":%d}", context ? "ctxBudget" : "maxTokens", context ? CONTEXT[i] : TOKENS[i]);
+    ai_patch("ai", b);
+    ai_adv_draw();
+}
+static void ai_pick_menu(lv_event_t *e)
+{
+    bool context = (intptr_t)lv_event_get_user_data(e) != 0;
+    const char *const tv[] = {tr("不限", "Unlimited"), "256", "512", "1024"};
+    static const char *const cv[] = {"2000", "6000", "12000", "24000"};
+    const char *icons[] = {NULL, NULL, NULL, NULL};
+    const int *opts = context ? CONTEXT : TOKENS;
+    int current = context ? g_set.ctx_budget : g_set.max_tokens;
+    for (int i = 0; i < 4; i++) if (opts[i] == current) icons[i] = "check";
+    lv_area_t a; lv_obj_get_coords(lv_event_get_target(e), &a);
+    kui_menu(164, LV_CLAMP(8, a.y1, 84), context ? cv : tv, icons, 4, -1, ai_pick, (void *)(intptr_t)context);
+}
+static void ai_bool(lv_event_t *e)
+{
+    bool tools = (intptr_t)lv_event_get_user_data(e) != 0;
+    char b[32];
+    snprintf(b, sizeof b, "{\"%s\":%s}", tools ? "tools" : "useMemory", (tools ? g_ext.ai_tools : g_set.ltm_on) ? "false" : "true");
+    if (!ai_patch("ai", b)) {
+        /* The switch animates optimistically. Rebuild after its event returns. */
+        extern void kui_ai_settings_changed(void); kui_ai_settings_changed();
+    }
+}
+static void ai_adv_draw(void)
+{
+    if (!s_adv || strcmp(nav_top_id(), "aiAdv")) return;
+    int pos = lv_obj_get_scroll_y(s_adv);
+    lv_obj_clean(s_adv);
+    kui_sec(s_adv, tr("回复语言", "Reply language"));
+    static const char *const zh_langs[] = {"中文", "English", "自动"}, *const en_langs[] = {"中文", "English", "Auto"};
+    kui_seg(s_adv, eng() ? en_langs : zh_langs, NULL, 3, g_set.lang, 36, ai_lang);
+    lv_obj_t *l = kui_list(s_adv);
+    char tok[24], ctx[20];
+    if (g_set.max_tokens) snprintf(tok, sizeof tok, "%d", g_set.max_tokens);
+    else snprintf(tok, sizeof tok, "%s", tr("不限", "Unlimited"));
+    snprintf(ctx, sizeof ctx, "%d", g_set.ctx_budget);
+    kui_row(l, "chat", tr("回复长度上限", "Reply token limit"), tok, true, ai_pick_menu, NULL);
+    kui_row(l, "note", tr("上下文预算", "Context budget"), ctx, true, ai_pick_menu, (void *)(intptr_t)1);
+    lv_obj_t *r = kui_row(l, "bulb", tr("使用记忆", "Use memory"), NULL, false, NULL, NULL);
+    kui_switch(r, g_set.ltm_on, ai_bool, NULL);
+    r = kui_row(l, "tune", tr("AI 工具调用", "AI tools"), NULL, false, NULL, NULL);
+    kui_switch(r, g_ext.ai_tools, ai_bool, (void *)(intptr_t)1);
+    kui_list_done(l);
+    lv_obj_update_layout(s_adv);
+    lv_obj_scroll_to_y(s_adv, pos, LV_ANIM_OFF);
+}
+static void ai_adv_destroy(void) { s_adv = NULL; }
+/* Static callback also re-renders the active page after a phone-side PATCH. */
+static void ai_adv_refresh(void *data) { (void)data; ai_adv_draw(); }
+void kui_ai_settings_changed(void) { if (s_adv && !strcmp(nav_top_id(), "aiAdv")) lv_async_call(ai_adv_refresh, NULL); }
+static void ai_advanced_create(lv_obj_t *root, void *p)
 {
     (void)p;
-    kui_bar(root, "语音服务", NULL);
-    static const char *const I[] = {"mic", "vol"}, *const N[] = {"STT 配置", "TTS 配置"};
-    const kui_page_def_t *const P[] = {&PAGE_STT, &PAGE_TTS};
-    kui_bento(root, I, N, "st", P, 2, 2, 1, false, 96, true);
-    /* r4：第 3 张卡「语音对话」放在首屏之下（上滑可见），首屏与原型一致（与「个性化 › 角色装饰」同样处理） */
-    kui_bcard(root, "chat", kv_str(KS_TITLE, g_set.ui_lang), 'p', &PAGE_VOICECHAT, 12, 240 + 4, 296, 56, true);
-    lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(root, LV_DIR_VER); lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_pad_bottom(root, 12, 0);
+    kui_bar(root, tr("AI 高级", "Advanced AI"), NULL);
+    s_adv = kui_scroll_body(root, 40);
+    lv_obj_set_style_pad_hor(s_adv, 12, 0);
+    lv_obj_set_style_pad_row(s_adv, 8, 0);
+    lv_obj_set_style_pad_bottom(s_adv, 12, 0);
+    ai_adv_draw();
 }
-const kui_page_def_t PAGE_VOICESVC = {"voicesvc", voicesvc_create, NULL, false};
 
 /* ================= 配置表单（原型 cfgForm：就地子视图） ================= */
 typedef enum { F_PROV, F_STT, F_TTS } form_kind_t;
@@ -118,7 +207,8 @@ typedef struct {
     lv_obj_t *ov, *body, *msg_l, *save_b;
     char msg[96];
     bool busy;
-    bool as_page;              /* STT/TTS：表单就是页面本身，关闭 = 返回 */
+    bool as_page;              /* 旧表单兼容 */
+    uint32_t remote_revision;
 } form_t;
 static form_t F;
 static void form_draw(void);
@@ -289,6 +379,10 @@ static void do_save(void)
 {
     if (F.kind == F_PROV) {
         if (!F.prov.name[0]) snprintf(F.prov.name, sizeof F.prov.name, "未命名");
+        if (F.edit && F.remote_revision != s_ai_remote_revision) {
+            set_msg(tr("手机刚修改了模型设置，请返回后重开", "Provider changed on phone. Reopen to edit."));
+            return;
+        }
         if (ai_cfg_upsert(&g_ai, &F.prov, lv_tick_get() ^ (uint32_t)time(NULL)) < 0) { kui_toast("最多保存 8 个服务商"); return; }
         if (!g_ai.def_id[0] || !ai_prov_ready(ai_cfg_find(&g_ai, g_ai.def_id))) {
             const ai_prov_t *d = ai_cfg_default(&g_ai); if (d) snprintf(g_ai.def_id, sizeof g_ai.def_id, "%s", d->id);
@@ -319,6 +413,10 @@ static void del_yes(bool y, void *ud)
 {
     (void)ud;
     if (!y) return;
+    if (F.remote_revision != s_ai_remote_revision) {
+        set_msg(tr("手机刚修改了模型设置，请返回后重开", "Provider changed on phone. Reopen to edit."));
+        return;
+    }
     ai_cfg_remove(&g_ai, F.prov.id);
     kui_ai_save();
     void (*after)(void) = s_after_save;
@@ -460,7 +558,7 @@ static void models_draw(void);
 static void edit_prov(int idx)
 {
     memset(&F, 0, sizeof F);
-    F.kind = F_PROV;
+    F.kind = F_PROV; F.remote_revision = s_ai_remote_revision;
     if (idx >= 0) { F.prov = g_ai.p[idx]; F.edit = true; }
     else { ai_cfg_apply_preset(&F.prov, &AI_PRESETS[0]); }
     s_after_save = models_draw;
@@ -553,22 +651,6 @@ static void defmodel_create(lv_obj_t *root, void *p)
 static void defmodel_destroy(void) { s_dl = NULL; }
 const kui_page_def_t PAGE_DEFMODEL = {"defmodel", defmodel_create, defmodel_destroy, false};
 
-/* ================= STT / TTS 配置（页面即表单） ================= */
-static void voice_page(lv_obj_t *root, form_kind_t k)
-{
-    kui_ai_load();
-    memset(&F, 0, sizeof F);
-    F.kind = k; F.as_page = true;
-    F.voice = k == F_STT ? g_ai.stt : g_ai.tts;
-    s_after_save = NULL;
-    form_build(root, k == F_STT ? "STT 配置" : "TTS 配置", false);
-}
-static void stt_create(lv_obj_t *root, void *p) { (void)p; voice_page(root, F_STT); }
-static void tts_create(lv_obj_t *root, void *p) { (void)p; voice_page(root, F_TTS); }
-static void voice_destroy(void) { F.ov = NULL; F.body = NULL; F.msg_l = NULL; }
-const kui_page_def_t PAGE_STT = {"stt", stt_create, voice_destroy, false};
-const kui_page_def_t PAGE_TTS = {"tts", tts_create, voice_destroy, false};
-
 /* ================= 聊天记录 ================= */
 void ai_session_deleted(uint32_t id);   /* page_ai.c：删除的是当前会话时清空 AI 页 */
 void ai_clear(void);
@@ -645,6 +727,25 @@ static void chats_create(lv_obj_t *root, void *p)
 static void chats_destroy(void) { s_cl = NULL; }
 const kui_page_def_t PAGE_CHATS = {"chats", chats_create, chats_destroy, false};
 void kui_ai_reload(void) { s_ai_loaded = false; s_ai_corrupt = false; kui_ai_load(); }
+void kui_ai_remote_reload(void)
+{
+    /* API already persisted ai.json. Refresh runtime without running first-boot migration:
+     * g_set.ai_* are mirrored values and must not recreate a provider the App just deleted. */
+    bool bad = false;
+    char *json = kui_load_file("ai.json", 64 * 1024, &bad);
+    ai_cfg_t *next = json ? malloc(sizeof *next) : NULL;
+    if (next && ai_cfg_from_json(next, json)) {
+        ++s_ai_remote_revision;
+        g_ai = *next; s_ai_loaded = true; s_ai_corrupt = false;
+        sync_settings();
+    } else if (bad) s_ai_corrupt = true;
+    if (json) { memset(json, 0, strlen(json)); free(json); }
+    if (next) { memset(next, 0, sizeof *next); free(next); }
+    /* Active list rows use indices; refresh before the next tap, but keep open form drafts intact. */
+    if (!F.ov && !strcmp(nav_top_id(), "models")) models_draw();
+    else if (!strcmp(nav_top_id(), "defmodel")) def_draw();
+}
+
 /* 配网：把手机填的服务地址 / 模型 / Key 写成一个服务商并设为默认（同地址同 Key 的已有服务商则更新） */
 bool kui_ai_apply_prov(const char *base, const char *model, const char *key, const char *stt_model)
 {

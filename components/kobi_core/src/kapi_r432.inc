@@ -56,7 +56,7 @@ void kapi_voice_recheck(void)
 static void sp_mirror_active(void)
 {
     kp_speech_t *s = malloc(sizeof *s); if (!s) return;
-    sp_load(s);
+    if (!sp_load(s)) { free(s); return; }    /* 损坏原档不覆盖 */
     const char *a = kp_speech_id(KP_ASR, H->ext->asr_prov), *t = kp_speech_id(KP_TTS, H->ext->tts_prov);
     if (strcmp(s->asr, a) || strcmp(s->tts, t)) { cpy(s->asr, sizeof s->asr, a); cpy(s->tts, sizeof s->tts, t); sp_store(s); }
     free(s);
@@ -70,6 +70,7 @@ void kapi_voice_migrate(void)
             H->ext->v_mode = 0;
             H->ext->asr_prov = H->ext->tts_prov = KP_DEEPSEEK;
             kapi_ext_save(H->ext, H->kv);
+            diff_emit("device");
         }
         sp_mirror_active();
         s_vready = -1;

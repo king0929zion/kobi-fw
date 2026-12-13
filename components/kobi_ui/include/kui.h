@@ -283,7 +283,7 @@ void kui_data_path(char *out, size_t cap, const char *name);
 /* r3：演示数据（仅在用户打开「演示数据」时加载） */
 bool kui_demo_on(void);
 /* r3 新页面 */
-extern const kui_page_def_t PAGE_VOICECHAT;   /* r4 语音对话 */
+extern const kui_page_def_t PAGE_VOICECHAT, PAGE_AI_ADV, PAGE_CLOCKSETTINGS;
 extern const kui_page_def_t PAGE_ENV;         /* r4.2 温湿度 */
 extern const kui_page_def_t PAGE_SPPROV;      /* r4.2 语音供应商（param = KP_ASR / KP_TTS） */
 void env_page_refresh(void);
