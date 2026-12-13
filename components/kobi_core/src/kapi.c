@@ -1616,7 +1616,7 @@ static bool settings_rev_guard(const kapi_req_t *rq, kapi_resp_t *rs)
             if (seen || n < 7 || p[6] < '1' || p[6] > '9') goto malformed;
             for (size_t i = 6; i < n; ++i) {
                 if (p[i] < '0' || p[i] > '9' || expected > (INT_MAX - (p[i] - '0')) / 10) goto malformed;
-                expected = expected * 10 + p[i] - '0';
+                expected = expected * 10 + (p[i] - '0');
             }
             seen = true;
         }
