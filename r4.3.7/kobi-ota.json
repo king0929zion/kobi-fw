@@ -1,0 +1,19 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.7",
+ "secureVersion": 1,
+ "channel": "preview",
+ "ptab": "kobi-pt-r431",
+ "size": 4197072,
+ "sha256": "e149b6317bada1d1b55fc066c30482c637571c3fd5e2766b4ba135f450f8e178",
+ "url": "https://raw.githubusercontent.com/king0929zion/kobi-fw/7689e1e2abe7a1af3b426eb50ed5456c1cf6851d/r4.3.7/kobi_os_fw.bin",
+ "notes": "全屏重力迷宫：三关可选，不计时。预发布，首次游玩需校准。",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "4qSAu1F8cJXFzjmDsfk2Fqe2XcqD0UBcd4wwpvUazYZ4UwGnua2rPKg9G2g8vJgYyNs/wbWCj1dximI7vi8osUgOlFKVC1yPubvUe7AEhlo75dQfRjAsNqAHW2gU2aZXWSVSqELQZHlFQEF9rbJ/Z2dFz6/suh5uylWw5WH8XvPSCS92FzZTkjekEWWi8LJ2LYEsL3PGGykBv8lpSjgW/tSjNcfEFVoMjqGoYmK252+IF1caRi0zzttdSMwu5BlWCibsLAGM4awyUWgnfk4LUp0ld9qX62edl4WDnrbLoxiNWPD2V3gVtgNwu31BVS6aE7YWF8nIj0fSBNrEdWZnFh7PECwQJwwfcS5e2pVnAVGsORGfR5VijyQLbbUYqacnWLbrIvgSUFm238YHy9wDmAHwYFuYBDnoKdZcuZ9BoCdcMfrYol84MQfrg9NPUSF9R+P46vMbGxxVZ8uB5j49vAsf5dNJqaZL14NNsvwlZGGUKQBX/WVtRrDa3he0HT9o"
+  }
+ ]
+}
