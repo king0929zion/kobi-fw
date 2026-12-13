@@ -898,10 +898,33 @@ static void t_settings_precondition(void)
     cJSON_Delete(o);
 }
 
+static void t_ota_source_cdn(void)
+{
+    fresh("ota_cdn"); g_now = T0; cJSON *o = NULL;
+    const char *path = "/api/v1/ota/source";
+    const char *cdn = "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json";
+    const char *pin = "https://example.org/kobi/r4.3.12/manifest.json";
+    CHECK(pair("ota-phone"), "OTA 源路由配对");
+    CHECK(J13("GET", path, NULL, &o) == 200 && seq(sget(o, "url"), cdn) &&
+          seq(sget(o, "default"), cdn) && cJSON_IsTrue(cJSON_GetObjectItem(o, "isDefault")), "默认 CDN");
+    cJSON_Delete(o);
+    CHECK(J13("PUT", path, "{\"url\":\"https://example.org/kobi/r4.3.12/manifest.json\"}", &o) == 200 &&
+          seq(sget(o, "url"), pin) && cJSON_IsFalse(cJSON_GetObjectItem(o, "isDefault")), "手动源不被替换");
+    cJSON_Delete(o);
+    CHECK(J13("GET", path, NULL, &o) == 200 && seq(sget(o, "url"), pin), "手动源回读一致");
+    cJSON_Delete(o);
+    CHECK(J13("PUT", path, "{\"url\":\"https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@ota/cdn.json?kobi-source=cdn\"}", &o) == 200 &&
+          seq(sget(o, "url"), cdn) && cJSON_IsTrue(cJSON_GetObjectItem(o, "isDefault")), "兼容旧固件的 CDN 标记恢复为默认");
+    cJSON_Delete(o);
+    CHECK(J13("PUT", path, "{\"url\":null}", &o) == 200 && seq(sget(o, "url"), cdn) &&
+          !g_set.ota_url[0], "恢复默认清掉自定义值");
+    cJSON_Delete(o);
+}
+
 int main(void)
 {
     tz("CST-8"); srand(42);
-    t_settings_precondition();
+    t_settings_precondition(); t_ota_source_cdn();
     if (system("mkdir -p build-host/r42")) {}
     t_registry(); t_validate(); t_exec(); t_fallback(); t_prov(); t_keys(); t_board_phone_voice(); t_bubble(); t_env(); t_wardrobe();
     printf("r4.2 验收：通过 %d 项，失败 %d 项\n", passes, fails);
