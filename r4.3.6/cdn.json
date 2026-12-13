@@ -1,0 +1,18 @@
+{
+ "sigv": 2,
+ "board": "esp32c5-touch-lcd-2.8",
+ "version": "r4.3.6",
+ "secureVersion": 1,
+ "channel": "stable",
+ "ptab": "kobi-pt-r431",
+ "size": 4188000,
+ "sha256": "52113e0652a0e25d50990089130251ab5bc301df1f389416ac124f138b4b53dd",
+ "url": "https://cdn.jsdelivr.net/gh/king0929zion/kobi-fw@6a93036234d3c09093562e6c173123864b5c9f37/r4.3.6/kobi_os_fw.bin",
+ "sigs": [
+  {
+   "alg": "rsa-pss-3072",
+   "kid": "5992bff34543d6ed",
+   "sig": "YDBeLbxjftnLIVfP+fS/jJeLoHyvw6fm+A9Xf/79LEDpAKm69yAjnyx798EbbnnMTqje4UvFIIEMAjGfnHOVGVgA4KryOoLitMnfzULuKGdF7EOW9Yd5Cav9ow94mQHrDQsEynxOh6jTlnpaQ2+TZALC9LcJPqxNAtq+HcQpOXUM+g4aqWO90lR5W7N0UuorrMJR6N6ssQIjIU42hlE3kEIl3dJpV2XVl44KLEP7bWHdbs8JzTW9dtcXC3dMwHjHmyZnmRYQCKluuourM4AWKu7/9wCMUtQak+Pu9eclCCpybbEKd0ihJAXHPawcZE5/9+tMrNXOOvDsAc6PR3l17aNJW9Yj8pF38cPBv9a/Z1bSHoFM9+ejzRbQK3jcaibw8mMqitQhEN+d+LF9M6AfLYYMMCmFFQYptPIY1KT4tt6m9IVXgu8UrocAGjF6HsY93ryIkVIv9LPBEj5lwzXN9tXLKu7WBtpl1qhuKkbnFUySF6Cz3TyP+yxpBK3L/AYY"
+  }
+ ]
+}
