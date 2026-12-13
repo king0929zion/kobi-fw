@@ -217,6 +217,14 @@ static void destroy(void)
 const kui_page_def_t PAGE_GAME2048 = {"game2048", create, destroy, false};
 
 #ifdef KOBI_SIM
+/* Restart the game's process state, but retain the simulator's in-memory NVS. */
+void game2048_sim_reboot(void)
+{
+    if (ui.root) return;
+    initialized = false;
+    best = saved_best = 0;
+    memset(&game, 0, sizeof game);
+}
 void game2048_sim_state(void)
 {
     printf("GAME2048 live=%d score=%" PRIu32 " best=%" PRIu32 " move=%d cells=",

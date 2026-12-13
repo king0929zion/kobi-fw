@@ -265,6 +265,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(cmd, "mazestate")) { extern void maze_sim_state(void); maze_sim_state(); }
         else if (!strcmp(cmd, "game2048state")) { extern void game2048_sim_state(void); game2048_sim_state(); }
+        else if (!strcmp(cmd, "game2048reboot")) { extern void game2048_sim_reboot(void); game2048_sim_reboot(); }
         else if (!strcmp(cmd, "go")) {
             sscanf(line, "%*s %127s", a);
             if (!strcmp(a, "ai") || !strcmp(a, "apps") || !strcmp(a, "control")) {
