@@ -209,6 +209,7 @@ bool hal_weather_run(void (*work)(void *), void *arg);
 char *hal_http_get_sync(const char *url, int *status);   /* 只在 HTTP 任务里用；模拟器返回 NULL */   /* 用户数据目录（真机 /data FAT 分区） */
 
 /* 在 UI 线程执行（真机：lv_async_call + 锁；模拟器：直接排队） */
+bool hal_ui_post_chat_ordered(void (*fn)(void *), void *arg); /* 终态与文字增量 FIFO */
 bool hal_ui_post(void (*fn)(void *), void *arg);   /* r4.1：投递失败（内存不足）返回 false，调用方负责回收 */
 uint32_t hal_rand(void);
 

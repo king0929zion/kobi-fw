@@ -111,6 +111,22 @@ ai_err_t kp_stream_status(const kp_stream_t *s);
 char *kp_msgs_add_tools(const char *messages_json, const kp_stream_t *s, const char *const *results);
 char *kp_msgs_add_text(const char *messages_json, const char *role, const char *text);
 
+/* 工具只允许前三轮执行，另留一次最终总结机会。账本只在本次问答内持有；
+ * 已执行/已发起确认的调用（包括不同 call id 下重试同一 JSON 参数）不再次提交。 */
+enum { KP_TOOL_ROUNDS = 3, KP_TOOL_CALLS = KP_TOOL_ROUNDS * KP_TC_MAX };
+typedef struct { char *name; cJSON *args; char *result; } kp_tool_receipt_t;
+typedef struct {
+    kp_tool_receipt_t r[KP_TOOL_CALLS];
+    struct { char *id; int receipt; } ids[KP_TOOL_CALLS];
+    int n, n_ids, ok, failed, pending, uncertain;
+} kp_tool_turn_t;
+typedef bool (*kp_tool_exec_fn)(const char *name, const char *args, char *out, size_t cap, void *ud);
+const char *kp_tool_turn_call(kp_tool_turn_t *t, const char *id, const char *name, const char *args,
+                             kp_tool_exec_fn exec, void *ud, bool *attempted);
+bool kp_tool_stream_safe(const kp_stream_t *s);
+void kp_tool_turn_note(const kp_tool_turn_t *t, const char *why, char *out, size_t cap);
+void kp_tool_turn_clear(kp_tool_turn_t *t);
+
 /* ---------- 错误与重试 ---------- */
 /* HTTP 状态 + 响应体 → 统一错误；msg（可空）写一句服务端原因（不含 Key，截 100 字节） */
 ai_err_t kp_classify(int http_status, const char *body, char *msg, size_t mcap);

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #define OS kv_os()
 #define RATE 24000
@@ -527,24 +528,53 @@ static void on_content(const char *d, void *ud)
 }
 static void llm_text(const char *d, void *ud) { (void)ud; on_content(d, NULL); }
 static void llm_data(const char *d, size_t n, void *ud) { kp_stream_feed((kp_stream_t *)ud, d, n); }
-static kv_err_t think_and_speak(const char *user_text)
+static bool turn_tool_exec(const char *name, const char *args, char *out, size_t cap, void *ud)
 {
+    bool host_registry = *(const bool *)ud;
+    return (host_registry || kv_tool_known(name)) && K.host.tool_exec && K.host.tool_exec(name, args, out, cap, K.host.ud);
+}
+static void voice_tool_note(const kp_tool_turn_t *turn, const char *why, bool speak)
+{
+    char note[256];
+    kp_tool_turn_note(turn, why, note, sizeof note);
+    if (!note[0]) return;
+    if (speak) {
+        if (G.visible && *G.visible) on_content("\n\n", NULL);
+        on_content(note, NULL);
+    } else {
+        size_t n = G.visible ? strlen(G.visible) : 0;
+        char *x = realloc(G.visible, n + strlen(note) + 3);
+        if (x) {
+            G.visible = x; snprintf(G.visible + n, strlen(note) + 3, "%s%s", n ? "\n\n" : "", note);
+            emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0);
+        }
+    }
+}
+static kv_err_t think_and_speak(const char *user_text, bool *audio_failure)
+{
+    *audio_failure = false;
     char *msgs = K.host.build_msgs ? K.host.build_msgs(user_text, K.host.ud) : NULL;
     if (!msgs) return KV_E_MEM;
     gen_reset();
     tts_begin();
     kv_err_t err = KV_OK;
-    /* r4.2：对话经 kprov（OpenAI 兼容 / Anthropic / Gemini），工具表由宿主给（ktools 注册表）；没有宿主工具表时退回内置 6 个 */
     ai_prov_t p; memset(&p, 0, sizeof p);
     snprintf(p.preset, sizeof p.preset, "%s", K.cfg.chat_preset[0] ? K.cfg.chat_preset : "custom");
     snprintf(p.base, sizeof p.base, "%s", K.cfg.chat_base); snprintf(p.key, sizeof p.key, "%s", K.cfg.chat_key); snprintf(p.model, sizeof p.model, "%s", K.cfg.chat_model);
     char *tools = K.host.tools_json ? K.host.tools_json(K.host.ud) : NULL;
-    const char *tj = tools ? tools : kv_tools_openai();
-    for (int round = 0; round < 4 && !K.cancel; round++) {
+    bool host_registry = K.host.tools_json != NULL;
+    const char *tj = host_registry ? (tools && strcmp(tools, "[]") ? tools : NULL) : kv_tools_openai();
+    kp_tool_turn_t turn = {0};
+    const char *note = NULL;
+    bool final_text = false, retried_without_tools = false;
+    int rounds = 0;
+    while (!K.cancel) {
+        size_t raw_before = G.raw_len;
+        const char *allowed = rounds < KP_TOOL_ROUNDS ? tj : NULL;
         kp_req_t r;
-        if (!kp_llm_request(&p, msgs, tj, K.cfg.max_tokens, true, &r)) { err = KV_E_NOCFG; break; }
+        if (!kp_llm_request(&p, msgs, allowed, K.cfg.max_tokens, true, &r)) { err = KV_E_NOCFG; break; }
         kp_stream_t ks; kp_stream_init(&ks, r.api, llm_text, NULL, NULL);
-        ks.capture_tool_reasoning = tj && kp_llm_needs_tool_reasoning(p.base);
+        ks.capture_tool_reasoning = allowed && kp_llm_needs_tool_reasoning(p.base);
         int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, llm_data, &ks, &K.cancel, NULL, NULL, 0);
         kp_req_free(&r);
         kp_stream_end(&ks);
@@ -553,43 +583,62 @@ static kv_err_t think_and_speak(const char *user_text)
         else if (st < 0 && !(ks.done || ks.n_text || ks.n_tc)) err = KV_E_NET;
         else if (st >= 400) err = err_from_ai(kp_classify(st, ks.raw ? ks.raw : "", NULL, 0));
         else { int e = kp_stream_status(&ks); if (e) err = err_from_ai(e); }
-        if (round == 0 && err == KV_E_SERVER && st >= 400 && tj && kp_tools_unsupported(st, ks.raw ? ks.raw : "")) { err = KV_OK; tj = NULL; kp_stream_free(&ks); continue; }   /* 模型不支持 tools：去掉工具重发一次 */
-        if (err) { kp_stream_free(&ks); break; }
-        if (ks.n_tc > 0) {
-            const char *res[KP_TC_MAX] = {0}; char *buf[KP_TC_MAX] = {0};
-            for (int i = 0; i < ks.n_tc; i++) {
-                buf[i] = (char *)calloc(1, 1300);
-                if (!buf[i]) continue;
-                bool known = tools ? true : kv_tool_known(ks.tc[i].name);
-                bool ok = known && K.host.tool_exec && K.host.tool_exec(ks.tc[i].name, ks.tc[i].args ? ks.tc[i].args : "{}", buf[i], 1300, K.host.ud);
-                if (!ok && !buf[i][0]) snprintf(buf[i], 1300, "{\"ok\":false,\"error\":\"unsupported\"}");
-                res[i] = buf[i];
-                emit(KV_EV_TOOL, KV_OK, ks.tc[i].name, buf[i], 0);
-            }
-            char *m2 = kp_msgs_add_tools(msgs, &ks, res);
-            for (int i = 0; i < ks.n_tc; i++) free(buf[i]);
-            kp_stream_free(&ks);
-            if (!m2) { err = KV_E_MEM; break; }
-            free(msgs); msgs = m2;
-            continue;
+        if (!rounds && !retried_without_tools && st >= 400 && allowed && kp_tools_unsupported(st, ks.raw ? ks.raw : "")) {
+            err = KV_OK; tj = NULL; retried_without_tools = true; kp_stream_free(&ks); continue;
         }
+        if (err) { kp_stream_free(&ks); break; }
+        if (ks.n_tc == 0) {
+            const char *tail = G.raw ? G.raw + raw_before : ""; char emo[24]; bool hold;
+            kv_strip_emo(tail, emo, sizeof emo, &tail, &hold);
+            while (isspace((unsigned char)*tail)) tail++;
+            final_text = !hold && *tail;
+            kp_stream_free(&ks); break;
+        }
+        if (!kp_tool_stream_safe(&ks)) { turn.failed++; kp_stream_free(&ks); break; }
+        if (!allowed) {
+            note = rounds >= KP_TOOL_ROUNDS ? "已到本轮工具调用上限，未执行额外操作。" : "工具未启用，未执行操作。";
+            kp_stream_free(&ks);
+            break;
+        }
+        const char *res[KP_TC_MAX] = {0};
+        for (int i = 0; i < ks.n_tc && !K.cancel; i++) {
+            kp_tc_t *tc = &ks.tc[i]; bool attempted;
+            res[i] = kp_tool_turn_call(&turn, ks.api == KPA_GEMINI ? NULL : tc->id, tc->name, tc->args,
+                                       turn_tool_exec, &host_registry, &attempted);
+            if (attempted) emit(KV_EV_TOOL, KV_OK, tc->name, res[i], 0);
+        }
+        if (K.cancel || turn.pending || turn.failed || turn.uncertain) { kp_stream_free(&ks); break; }
+        char *next = kp_msgs_add_tools(msgs, &ks, res);
         kp_stream_free(&ks);
-        break;
+        if (!next) { err = KV_E_MEM; break; }
+        free(msgs); msgs = next; rounds++;
+        if (rounds == KP_TOOL_ROUNDS) {
+            next = kp_msgs_add_text(msgs, "user", "请只根据已经返回的工具结果用自然语言总结，不要再次调用工具。");
+            if (!next) { err = KV_E_MEM; break; }
+            free(msgs); msgs = next;
+        }
     }
+    bool record_tool_result = turn.n && (K.cancel || err);
+    if (K.cancel && turn.n) note = "对话已中断，已经提交的工具不会自动重试。";
+    else if (!note && err && turn.n) note = "模型未能生成后续回复，以下是已收到的工具结果。";
+    else if (!note && !final_text && turn.n && !turn.pending && !turn.failed && !turn.uncertain) note = "模型没有给出后续回复。";
+    if (note || turn.pending || turn.failed || turn.uncertain) voice_tool_note(&turn, note, !K.cancel);
+    kp_tool_turn_clear(&turn);
     wipe(p.key, sizeof p.key);
     free(tools);
     free(msgs);
-    /* 剩余文字送合成 */
     if (!K.cancel && G.visible) {
         int n = (int)strlen(G.visible);
         if (G.vis_said < n) vq_push(G.visible + G.vis_said, n - G.vis_said);
     }
     T.input_done = true;
     tts_wait();
-    if (!err && !K.cancel && T.err) err = T.err;
-    if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
-    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_TTS_NO_AUDIO;
-    emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", K.cancel ? "cut" : NULL, 0);
+    kv_err_t speech = T.err;
+    if (!speech && K.write_failed) speech = KV_E_AUDIO;
+    if (!speech && !K.first_audio && G.visible && *G.visible) speech = KV_E_TTS_NO_AUDIO;
+    *audio_failure = !K.cancel && ((!err && speech) || record_tool_result) && G.visible && *G.visible;
+    if (!err && !K.cancel) err = speech;
+    emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", record_tool_result ? "tool_result" : K.cancel ? "cut" : *audio_failure ? "tts" : NULL, 0);
     gen_reset();
     return err;
 }
@@ -605,9 +654,14 @@ static void session_pipe(void)
         if (e == KV_E_NOSPEECH) { if (first) emit(KV_EV_ERROR, e, kv_err_reason(e), NULL, 0); break; }
         if (e) { set_state(KV_ST_ERROR); emit(KV_EV_ERROR, e, kv_err_reason(e), NULL, 0); return; }
         emit(KV_EV_USER_FINAL, KV_OK, text, NULL, 0);
-        e = think_and_speak(text);
+        bool audio_failure;
+        e = think_and_speak(text, &audio_failure);
         if (K.cancel) break;
-        if (e) { set_state(KV_ST_ERROR); emit(KV_EV_ERROR, e, kv_err_reason(e), NULL, 0); return; }
+        if (e) {
+            set_state(KV_ST_ERROR);
+            if (!audio_failure) emit(KV_EV_ERROR, e, kv_err_reason(e), NULL, 0);
+            return;
+        }
         if (!K.cfg.set.continuous || K.ptt) break;
         first = false;
         OS->sleep_ms(300);    /* 扬声器余音散掉再开麦（无 AEC） */
@@ -690,7 +744,11 @@ static kv_err_t rt_respond(kv_ws_t *ws)
     gen_reset();
     player_begin();
     kv_err_t err = KV_OK;
-    char call_ids[KV_TC_MAX][64]; char *outs[KV_TC_MAX] = {0}; int ntool = 0;
+    char call_ids[KV_TC_MAX][64]; const char *outs[KV_TC_MAX] = {0}; int ntool = 0, tool_rounds = 0;
+    kp_tool_turn_t turn = {0};
+    bool host_registry = K.host.tools_json != NULL, local_note = false;
+    const char *note = NULL;
+    size_t reply_started_at = 0;
     uint32_t last = OS->now_ms();
     bool cancel_sent = false;
     while (1) {
@@ -716,22 +774,33 @@ static kv_err_t rt_respond(kv_ws_t *ws)
                     if (!pend) { free(G.visible); G.visible = strdup(vis); if (G.visible) emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0); } } }
             break;
         case KR_FUNC_DONE:
-            if (ntool < KV_TC_MAX) {
-                snprintf(call_ids[ntool], 64, "%s", e.call_id);
-                outs[ntool] = (char *)calloc(1, 512);
-                if (outs[ntool]) {
-                    bool ok = (K.host.tools_json || kv_tool_known(e.name)) && K.host.tool_exec && K.host.tool_exec(e.name, e.args ? e.args : "{}", outs[ntool], 512, K.host.ud);
-                    if (!ok && !outs[ntool][0]) snprintf(outs[ntool], 512, "{\"ok\":false,\"error\":\"unsupported\"}");
-                    emit(KV_EV_TOOL, KV_OK, e.name, outs[ntool], 0);
-                }
-                ntool++;
+            if (ntool >= KV_TC_MAX) { note = "已到本轮工具调用上限，未执行额外操作。"; break; }
+            if (!e.call_id[0]) { turn.failed++; break; }
+            snprintf(call_ids[ntool], 64, "%s", e.call_id);
+            if (tool_rounds >= KP_TOOL_ROUNDS) {
+                note = "已到本轮工具调用上限，未执行额外操作。";
+                outs[ntool++] = "{\"ok\":false,\"error\":\"tool_limit\"}";
+                break;
             }
+            bool attempted;
+            outs[ntool] = kp_tool_turn_call(&turn, e.call_id, e.name, e.args, turn_tool_exec, &host_registry, &attempted);
+            if (attempted) emit(KV_EV_TOOL, KV_OK, e.name, outs[ntool], 0);
+            ntool++;
             break;
         case KR_RESP_DONE:
-            if (ntool) {   /* 工具结果回传后再 response.create，模型基于结果续答 */
-                for (int i = 0; i < ntool; i++) { char *o = kv_rt_tool_output(call_ids[i], outs[i] ? outs[i] : "{}"); kv_ws_send_text(ws, o); free(o); free(outs[i]); outs[i] = NULL; }
+            if (ntool) {
+                for (int i = 0; i < ntool; i++) {
+                    char *o = kv_rt_tool_output(call_ids[i], outs[i] ? outs[i] : "{}");
+                    if (!o || kv_ws_send_text(ws, o) < 0) err = KV_E_NET;
+                    free(o);
+                }
                 ntool = 0;
-                c = kv_rt_simple("response.create"); kv_ws_send_text(ws, c); free(c);
+                if (err || note || turn.pending || turn.failed || turn.uncertain) { kv_rt_event_free(&e); goto done; }
+                tool_rounds++;
+                reply_started_at = G.raw_len;
+                c = kv_rt_simple("response.create");
+                if (!c || kv_ws_send_text(ws, c) < 0) err = KV_E_NET;
+                free(c);
             } else { kv_rt_event_free(&e); goto done; }
             break;
         default: break;
@@ -740,12 +809,18 @@ static kv_err_t rt_respond(kv_ws_t *ws)
         if (err) break;
     }
 done:
-    for (int i = 0; i < ntool; i++) free(outs[i]);
+    if (K.cancel && turn.n) note = "对话已中断，已经提交的工具不会自动重试。";
+    else if (err && turn.n && !note) note = "模型未能生成后续回复，以下是已收到的工具结果。";
+    else if (turn.n && !note && !turn.pending && !turn.failed && !turn.uncertain && G.raw_len == reply_started_at) note = "模型没有给出后续回复。";
+    local_note = note || turn.pending || turn.failed || turn.uncertain;
+    bool record = turn.n && (K.cancel || err);
+    if (local_note) voice_tool_note(&turn, note, false);
+    kp_tool_turn_clear(&turn);
     ring_end();
     player_wait(K.cancel ? 1000 : 120000);
     if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
-    if (!K.cancel && !err && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
-    emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", K.cancel ? "cut" : NULL, 0);
+    if (!K.cancel && !err && !local_note && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
+    emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", record ? "tool_result" : K.cancel ? "cut" : NULL, 0);
     gen_reset();
     return err;
 }

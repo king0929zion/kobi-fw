@@ -568,6 +568,82 @@ char *kp_msgs_add_text(const char *msgs, const char *role, const char *txt)
     char *r = cJSON_PrintUnformatted(a); cJSON_Delete(a); return r;
 }
 
+#define KP_TOOL_RESULT_CAP 1300
+const char *kp_tool_turn_call(kp_tool_turn_t *t, const char *id, const char *name, const char *args,
+                             kp_tool_exec_fn exec, void *ud, bool *attempted)
+{
+    static const char *invalid = "{\"ok\":false,\"error\":\"invalid_tool_arguments\"}";
+    static const char *collision = "{\"ok\":false,\"error\":\"duplicate_call_id\"}";
+    static const char *blocked = "{\"ok\":false,\"error\":\"tool_not_executed\"}";
+    static const char *unavailable = "{\"ok\":false,\"error\":\"tool_unavailable\"}";
+    *attempted = false;
+    if (!args || !*args) args = "{}";
+    cJSON *a = cJSON_ParseWithOpts(args, NULL, true);
+    if (!name || !*name || !cJSON_IsObject(a)) { cJSON_Delete(a); t->failed++; return invalid; }
+    int cached = -1;
+    for (int i = 0; i < t->n; i++) {
+        if (!strcmp(t->r[i].name, name) && cJSON_Compare(t->r[i].args, a, true)) { cached = i; break; }
+    }
+    bool with_id = id && *id;
+    if (with_id) for (int i = 0; i < t->n_ids; i++) {
+        if (strcmp(t->ids[i].id, id)) continue;
+        cJSON_Delete(a);
+        if (cached < 0 || t->ids[i].receipt != cached) { t->failed++; return collision; }
+        return t->r[cached].result;
+    }
+    char *new_id = with_id && t->n_ids < KP_TOOL_CALLS ? strdup(id) : NULL;
+    if (with_id && !new_id) { cJSON_Delete(a); t->failed++; return unavailable; }
+    if (cached >= 0) {
+        if (new_id) { t->ids[t->n_ids].id = new_id; t->ids[t->n_ids++].receipt = cached; }
+        cJSON_Delete(a); return t->r[cached].result;
+    }
+    if (t->failed || t->pending || t->uncertain || t->n >= KP_TOOL_CALLS || !exec) { free(new_id); cJSON_Delete(a); t->failed++; return blocked; }
+    kp_tool_receipt_t v = {.name = strdup(name), .args = a, .result = calloc(1, KP_TOOL_RESULT_CAP)};
+    /* 在执行前保留抑止重复所需内存；不能先执行再丢账本。 */
+    if (!v.name || !v.result) {
+        free(new_id); free(v.name); free(v.result); cJSON_Delete(a); t->failed++; return unavailable;
+    }
+    if (new_id) { t->ids[t->n_ids].id = new_id; t->ids[t->n_ids++].receipt = t->n; }
+    t->r[t->n++] = v;
+    *attempted = true;
+    bool ok = exec(name, args, v.result, KP_TOOL_RESULT_CAP, ud);
+    if (!v.result[0]) snprintf(v.result, KP_TOOL_RESULT_CAP, "%s", unavailable);
+    cJSON *r = cJSON_ParseWithOpts(v.result, NULL, true);
+    const char *status = gs(r, "status");
+    if (status && !strcmp(status, "awaiting_confirm")) t->pending++;
+    else if (status && !strcmp(status, "unknown_result")) t->uncertain++;
+    else if (ok && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok"))) t->ok++;
+    else t->failed++;
+    cJSON_Delete(r);
+    return v.result;
+}
+bool kp_tool_stream_safe(const kp_stream_t *s)
+{
+    if (!s || kp_stream_status(s) != AE_NONE) return false;
+    if (s->api == KPA_GEMINI && !s->finish[0]) return false;
+    return strcmp(s->finish, "length") && strcmp(s->finish, "content_filter") &&
+           strcmp(s->finish, "max_tokens") && strcmp(s->finish, "MAX_TOKENS");
+}
+void kp_tool_turn_note(const kp_tool_turn_t *t, const char *why, char *out, size_t cap)
+{
+    if (why && *why) snprintf(out, cap, "%s", why);
+    else if (cap) out[0] = 0;
+    if (!cap) return;
+    const char *sep = out[0] ? "\n" : "";
+    if (t->ok) { size_t n = strlen(out); snprintf(out + n, cap - n, "%s已完成 %d 项工具操作。", sep, t->ok); sep = "\n"; }
+    if (t->failed) { size_t n = strlen(out); snprintf(out + n, cap - n, "%s有工具操作未完成。", sep); sep = "\n"; }
+    if (t->pending) { size_t n = strlen(out); snprintf(out + n, cap - n, "%s有操作等待确认。请在 Kobi 屏幕确认，确认前不会执行。", sep); sep = "\n"; }
+    if (t->uncertain) { size_t n = strlen(out); snprintf(out + n, cap - n, "%s一项工具结果未能确认。请先核对设备状态，不要直接重复操作。", sep); }
+}
+void kp_tool_turn_clear(kp_tool_turn_t *t)
+{
+    for (int i = 0; i < t->n; i++) {
+        free(t->r[i].name); free(t->r[i].result); cJSON_Delete(t->r[i].args);
+    }
+    for (int i = 0; i < t->n_ids; i++) free(t->ids[i].id);
+    memset(t, 0, sizeof *t);
+}
+
 /* ======================= 语音 HTTP 适配器 ======================= */
 static char *b64(const uint8_t *d, size_t n)
 {

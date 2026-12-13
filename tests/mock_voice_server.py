@@ -203,7 +203,8 @@ def handle_chat(c, headers, body, key):
     if not j.get('model'): violation('model missing')
     msgs = j.get('messages') or []
     tools = j.get('tools') or []
-    if not tools or tools[0].get('type') != 'function': violation('tools missing')
+    tc_round = sum(1 for m in msgs if m.get('role') == 'tool')
+    if (not tools or tools[0].get('type') != 'function') and not (key == 'sk-tool-disabled' or (key.startswith('sk-tool-') and tc_round >= 3)): violation('tools missing')
     log('chat model=%s n_msgs=%d last_role=%s thinking=%s enable_thinking=%s' % (j.get('model'), len(msgs), msgs[-1].get('role') if msgs else None, j.get('thinking'), j.get('enable_thinking')))
     if key == 'sk-bad':
         b = json.dumps({'error': {'message': 'Authentication Fails', 'type': 'authentication_error'}}).encode()
@@ -213,6 +214,26 @@ def handle_chat(c, headers, body, key):
         d = ('data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n').encode()
         c.sendall(b'%x\r\n' % len(d) + d + b'\r\n')
     has_tool_result = any(m.get('role') == 'tool' for m in msgs)
+    if key.startswith('sk-tool-'):
+        if key == 'sk-tool-disabled':
+            if tools: violation('disabled tools were advertised')
+        if tc_round >= 3 and tools: violation('fourth round still advertised tools')
+        tool = 'set_volume'
+        args = {'level': 30 if key == 'sk-tool-repeat' else 30 + tc_round}
+        if key == 'sk-tool-await': args = {'level': 11}
+        if key == 'sk-tool-failure': args = {'level': 13}
+        if key == 'sk-tool-broken-json': args = '[]'
+        if key == 'sk-tool-id-collision': args = {'level': 30 + tc_round}
+        done = (key == 'sk-tool-resume' and tc_round >= 3) or (key == 'sk-tool-post-cut' and tc_round > 0)
+        if key == 'sk-tool-post-cut' and done: return
+        if not done:
+            if tc_round == 0: send(chunk('tc', {'content': '我先看看。'}))
+            args_text = args if isinstance(args, str) else json.dumps(args)
+            send(chunk('tc', {'tool_calls': [{'index': 0, 'id': 'c0' if key == 'sk-tool-id-collision' else 'c%d' % tc_round,
+                'type': 'function', 'function': {'name': tool, 'arguments': args_text}}]}))
+        else: send(chunk('tc', {'content': '工具结果都已收到了。'}))
+        send(chunk('tc', {}, 'stop' if done else 'tool_calls'))
+        d = b'data: [DONE]\n\n'; c.sendall(b'%x\r\n' % len(d) + d + b'\r\n0\r\n\r\n'); return
     if key == 'sk-tool' and not has_tool_result:
         # 与百炼 Function Calling 文档流式示例一致：首块带 id + name + 部分参数，后续块只有参数片段
         send(chunk('c1', {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'call_8f08d2b0fc0c4d8fab7123', 'type': 'function', 'function': {'name': 'set_volume', 'arguments': '{"level":'}}]}))

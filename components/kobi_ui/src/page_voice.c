@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include "cJSON.h"
 #include "kprov.h"
 #include "kapi.h"
@@ -134,39 +135,68 @@ static kv_err_t run_test(void)
 }
 
 /* ---------------- UI 线程同步调用（工具执行、组装消息都要读写 UI 状态） ---------------- */
-typedef struct { int kind; char *a, *b; char out[512]; char *ret; volatile bool done; bool ok; } sync_t;   /* 自带输入副本与输出缓冲：超时后 UI 迟到执行也不碰调用方内存 */
-extern char *ai_voice_build_msgs(const char *user_text);   /* page_ai.c */
-extern void ai_voice_event(const kv_event_t *e);           /* page_ai.c */
-extern bool ai_voice_tool(const char *name, const char *args, char *res, size_t cap);   /* 本文件下方 */
+enum { SYNC_WAITING, SYNC_RUNNING, SYNC_DONE, SYNC_EXPIRED };
+typedef struct {
+    int kind; char *a, *b; char out[1300]; char *ret; atomic_int state, refs; bool ok;
+} sync_t;
+extern char *ai_voice_build_msgs(const char *user_text);
+extern void ai_voice_event(const kv_event_t *e);
+extern bool ai_voice_tool(const char *name, const char *args, char *res, size_t cap);
+static void sync_release(sync_t *s)
+{
+    if (atomic_fetch_sub(&s->refs, 1) != 1) return;
+    free(s->a); free(s->b); free(s->ret); free(s);
+}
 static void sync_ui(void *p)
 {
-    sync_t *s = (sync_t *)p;
-    if (s->kind == 0) s->ok = ai_voice_tool(s->a, s->b, s->out, sizeof s->out);
-    else s->ret = ai_voice_build_msgs(s->a);
-    s->done = true;
+    sync_t *s = p;
+    int waiting = SYNC_WAITING;
+    /* 若 3 秒超时时工具尚未执行，迟到的 UI 回调不能再执行它。 */
+    if (atomic_compare_exchange_strong(&s->state, &waiting, SYNC_RUNNING)) {
+        if (s->kind == 0) s->ok = ai_voice_tool(s->a, s->b, s->out, sizeof s->out);
+        else s->ret = ai_voice_build_msgs(s->a);
+        atomic_store(&s->state, SYNC_DONE);
+    }
+    sync_release(s);
 }
 static bool sync_wait(sync_t *s)
 {
-    hal_ui_post(sync_ui, s);
-    for (int i = 0; i < 300 && !s->done; i++) kv_os()->sleep_ms(10);   /* 最多 3 秒 */
-    return s->done;
+    atomic_fetch_add(&s->refs, 1);
+    if (!hal_ui_post(sync_ui, s)) { sync_release(s); return false; }
+    for (int i = 0; i < 300 && atomic_load(&s->state) != SYNC_DONE; i++) kv_os()->sleep_ms(10);
+    int waiting = SYNC_WAITING;
+    atomic_compare_exchange_strong(&s->state, &waiting, SYNC_EXPIRED);
+    return atomic_load(&s->state) == SYNC_DONE;
+}
+static sync_t *sync_make(int kind, const char *a, const char *b)
+{
+    sync_t *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    atomic_init(&s->refs, 1); atomic_init(&s->state, SYNC_WAITING);
+    s->kind = kind; s->a = strdup(a); s->b = b ? strdup(b) : NULL;
+    if (!s->a || (b && !s->b)) { sync_release(s); return NULL; }
+    return s;
 }
 static bool h_tool(const char *name, const char *args, char *res, size_t cap, void *ud)
 {
     (void)ud;
-    sync_t *s = (sync_t *)calloc(1, sizeof *s); if (!s) return false;
-    s->kind = 0; s->a = strdup(name); s->b = strdup(args ? args : "{}");
-    bool ok = sync_wait(s) && s->ok;
-    if (s->done) { snprintf(res, cap, "%s", s->out); free(s->a); free(s->b); free(s); }   /* 超时：结构体留给迟到的 UI 回调（只泄漏一次，不悬空） */
+    sync_t *s = sync_make(0, name, args ? args : "{}");
+    if (!s) return false;
+    bool done = sync_wait(s), ok = done && s->ok;
+    if (done) snprintf(res, cap, "%s", s->out);
+    else snprintf(res, cap, "%s", atomic_load(&s->state) == SYNC_RUNNING || atomic_load(&s->state) == SYNC_DONE
+        ? "{\"ok\":false,\"status\":\"unknown_result\"}" : "{\"ok\":false,\"error\":\"tool_timeout\"}");
+    sync_release(s);
     return ok;
 }
 static char *h_msgs(const char *user, void *ud)
 {
     (void)ud;
-    sync_t *s = (sync_t *)calloc(1, sizeof *s); if (!s) return NULL;
-    s->kind = 1; s->a = strdup(user ? user : "");
-    char *r = sync_wait(s) ? s->ret : NULL;
-    if (s->done) { free(s->a); free(s); }
+    sync_t *s = sync_make(1, user ? user : "", NULL);
+    if (!s) return NULL;
+    char *r = NULL;
+    if (sync_wait(s)) { r = s->ret; s->ret = NULL; }
+    sync_release(s);
     return r;
 }
 
@@ -199,7 +229,8 @@ static void h_event(const kv_event_t *e, void *ud)
     evcopy_t *c = (evcopy_t *)calloc(1, sizeof *c); if (!c) return;
     c->e = *e;
     c->text = e->text ? strdup(e->text) : NULL; c->detail = e->detail ? strdup(e->detail) : NULL;
-    hal_ui_post(ev_ui, c);
+    bool posted = e->type == KV_EV_LEVEL ? hal_ui_post(ev_ui, c) : hal_ui_post_chat_ordered(ev_ui, c);
+    if (!posted) { free(c->text); free(c->detail); free(c); }
 }
 void kvui_init(void)
 {

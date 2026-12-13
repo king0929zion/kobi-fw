@@ -24,12 +24,12 @@ static int PORT = 18765;
 /* ---------------- 事件记录 ---------------- */
 static pthread_mutex_t emx = PTHREAD_MUTEX_INITIALIZER;
 static char states[256]; static int nstates;
-static char user_final[512], user_partial[512], ai_text[1024], ai_done[1024], emo[32], tool_name[64], tool_args[256], err_text[128], test_text[128], test_reason[160];
+static char user_final[512], user_partial[512], ai_text[1024], ai_done[1024], emo[32], tool_name[64], tool_args[256], err_text[128], test_text[128], test_reason[160], done_detail[32];
 static kv_err_t last_err, ai_done_err, test_err; static int n_err, n_done, n_wake, n_test, n_tool, n_level, n_user_final;
 static void reset_ev(void)
 {
     pthread_mutex_lock(&emx);
-    states[0] = 0; nstates = 0; user_final[0] = user_partial[0] = ai_text[0] = ai_done[0] = emo[0] = tool_name[0] = tool_args[0] = err_text[0] = test_text[0] = test_reason[0] = 0;
+    states[0] = 0; nstates = 0; user_final[0] = user_partial[0] = ai_text[0] = ai_done[0] = emo[0] = tool_name[0] = tool_args[0] = err_text[0] = test_text[0] = test_reason[0] = done_detail[0] = 0;
     last_err = ai_done_err = test_err = KV_OK; n_err = n_done = n_wake = n_test = n_tool = n_level = n_user_final = 0;
     pthread_mutex_unlock(&emx);
     g_spk_samples = g_spk_writes = 0; g_mic_pos = 0; g_mic_fail = 0; g_mic_speech_from = 12000; g_mic_speech_to = 48000;
@@ -45,7 +45,7 @@ static void on_event(const kv_event_t *e, void *ud)
     case KV_EV_USER_PARTIAL: snprintf(user_partial, sizeof user_partial, "%s", e->text); break;
     case KV_EV_USER_FINAL: if (e->text && *e->text) { snprintf(user_final, sizeof user_final, "%s", e->text); n_user_final++; } break;
     case KV_EV_AI_DELTA: snprintf(ai_text, sizeof ai_text, "%s", e->text); break;
-    case KV_EV_AI_DONE: snprintf(ai_done, sizeof ai_done, "%s", e->text); ai_done_err = e->err; n_done++; break;
+    case KV_EV_AI_DONE: snprintf(ai_done, sizeof ai_done, "%s", e->text); ai_done_err = e->err; snprintf(done_detail, sizeof done_detail, "%s", e->detail ? e->detail : ""); n_done++; break;
     case KV_EV_EMOTION: snprintf(emo, sizeof emo, "%s", e->text); break;
     case KV_EV_TOOL: snprintf(tool_name, sizeof tool_name, "%s", e->text); n_tool++; break;
     case KV_EV_ERROR: last_err = e->err; n_err++; snprintf(err_text, sizeof err_text, "%s", kv_err_text(e->err)); break;
@@ -60,6 +60,8 @@ static bool tool_exec(const char *name, const char *args, char *res, size_t cap,
 {
     (void)ud;
     pthread_mutex_lock(&emx); snprintf(tool_args, sizeof tool_args, "%s:%s", name, args); pthread_mutex_unlock(&emx);
+    if (strstr(args, "11")) { snprintf(res, cap, "{\"ok\":false,\"status\":\"awaiting_confirm\"}"); return true; }
+    if (strstr(args, "13")) { snprintf(res, cap, "{\"ok\":false,\"error\":\"bad_args\"}"); return false; }
     snprintf(res, cap, "{\"ok\":true}");
     return true;
 }
@@ -353,7 +355,7 @@ static void e2e(void)
     /* ASR 用同一个 Key：mock 的 sk-ttsfail 只让 TTS 失败 */
     kv_start(&c, false); CHECK(wait_idle(20000), "finished");
     CHECK(!strcmp(ai_done, "你好呀！我是 Kobi。今天想聊点什么？"), "text still shown '%s'", ai_done);
-    CHECK(last_err == KV_E_TTS_REJECTED, "tts fail err=%d", last_err);
+    CHECK(ai_done_err == KV_E_TTS_REJECTED && n_err == 0 && !strcmp(done_detail, "tts"), "tts fail err=%d", last_err);
 
     scen("timeout (no task-started)");
     c = cfg("sk-silent", "sk-ok", KV_MODE_PIPE);
@@ -553,9 +555,29 @@ static void e2e(void)
     c.tts_api = KV_SP_DEEPSEEK;
     snprintf(c.tts_key, sizeof c.tts_key, "mock-tts-second-drop");
     CHECK(kv_start(&c, false) == KV_OK && wait_idle(10000), "voice turn finishes");
-    CHECK(ai_done_err == KV_E_TTS_NET && last_err == KV_E_TTS_NET && g_spk_samples > 0 && n_done == 1 && strstr(ai_done, "今天"),
+    CHECK(ai_done_err == KV_E_TTS_NET && n_err == 0 && !strcmp(done_detail, "tts") && g_spk_samples > 0 && n_done == 1 && strstr(ai_done, "今天"),
           "previous audio and full text preserved, subsequent network failure reported (%d/%d/%ld)", ai_done_err, last_err, g_spk_samples);
 
+    static const struct { const char *key, *expect; int requests, actions; bool no_tts; } TOOL_TURNS[] = {
+        {"sk-tool-repeat", "工具调用上限", 4, 1, false},
+        {"sk-tool-resume", "工具结果都已收到了", 4, 3, false},
+        {"sk-tool-await", "确认前不会执行", 1, 1, false},
+        {"sk-tool-failure", "有工具操作未完成", 1, 1, false},
+        {"sk-tool-broken-json", "有工具操作未完成", 1, 0, false},
+        {"sk-tool-id-collision", "有工具操作未完成", 2, 1, false},
+        {"sk-tool-post-cut", "已完成 1 项工具操作", 2, 1, false},
+        {"sk-tool-repeat", "工具调用上限", 4, 1, true},
+    };
+    for (size_t i = 0; i < sizeof TOOL_TURNS / sizeof TOOL_TURNS[0]; i++) {
+        scen(TOOL_TURNS[i].key);
+        c = cfg(TOOL_TURNS[i].no_tts ? "sk-ttsfail" : "sk-ok", TOOL_TURNS[i].key, KV_MODE_PIPE);
+        CHECK(kv_start(&c, false) == KV_OK && wait_idle(12000), "turn finishes");
+        CHECK(n_done == 1 && strstr(ai_done, TOOL_TURNS[i].expect), "one terminal text (%d/%s)", n_done, ai_done);
+        CHECK(n_tool == TOOL_TURNS[i].actions && mock_count("chat model", NULL) == TOOL_TURNS[i].requests,
+              "actual actions=%d and requests=%d", n_tool, mock_count("chat model", NULL));
+        if (TOOL_TURNS[i].no_tts) CHECK(ai_done_err && !strcmp(done_detail, "tts") && n_err == 0, "terminal text survives failed TTS");
+        if (!strcmp(TOOL_TURNS[i].key, "sk-tool-post-cut")) CHECK(ai_done_err && !strcmp(done_detail, "tool_result"), "means to persist known tool result on server disconnect");
+    }
     scen("wake word thread");
     g_wn_hit_after = 6; g_wn_feeds = 0;
     kv_wake_enable(true);

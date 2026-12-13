@@ -163,6 +163,38 @@ uint32_t hal_llm_async(const ai_prov_t *p, const char *msgs, const char *tools, 
     kp_stream_t *ks = (kp_stream_t *)calloc(1, sizeof *ks);
     kp_stream_init(ks, KPA_OPENAI, NULL, NULL, NULL);
     char sse[600];
+    /* Test-only scripted model, drives the real on-screen typed tool loop. */
+    const char *scenario = NULL;
+    cJSON *m; int receipts = 0;
+    cJSON_ArrayForEach(m, a) {
+        const char *r = cJSON_GetStringValue(cJSON_GetObjectItem(m, "role"));
+        const char *v = cJSON_GetStringValue(cJSON_GetObjectItem(m, "content"));
+        if (r && !strcmp(r, "tool")) receipts++;
+        if (r && !strcmp(r, "user") && v && !strncmp(v, "tooltest:", 9)) scenario = v + 9;
+    }
+    if (scenario) {
+        bool success = !strcmp(scenario, "normal") && receipts > 0;
+        bool error = !strcmp(scenario, "disconnect") && receipts > 0;
+        bool repeat = !strcmp(scenario, "repeat");
+        bool awaiting = !strcmp(scenario, "await");
+        bool fail = !strcmp(scenario, "failure");
+        if (!success && !error) {
+            char args[48];
+            if (awaiting) snprintf(args, sizeof args, "{\\\"on\\\":false}");
+            else snprintf(args, sizeof args, "{\\\"level\\\":%d}", fail ? 1000 : repeat ? 42 : receipts == 3 ? 90 : 40 + receipts);
+            snprintf(sse, sizeof sse,
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_sim%d\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":\"%s\"}}]}}]}\n\n"
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                receipts, awaiting ? "set_wifi" : "set_brightness", args);
+            kp_stream_feed(ks, sse, strlen(sse)); kp_stream_end(ks);
+        }
+        cJSON_Delete(a);
+        if (!receipts && !success) cb("我先看看。", false, 0, ud);
+        if (success) cb("亮度已调整。", false, 0, ud);
+        if (tcb && !error) tcb(ks, 200, NULL, ud); else { kp_stream_free(ks); free(ks); }
+        cb(NULL, true, error ? AE_CUT : 0, ud);
+        return seq;
+    }
     if (tools && role && !strcmp(role, "user") && c && strstr(c, "亮度")) {
         int lv = 50; for (const char *q = c; *q; q++) if (*q >= '0' && *q <= '9') { lv = atoi(q); break; }
         snprintf(sse, sizeof sse,
@@ -290,6 +322,7 @@ bool hal_ui_post(void (*fn)(void *), void *arg)
     pthread_mutex_unlock(&s_uiq_mx);
     return ok;   /* r4.1：队列满 = 投递失败，调用方回收 */
 }
+bool hal_ui_post_chat_ordered(void (*fn)(void *), void *arg) { return hal_ui_post(fn, arg); }
 void sim_ui_drain(void)
 {
     uip_t q[256]; int n;
