@@ -291,6 +291,15 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "banner")) { extern void kui_banner(const char *, const char *, const char *); kui_banner("timer", "计时结束", "05:00 计时已完成"); }
         }
         else if (!strcmp(cmd, "kbtype")) { sscanf(line, "%*s %127s", a); extern void kui_kb_test_type(const char *); kui_kb_test_type(a); }
+        else if (!strcmp(cmd, "kbtest")) {
+            sscanf(line, "%*s %127s", a);
+            if (!strcmp(a, "empty")) kui_keyboard_open("输入", "", false, NULL, NULL);
+            else if (!strcmp(a, "utf8")) kui_keyboard_open("输入", "你好🙂", false, NULL, NULL);
+            else if (!strcmp(a, "key")) kui_keyboard_open_ex("Key", "secret", KB_KEY, 128, NULL, NULL);
+            else if (!strcmp(a, "url")) kui_keyboard_open_ex("地址", "https://x.y", KB_URL, 128, NULL, NULL);
+            else if (!strcmp(a, "forceclose")) kui_keyboard_close();
+        }
+        else if (!strcmp(cmd, "kbstate")) { extern void kui_kb_sim_state(void); kui_kb_sim_state(); }
         else if (!strcmp(cmd, "press")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; ptr_down = true; step(20); }
         else if (!strcmp(cmd, "move")) { sscanf(line, "%*s %d %d", &x, &y); ptr.x = x; ptr.y = y; step(16); }
         else if (!strcmp(cmd, "release")) { ptr_down = false; step(20); }
