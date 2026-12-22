@@ -20,9 +20,9 @@ def set_kobi(**fields):
 
 cmd = 'theme light\ngo appearance\nwait 850\nshot appearance\n'
 cmd += tap(286, 20, 850) + 'mark\nshot daily\n'
-cmd += tap(230, 20) + 'shot christmas-empty\n'
+cmd += tap(198, 20) + 'shot christmas-empty\n'
 expected = []
-for tab, first in ((230, 10), (285, 13)):
+for tab, first in ((198, 10), (244, 13)):
     for offset, (x,y) in enumerate(((266, 82), (175, 168), (266, 168))):
         idx = first + offset
         cmd += tap(tab, 20) + tap(x, y, 850)
@@ -32,7 +32,7 @@ for tab, first in ((230, 10), (285, 13)):
         cmd += 'theme dark\nwait 500\n' + f'shot dark-{idx}\n'
         cmd += 'theme light\ngo deco\nwait 700\n'
 # Picking None on the Halloween shelf; original scarf remains reachable.
-cmd += tap(175, 82) + 'kapiget /api/v1/settings\n' + tap(175, 20)
+cmd += tap(175, 82) + 'kapiget /api/v1/settings\n' + tap(154, 20)
 cmd += tap(158, 207) + 'kapiget /api/v1/settings\nshot daily-restored\n'
 expected += [0, 9]
 cmd += 'home\nwait 750\n'

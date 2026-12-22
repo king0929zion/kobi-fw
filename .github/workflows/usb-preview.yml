@@ -1,0 +1,69 @@
+name: Publish verified r4.3.15 USB preview
+on:
+  push:
+    branches: ["release/r4.3.15-usb-preview"]
+    paths: [".github/workflows/usb-preview.yml"]
+permissions:
+  actions: read
+  contents: read
+env:
+  GH_REPO: ${{ github.repository }}
+  CANDIDATE: 18b90406e05b5d0511ab2343c514f524cc2f2c85
+  RUN_ID: '51086509002'
+  APP_SHA256: 428322afcb4d8fa009bbd7b8ed5112150eabd1bcb29bba7afe29d032de8ef4a3
+  TAG: r4.3.15-usb-preview
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify build provenance and package without OTA credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(gh run view "$RUN_ID" --json headSha,conclusion --jq '.headSha+" "+.conclusion')" = "$CANDIDATE success"
+          gh run download "$RUN_ID" -n "kobi-c5-unsigned-$CANDIDATE" -D firmware
+          (cd firmware && sha256sum -c SHA256SUMS)
+          mkdir delivery
+          python3 tools/usb_preview/package.py firmware delivery/Kobi-r4.3.15-USB-preview.zip "$APP_SHA256"
+          unzip -q delivery/Kobi-r4.3.15-USB-preview.zip -d check
+          python3 check/upgrade.py --check-only
+          git archive --format=tar.gz --prefix=Kobi-r4.3.15/ -o delivery/Kobi-r4.3.15-source.tar.gz "$CANDIDATE"
+          cp tools/usb_preview/validation.md delivery/Kobi-r4.3.15-validation.md
+          cd delivery
+          sha256sum Kobi-* > SHA256SUMS-r4.3.15.txt
+          cat SHA256SUMS-r4.3.15.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usb-delivery
+          path: delivery/
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: usb-delivery
+          path: delivery
+      - name: Create new pre-release and re-download assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd delivery && sha256sum -c SHA256SUMS-r4.3.15.txt)
+          gh release create "$TAG" delivery/* --target "$CANDIDATE" --prerelease --latest=false \
+            --title 'Kobi OS r4.3.15 · USB 测试版' --notes-file delivery/Kobi-r4.3.15-validation.md
+          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName
+          test "$(gh api repos/$GH_REPO/git/ref/tags/$TAG --jq .object.sha)" = "$CANDIDATE"
+          gh release download "$TAG" -D verify
+          cmp verify/SHA256SUMS-r4.3.15.txt delivery/SHA256SUMS-r4.3.15.txt
+          (cd verify && sha256sum -c SHA256SUMS-r4.3.15.txt)

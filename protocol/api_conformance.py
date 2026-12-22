@@ -6,6 +6,7 @@
 import base64, hashlib, json, os, socket, struct, sys, time, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ks1, spec
+EXPECTED_FW = os.environ.get("KOBI_EXPECT_FW", "r4.3.15")
 DS_ONLY = os.getenv("KOBI_DEEPSEEK_ONLY") == "1"
 SPEECH_IDS = ["deepseek"] if DS_ONLY else ["dashscope","openai","volc","deepseek"]
 
@@ -127,7 +128,7 @@ def v12():
     step("1.2 capabilities 新枚举", st, j, 200, lambda j: j["enums"]["bubble.freq"] == ["low", "normal", "high"] and j["enums"]["voice.asrProvider"] == SPEECH_IDS and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""] + spec.AI_PRESETS12)
     st, j = req("GET", "/api/v1/capabilities")
     step("旧客户端 capabilities 不含 1.2", st, j, 200, lambda j: "tools" not in j["features"] and "bubble.freq" not in j["enums"] and j["enums"]["ai.provider"] == spec.AI_PRESETS + [""])
-    st, j = r("GET", "/api/v1/info"); step("info fw r4.3.5", st, j, 200, lambda j: j["fw"] == "r4.3.5")
+    st, j = r("GET", "/api/v1/info"); step("info fw " + EXPECTED_FW, st, j, 200, lambda j: j["fw"] == EXPECTED_FW)
     # §6.1 设置
     d12 = spec.default_settings(True)
     st, j = r("GET", "/api/v1/settings")
@@ -143,7 +144,7 @@ def v12():
     st, j = r("PATCH", "/api/v1/settings/env", {"offset": -2.3}); step("env.offset 合法", st, j, 200, lambda j: abs(j["values"]["offset"] + 2.3) < 1e-9)
     st, j = r("PATCH", "/api/v1/settings", {"bubble": {"freq": "normal"}, "env": {"offset": -1.5}}); step("新组恢复默认", st, j, 200, lambda j: j["settings"]["bubble"]["freq"] == "normal" and j["settings"]["env"]["offset"] == -1.5)
     # §2 工具
-    st, j = r("GET", "/api/v1/tools"); step("tools 列表与注册表一致", st, j, 200, lambda j: j["rev"] == 1 and j["items"] == TOOLS_REF and len(j["items"]) == 35)
+    st, j = r("GET", "/api/v1/tools"); step("tools 列表与注册表一致", st, j, 200, lambda j: j["rev"] == 2 and j["items"] == TOOLS_REF and len(j["items"]) == 36)
     st, j = r("GET", "/api/v1/events?since=0"); seq0 = j["seq"]
     st, j = r("POST", "/api/v1/tools/call", {"args": {}}); step("tools/call 缺工具名", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "name")
     st, j = r("POST", "/api/v1/tools/call", {"name": "nope"}); step("未知工具 404", st, j, 404, E("unknown_tool"))
@@ -273,7 +274,7 @@ def v13():
     st, j = r("GET", "/api/v1/chats/search?q=%E4%BD%A0%E5%A5%BD"); step("搜索（无结果）", st, j, 200, lambda j: j["items"] == [] and j["truncated"] is False)
     st, j = r("GET", "/api/v1/chats/search?q=a&limit=51"); step("搜索 limit 51", st, j, 400, lambda j: j["error"]["field"] == "limit")
     st, b, hd = req("GET", "/api/v1/chats/export", headers=V13H, raw=True); jj = json.loads(b) if st == 200 else None
-    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == "r4.3.5" and "kobi-chats.json" in hd.get("Content-Disposition", ""))
+    step("导出全部（空）", st, jj, 200, lambda j: j["chats"] == [] and j["fw"] == EXPECTED_FW and "kobi-chats.json" in hd.get("Content-Disposition", ""))
     st, j = r("POST", "/api/v1/chats"); step("POST /chats 405", st, j, 405, E("method_not_allowed"))
     st, j = r("DELETE", "/api/v1/chats"); step("清空缺确认头", st, j, 400, lambda j: j["error"]["code"] == "bad_value" and j["error"]["field"] == "X-Kobi-Confirm")
     st, j = r("DELETE", "/api/v1/chats", headers={"X-Kobi-Confirm": "clear-all"}); step("清空", st, j, 204)
@@ -291,7 +292,7 @@ def main():
     st, j = req("GET", "/api/v1/hello", token=False); step("hello", st, j, 200, lambda j: j["proto"] == 1 and j["fw"])
     BOOT = j.get("boot")
     # v1.1 版本协商（CHANGES-r4.1 §0）：首次设置（没有已配对手机）时配对窗口不限时
-    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == "r4.3.5" and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
+    step("hello v1.1/1.2/1.3 字段", st, j, 200, lambda j: j["protoMinor"] == 3 and j["fw"] == EXPECTED_FW and len(j["boot"]) == 8 and int(j["boot"], 16) >= 0 and j["deviceId"] == j["sn"]
          and j["pairWindow"]["open"] is True and j["pairWindow"]["expiresIn"] is None and "lastReset" in j)
     st, j = req("GET", "/api/v1/settings", token=False); step("无令牌 401", st, j, 401, E("unauthorized"))
     st, j = req("GET", "/api/v1/settings", token=False, headers={"Authorization": "Bearer nope"}); step("错令牌 401", st, j, 401, E("unauthorized"))

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = "r4.3.5"; BOARD = "esp32c5-touch-lcd-2.8"
+FW = os.environ.get("KOBI_EXPECT_FW", "r4.3.15"); BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):
@@ -1164,7 +1164,7 @@ def tool_run(name, a):
     r = tool_exec(name, a); D.emit("tool.called", {"name": name, "by": "app", "ok": r["ok"], "error": None if r["ok"] else r.get("error")}); return r
 
 @route("GET", "/api/v1/tools")
-def h_tools(m, q, b, ctx): return 200, {"rev": 1, "items": TOOLS}
+def h_tools(m, q, b, ctx): return 200, {"rev": 2, "items": TOOLS}
 
 @route("POST", "/api/v1/tools/call")
 def h_tool_call(m, q, b, ctx):
