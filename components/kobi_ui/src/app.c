@@ -63,7 +63,13 @@ void boot_start(void (*done)(void))
     desk_kobi_set_enabled(false);
     lv_obj_set_style_opa(s_off, LV_OPA_COVER, 0);
     kobi_set_visible(KOBI, false);
-    lv_timer_create(boot_step, 200, NULL);
+    if (!lv_timer_create(boot_step, 200, NULL)) {
+        s_boot = false;
+        lv_obj_set_style_opa(s_off, LV_OPA_TRANSP, 0);
+        kobi_set_visible(KOBI, true);
+        desk_kobi_set_enabled(true);
+        if (done) done();
+    }
 }
 
 /* ---------------- r4.0 息屏时钟 ---------------- */
@@ -253,6 +259,11 @@ void kui_start(void)
     lv_obj_set_style_text_font(scr, F_BODY_M, 0);
     nav_init(scr);
     KOBI = kobi_create(nav_kobi_layer(), 136);
+    if (!KOBI) {
+        /* Avoid starting dependent services on a partially mounted desktop. */
+        KOBI = kobi_create(nav_kobi_layer(), 104);
+        if (!KOBI) return;
+    }
 
     kobi_set_shape(KOBI, kobi_shape_for_setting(g_set.shape));
     kobi_set_pos(KOBI, 160, 118, 1);
@@ -273,5 +284,5 @@ void kui_start(void)
     tools_service_start();      /* 计时器 / 番茄钟：开机即用 RTC 恢复 */
     calendar_service_start();   /* 日程提醒：开机即检查，不必先打开日历 */
     if (hal_data_readonly()) kui_notify(NK_SYS, "storage", "数据分区异常", "已停止写入以保护原有数据，可在 关于设备 处理", "about", 0);
-    if (kres_status() != KRES_OK) { lv_timer_t *t = lv_timer_create(res_warn, 1200, NULL); lv_timer_set_repeat_count(t, 1); }
+    if (kres_status() != KRES_OK) { lv_timer_t *t = lv_timer_create(res_warn, 1200, NULL); if (t) lv_timer_set_repeat_count(t, 1); }
 }

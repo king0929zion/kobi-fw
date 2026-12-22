@@ -577,8 +577,8 @@ static void scan_got(const hal_ap_t *aps, int n, void *ud)
 {
     (void)ud;
     s_scanning = false;
-    s_naps = n > 20 ? 20 : n;
-    memcpy(s_aps, aps, sizeof(hal_ap_t) * s_naps);
+    s_naps = (!aps || n <= 0) ? 0 : n > 20 ? 20 : n;
+    if (s_naps) memcpy(s_aps, aps, sizeof(hal_ap_t) * s_naps);
     if (s_wl) wifi_draw();
 }
 static void conn_got(bool ok, const char *msg, void *ud)
@@ -591,15 +591,15 @@ static void pass_done(const char *t, void *ud)
 {
     (void)ud;
     if (!t) return;
-    hal_wifi_connect_async(s_conn_ssid, t, conn_got, NULL);
     kui_toast("正在连接…");
+    hal_wifi_connect_async(s_conn_ssid, t, conn_got, NULL);
 }
 static void ap_click(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     snprintf(s_conn_ssid, sizeof s_conn_ssid, "%s", s_aps[i].ssid);
     if (s_aps[i].secure) kui_keyboard_open(s_aps[i].ssid, "", true, pass_done, NULL);
-    else { hal_wifi_connect_async(s_conn_ssid, "", conn_got, NULL); kui_toast("正在连接…"); }
+    else { kui_toast("正在连接…"); hal_wifi_connect_async(s_conn_ssid, "", conn_got, NULL); }
 }
 static void wifi_sw(lv_event_t *e)
 {
@@ -608,7 +608,7 @@ static void wifi_sw(lv_event_t *e)
     if (g_set.wifi_on) { s_scanning = true; hal_wifi_scan_async(scan_got, NULL); }
     wifi_draw();
 }
-static void wifi_scan(lv_event_t *e) { (void)e; if (!g_set.wifi_on) return; s_scanning = true; hal_wifi_scan_async(scan_got, NULL); wifi_draw(); }
+static void wifi_scan(lv_event_t *e) { (void)e; if (!g_set.wifi_on || s_scanning) return; s_scanning = true; hal_wifi_scan_async(scan_got, NULL); wifi_draw(); }
 static void forget_do(int i, void *ud) { (void)ud; if (i != 1) return; char s[33]; hal_wifi_state(s, sizeof s); hal_wifi_forget(s); kui_toast("已忽略此网络"); if (s_wl) wifi_draw(); }
 static void forget_cb(lv_event_t *e)
 {

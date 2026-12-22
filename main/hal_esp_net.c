@@ -568,13 +568,13 @@ void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *l
 }
 
 /* ================= TTS ================= */
-static volatile bool s_tts_stop, s_tts_playing;
+static _Atomic bool s_tts_stop, s_tts_playing;
 typedef struct { hal_ai_cfg_t cfg; char voice[32]; char *text; float speed; hal_result_cb_t cb; void *ud; bool ok; char msg[48]; } tts_job_t;
 static void tts_ui(void *p) { tts_job_t *j = (tts_job_t *)p; if (j->cb) j->cb(j->ok, j->msg, j->ud); free(j->text); free(j); }
 static void tts_task(void *p)
 {
     tts_job_t *j = (tts_job_t *)p;
-    s_tts_playing = true; s_tts_stop = false;
+
     char *body = ai_build_tts_body(j->cfg.model, j->voice, j->text, j->speed);   /* 16：cJSON 转义（制表符、回车、引号、反斜杠） */
     esp_err_t oe;
     esp_http_client_handle_t h = body ? hal_open_post(&j->cfg, "/audio/speech", "application/json", strlen(body), 30000, &oe) : NULL;
@@ -587,20 +587,29 @@ static void tts_task(void *p)
         else if (xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(2000)) == pdTRUE) {
             if (hal_audio_open()) {
                 bsp_board_pa_set(true);
-                char buf[2048]; int n, carry = 0; bool first = true;
-                while (!s_tts_stop && (n = esp_http_client_read(h, buf + carry, sizeof buf - carry)) > 0) {
+                int16_t samples[1024];
+                char *buf = (char *)samples;
+                int n = 0, carry = 0;
+                bool first = true, wrote = false;
+                while (!s_tts_stop &&
+                       (n = esp_http_client_read(h, buf + carry, sizeof samples - carry)) > 0) {
                     n += carry;
-                    int off = 0;
-                    if (first && n >= 44 && !memcmp(buf, "RIFF", 4)) off = 44;
+                    if (first && (n < 4 || (!memcmp(buf, "RIFF", 4) && n < 44))) {
+                        carry = n;
+                        continue;
+                    }
+                    int off = first && !memcmp(buf, "RIFF", 4) ? 44 : 0;
                     first = false;
                     int even = (n - off) & ~1;
-                    hal_play_pcm((int16_t *)(buf + off), even / 2);
-                    carry = (n - off) - even;
+                    if (even) { hal_play_pcm(samples + off / 2, even / 2); wrote = true; }
+                    carry = n - off - even;
                     if (carry) buf[0] = buf[off + even];
                 }
                 vTaskDelay(pdMS_TO_TICKS(80));
                 bsp_board_pa_set(false);
-                j->ok = true;
+                j->ok = !s_tts_stop && wrote && n == 0 && !carry &&
+                        esp_http_client_is_complete_data_received(h);
+                if (!j->ok) snprintf(j->msg, sizeof j->msg, "%s", s_tts_stop ? "已停止" : "音频接收不完整");
             }
             xSemaphoreGive(g_audio_mx);
         }
@@ -617,8 +626,15 @@ void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text,
     if (!j) { if (cb) cb(false, "内存不足", ud); return; }
     j->speed = speed;
     j->cfg = *cfg; snprintf(j->voice, sizeof j->voice, "%s", voice && *voice ? voice : "nova");
-    j->text = strdup(text); j->cb = cb; j->ud = ud;
+    if (atomic_exchange(&s_tts_playing, true)) {
+        free(j);
+        if (cb) cb(false, "正在朗读", ud);
+        return;
+    }
+    s_tts_stop = false;
+    j->text = text ? strdup(text) : NULL; j->cb = cb; j->ud = ud;
     if (!j->text || xTaskCreate(tts_task, "tts", 8192, j, 5, NULL) != pdPASS) {
+        s_tts_playing = false;
         snprintf(j->msg, sizeof j->msg, "内存不足");
         tts_ui(j);
     }

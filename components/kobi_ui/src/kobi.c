@@ -17,7 +17,10 @@ static int deco_shape_index(int engine_idx)
     return -1;
 }
 
-typedef struct { float weight[64]; spring_t s; bool on; } dent_t;
+/* Each angle advances exactly eight samples. The profile table is shared
+ * between all touches and all previews. Linear interpolation wraps at TAU. */
+typedef struct { int index; float frac; spring_t s; bool on; } dent_t;
+static float dent_profile[257];
 enum { ROT_RESET, SIZE_RESET, BREATH_RESET, INFLATE_RESET, TILT, EXPR_RESET, LOOK_RESET, N_DUE };
 
 struct kobi_s {
@@ -76,7 +79,13 @@ static void deform(void *ud, float *r)
         if (!dn->on) continue;
         float dep = dn->s.x;
         if (fabsf(dep) < .0008f) continue;
-        for (int i = 0; i < 64; i++) r[i] *= 1 + dep * dn->weight[i];
+        for (int i = 0; i < 64; i++) {
+            int j = (dn->index + i * 8) & 511;
+            int next = (j + 1) & 511;
+            float a = dent_profile[j > 256 ? 512 - j : j];
+            float b = dent_profile[next > 256 ? 512 - next : next];
+            r[i] *= 1 + dep * (a + (b-a) * dn->frac);
+        }
     }
 }
 
@@ -126,7 +135,7 @@ static void tick_cb(lv_timer_t *t)
 
 void kobi_tick(kobi_t *k, float dt)
 {
-    if (!k->running || !k->visible || k->cached) return;
+    if (!k || !k->running || !k->visible || k->cached || !isfinite(dt) || dt <= 0) return;
     run_due(k);
     k->clock += dt;
     k->breath_phase += dt * k->breath_rate;
@@ -303,17 +312,21 @@ void kobi_look_off(kobi_t *k, float morph)
 void kobi_blink(kobi_t *k) { k->eng.blink_at = k->clock; }
 void kobi_dent(kobi_t *k, float angle, float depth)
 {
+    if (!k || !isfinite(angle) || !isfinite(depth)) return;
     int slot = -1;
     for (int i = 0; i < 4; i++) if (!k->dents[i].on) { slot = i; break; }
     if (slot < 0) { memmove(&k->dents[0], &k->dents[1], sizeof(dent_t) * 3); slot = 3; }
     dent_t *d = &k->dents[slot];
-    /* The angular response is constant for the lifetime of this touch. */
-    for (int i = 0; i < 64; i++) {
-        float df = fmodf(fabsf((float)i / 64 * TAU - angle), TAU);
-        if (df > 3.14159265f) df = TAU - df;
-        float g1 = df / .62f, g2 = (3.14159265f - df) / .9f;
-        d->weight[i] = .22f * expf(-(g2*g2)) - expf(-(g1*g1));
+    if (dent_profile[0] == 0.f) {
+        for (int i = 0; i <= 256; ++i) {
+            float df = (float)i / 512 * TAU;
+            float g1 = df / .62f, g2 = (3.14159265f - df) / .9f;
+            dent_profile[i] = .22f * expf(-(g2*g2)) - expf(-(g1*g1));
+        }
     }
+    float phase = -fmodf(angle, TAU) * (512.f / TAU);
+    d->index = (int)floorf(phase);
+    d->frac = phase - d->index;
     d->on = true; d->s = spring_mk(0, 520 * P()->spring, .55f); d->s.v = depth * 28;
 }
 
@@ -409,9 +422,14 @@ static deco_pose_t deco_pose(const kobi_t *k, const kobi_deco_t *d, int selectio
     canon = KOBI_DECO_FITS[selection][to];
     float t = kobi_engine_shape_mix(&k->eng, k->clock);
     if (t >= 1.f) return canon;
-    int from = deco_shape_index(k->eng.shape_prev);
-    if (from < 0) return canon;
-    deco_pose_t p = KOBI_DECO_FITS[selection][from];
+    deco_pose_t p = {0};
+    for (int i = 0; i < 6; ++i) {
+        float weight = k->eng.source_weight[KOBI_SETTING_SHAPES[i]];
+        if (!weight) continue;
+        deco_pose_t q = KOBI_DECO_FITS[selection][i];
+        p.x += q.x * weight; p.y += q.y * weight;
+        p.scale += q.scale * weight; p.angle += q.angle * weight;
+    }
     return (deco_pose_t){p.x + (canon.x-p.x)*t, p.y + (canon.y-p.y)*t,
                          p.scale + (canon.scale-p.scale)*t, p.angle + (canon.angle-p.angle)*t};
 }

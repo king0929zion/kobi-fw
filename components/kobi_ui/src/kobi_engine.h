@@ -24,6 +24,9 @@ typedef void (*kobi_deform_fn)(void *ud, float *radii);
 typedef struct {
     int shape, shape_prev;      /* -1 = 无 */
     float shape_at;
+    /* Source pose at the last interruption. Shapes share weights with stickers. */
+    float source_weight[KOBI_SHAPE_N];
+    float eye_source[KOBI_SHAPE_N][2];
     kobi_expr_t expr, expr_prev;
     int expr_id, expr_prev_id;  /* 表中下标，-1 表示自定义（如长按眯眼），-2 表示无 */
     float expr_at;

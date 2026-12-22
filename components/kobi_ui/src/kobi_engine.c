@@ -87,6 +87,9 @@ void kobi_engine_init(kobi_engine_t *e, int shape, int expr)
 void kobi_engine_set_shape(kobi_engine_t *e, int shape, float now)
 {
     if ((unsigned)shape >= KOBI_SHAPE_N || shape == e->shape) return;
+    float t = kobi_engine_shape_mix(e, now);
+    for (int i = 0; i < KOBI_SHAPE_N; ++i) e->source_weight[i] *= 1.f - t;
+    e->source_weight[e->shape] += t;
     e->shape_prev = e->shape; e->shape = shape; e->shape_at = now;
 }
 
@@ -112,13 +115,22 @@ void kobi_engine_expr_now(kobi_engine_t *e, float now, kobi_expr_t *out)
     blend_expr(&e->expr_prev, &e->expr, ease_out_quint(clampf(k, 0, 1)), out);
 }
 
+static void eye_offset(const kobi_engine_t *e, int shape, float now, float *out)
+{
+    const float *to = KOBI_EYE_OFF[shape][e->expr_id + 1];
+    float t = ease_out_quint(clampf((now - e->expr_at) / .45f, 0.f, 1.f));
+    for (int j = 0; j < 2; ++j)
+        out[j] = t >= 1.f ? to[j] : lerpf(e->eye_source[shape][j], to[j], t);
+}
+
 void kobi_engine_set_expr(kobi_engine_t *e, const kobi_expr_t *x, int id, float now)
 {
     if (id >= 0 && id == e->expr_id) return;   /* 同一对象不重复设置（与 JS 引用比较一致） */
-    if (!x || id >= KOBI_EXPR_N) return;
+    if (!x || id < -1 || id >= KOBI_EXPR_N) return;
     /* A second touch can interrupt the 450 ms transition. Keep the displayed pose. */
     kobi_expr_t current;
     kobi_engine_expr_now(e, now, &current);
+    for (int i = 0; i < KOBI_SHAPE_N; ++i) eye_offset(e, i, now, e->eye_source[i]);
     e->expr_prev = current; e->expr_prev_id = e->expr_id;
     e->expr = *x; e->expr_id = id; e->expr_at = now;
 }
@@ -154,35 +166,32 @@ static void shape_now(kobi_engine_t *e, float now, float *out)
     float t = kobi_engine_shape_mix(e, now);
     if (t >= 1.f) memcpy(out, to, sizeof(float) * 64);
     else {
-        const float *from = KOBI_SHAPE_RADII[e->shape_prev];
-        for (int i = 0; i < 64; i++) out[i] = lerpf(from[i], to[i], t);
+        memset(out, 0, sizeof(float) * KOBI_SAMPLES);
+        for (int j = 0; j < KOBI_SHAPE_N; ++j) {
+            float weight = e->source_weight[j];
+            if (weight == 0) continue;
+            for (int i = 0; i < KOBI_SAMPLES; ++i) out[i] += weight * KOBI_SHAPE_RADII[j][i];
+        }
+        for (int i = 0; i < KOBI_SAMPLES; ++i) out[i] = lerpf(out[i], to[i], t);
     }
     if (e->deform) e->deform(e->deform_ud, out);
 }
 
-static void eye_off(int shape, int expr_id, float *xy)
-{
-    if (shape < 0) { xy[0] = xy[1] = 0; return; }
-    int idx = expr_id >= 0 ? expr_id + 1 : 0;
-    xy[0] = KOBI_EYE_OFF[shape][idx][0]; xy[1] = KOBI_EYE_OFF[shape][idx][1];
-}
-static void sur_axe(float debut, float duree, const float *a, const float *b, float now, float *o)
-{
-    if (a[0] == b[0] && a[1] == b[1]) { o[0] = b[0]; o[1] = b[1]; return; }
-    float k = (now - debut) / duree;
-    if (k >= 1) { o[0] = b[0]; o[1] = b[1]; return; }
-    float t = ease_out_quint(clampf(k, 0, 1));
-    o[0] = lerpf(a[0], b[0], t); o[1] = lerpf(a[1], b[1], t);
-}
 static void decalage(kobi_engine_t *e, float now, float *o)
 {
-    float a[2], b[2], pa[2], pb[2];
-    int prev_id = e->expr_prev_id >= 0 ? e->expr_prev_id : -1;
-    eye_off(e->shape_prev, prev_id, a); eye_off(e->shape_prev, e->expr_id, b);
-    sur_axe(e->expr_at, .45f, a, b, now, pa);
-    eye_off(e->shape, prev_id, a); eye_off(e->shape, e->expr_id, b);
-    sur_axe(e->expr_at, .45f, a, b, now, pb);
-    sur_axe(e->shape_at, .45f, pa, pb, now, o);
+    eye_offset(e, e->shape, now, o);
+    float t = kobi_engine_shape_mix(e, now);
+    if (t >= 1.f) return;
+    float from[2] = {0};
+    for (int i = 0; i < KOBI_SHAPE_N; ++i) {
+        float weight = e->source_weight[i], xy[2];
+        if (weight == 0) continue;
+        eye_offset(e, i, now, xy);
+        from[0] += xy[0] * weight;
+        from[1] += xy[1] * weight;
+    }
+    o[0] = lerpf(from[0], o[0], t);
+    o[1] = lerpf(from[1], o[1], t);
 }
 
 static float radius_at(const float *radii, float angle)

@@ -99,9 +99,17 @@ void app_main(void)
     hal_boot_stage(BS_UI);
     if (bsp_display_lock(UINT32_MAX)) {
         kui_start();
+        if (!KOBI) {
+            bsp_display_unlock();
+            ESP_LOGE(TAG, "角色画布分配失败，停止启动并保留 OTA 回滚状态");
+            return;
+        }
         { extern void hal_ui_boost(bool on); hal_ui_boost(true); }   /* r4.3.1：亮屏期间 CPU 满频（见 hal_backlight_set） */
         boot_start(NULL);
         bsp_display_unlock();
+    } else {
+        ESP_LOGE(TAG, "无法取得显示锁，停止启动并保留 OTA 回滚状态");
+        return;
     }
     bsp_display_show();
     hal_esp_post_ui();

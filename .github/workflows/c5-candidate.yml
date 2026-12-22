@@ -45,6 +45,23 @@ jobs:
           export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" PYTHON_PIL="$(command -v python)"
           python sim/build_sim.py
           export KOBI_RES="$PWD/build-sim/kobi-res.bin"
+          gcc -O2 -Icomponents/kobi_ui/src tests/test_pose_continuity.c components/kobi_ui/src/{kobi_engine,kobi_tables}.c -lm -o build-host/pose
+          build-host/pose
+          gcc -O2 -DLV_CONF_INCLUDE_SIMPLE=1 -DLV_LVGL_H_INCLUDE_SIMPLE=1 -DKOBI_SIM=1 -Isim -Imanaged_components/lvgl__lvgl -Icomponents/kobi_ui/include -Icomponents/kobi_ui/src -Icomponents/kobi_core/include -I"$IDF_PATH/components/json/cJSON" tests/test_render_strips.c components/kobi_ui/src/raster.c build-sim/managed_components_lvgl__lvgl_*.o -lm -lpthread -o build-host/strip
+          build-host/strip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kobi-simulator-${{ github.sha }}
+          path: |
+            build-sim/kobi_sim
+            build-sim/kobi-res.bin
+      - name: LVGL interaction, OTA and resource checks
+        shell: bash
+        run: |
+          set -eo pipefail
+          . "$IDF_PATH/export.sh"
+          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" KOBI_RES="$PWD/build-sim/kobi-res.bin"
           python tests/sim_settings_bento.py
           python tests/sim_keyboard.py
           python tests/sim_2048.py
@@ -53,3 +70,4 @@ jobs:
           python tests/sim_bubble_geometry.py build-sim/kobi_sim build-sim/bubble-shots
           python tests/sim_tool_turn.py
           bash tests/run_ota.sh
+          python tests/sim_render_stress.py
