@@ -49,15 +49,12 @@ const char *TAG_HAL = "hal";
 
 /* ================= UI 线程投递 ================= */
 typedef struct { void (*fn)(void *); void *arg; } post_t;
-static void post_tramp(void *p) { post_t *x = (post_t *)p; x->fn(x->arg); free(x); }
 bool hal_ui_post(void (*fn)(void *), void *arg)
 {
-    post_t *x = (post_t *)malloc(sizeof(post_t));
-    if (!x) return false;
-    x->fn = fn; x->arg = arg;
-    bool ok = false;
-    if (bsp_display_lock(UINT32_MAX)) { ok = lv_async_call(post_tramp, x) == LV_RESULT_OK; bsp_display_unlock(); }
-    if (!ok) free(x);
+    if (!fn || !bsp_display_lock(UINT32_MAX)) return false;
+    /* lv_async_call already owns a callback/argument pair. */
+    bool ok = lv_async_call(fn, arg) == LV_RESULT_OK;
+    bsp_display_unlock();
     return ok;
 }
 /* Chat stream fragments and completion must arrive FIFO. LVGL's individual
@@ -455,23 +452,34 @@ static void play_task(void *p)
     play_job_t *j = (play_job_t *)p;
     FILE *f = fopen(j->path, "rb");
     if (f && xSemaphoreTake(g_audio_mx, pdMS_TO_TICKS(2000)) == pdTRUE) {
-        if (hal_audio_open()) {
-            fseek(f, 44, SEEK_SET);
-            bsp_board_pa_set(true);
-            int16_t *b = (int16_t *)malloc(4096); size_t n;
-            while (b && (n = fread(b, 1, 4096, f)) > 1) hal_play_pcm(b, n / 2);
-            free(b); vTaskDelay(pdMS_TO_TICKS(60)); bsp_board_pa_set(false); j->ok = true;
+        if (fseek(f, 44, SEEK_SET) == 0 && hal_audio_open()) {
+            int16_t *b = malloc(4096);
+            if (b) {
+                size_t n;
+                bool wrote = false, ok = true;
+                bsp_board_pa_set(true);
+                while ((n = fread(b, 1, 4096, f)) > 0) {
+                    if ((n & 1) || !audio_write(b, n / 2)) { ok = false; break; }
+                    wrote = true;
+                }
+                j->ok = wrote && ok && !ferror(f);
+                free(b);
+                vTaskDelay(pdMS_TO_TICKS(60));
+                bsp_board_pa_set(false);
+            }
         }
         xSemaphoreGive(g_audio_mx);
     }
     if (f) fclose(f);
-    hal_ui_post(play_ui, j);
+    if (!hal_ui_post(play_ui, j)) free(j);
     vTaskDelete(NULL);
 }
 void hal_play_wav_async(const char *path, hal_result_cb_t cb, void *ud)
 {
-    play_job_t *j = (play_job_t *)calloc(1, sizeof *j); snprintf(j->path, sizeof j->path, "%s", path); j->cb = cb; j->ud = ud;
-    xTaskCreate(play_task, "play", 4096, j, 5, NULL);
+    play_job_t *j = (play_job_t *)calloc(1, sizeof *j);
+    if (!j) { if (cb) cb(false, "内存不足", ud); return; }
+    snprintf(j->path, sizeof j->path, "%s", path); j->cb = cb; j->ud = ud;
+    if (xTaskCreate(play_task, "play", 4096, j, 5, NULL) != pdPASS) play_ui(j);
 }
 
 /* ================= 时间：SNTP 校时写入 PCF85063，断网用 RTC ================= */
@@ -734,7 +742,7 @@ static void ble_report(bool done)
     memcpy(b->d, s_bdev, sizeof s_bdev); b->n = s_nb;
     xSemaphoreGive(s_bmx);
     b->done = done; b->cb = s_bcb; b->ud = s_bud;
-    hal_ui_post(ble_ui, b);
+    if (!hal_ui_post(ble_ui, b)) free(b);
 }
 static int gap_ev(struct ble_gap_event *ev, void *arg)
 {
@@ -818,7 +826,7 @@ static void pair_ev_final(bp_ev_t ev)
     if (!bp_event(&s_pair.bp, ev)) return;   /* 已有终态：忽略后续事件 */
     if (s_pair_tmr) esp_timer_stop(s_pair_tmr);
     pair_res_t *r = (pair_res_t *)calloc(1, sizeof *r);
-    if (r) { r->cb = s_pair.cb; r->ud = s_pair.ud; r->ok = s_pair.bp.ok; snprintf(r->msg, sizeof r->msg, "%s", s_pair.bp.msg); hal_ui_post(pair_res_ui, r); }
+    if (r) { r->cb = s_pair.cb; r->ud = s_pair.ud; r->ok = s_pair.bp.ok; snprintf(r->msg, sizeof r->msg, "%s", s_pair.bp.msg); if (!hal_ui_post(pair_res_ui, r)) free(r); }
     s_pair.bp.active = false;
 }
 static void pair_timeout(void *a) { (void)a; if (s_pair.bp.active) { ble_gap_terminate(s_pair.conn, BLE_ERR_REM_USER_CONN_TERM); pair_ev_final(BP_EV_TIMEOUT); } }
@@ -834,7 +842,7 @@ static void pk_ui(void *p) { pk_post_t *x = (pk_post_t *)p; if (x->pk) x->pk(x->
 static void post_pk(void)
 {
     pk_post_t *x = (pk_post_t *)malloc(sizeof *x); if (!x) return;
-    x->pk = s_pair.pk; x->code = s_pair.code; x->ud = s_pair.ud; hal_ui_post(pk_ui, x);
+    x->pk = s_pair.pk; x->code = s_pair.code; x->ud = s_pair.ud; if (!hal_ui_post(pk_ui, x)) free(x);
     esp_timer_start_once(s_pair_tmr, 30 * 1000000ULL);
 }
 static int pair_ev(struct ble_gap_event *ev, void *arg)

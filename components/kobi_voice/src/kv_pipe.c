@@ -503,26 +503,52 @@ static void tts_wait(void)
 
 /* ================= 三段式：对话（SSE + tools） ================= */
 typedef struct {
-    char *raw; size_t raw_len;
+    char *raw; size_t raw_len, capacity;
+    bool exhausted;
     char emo[24]; bool emo_sent;
     int vis_said;              /* 可见文字中已送去合成的位置 */
-    char *visible;             /* 当前完整可见文字 */
+    const char *visible;       /* Borrowed suffix of raw, valid until the next append. */
 } gen_t;
 static gen_t G;
-static void gen_reset(void) { free(G.raw); free(G.visible); memset(&G, 0, sizeof G); }
+static void gen_reset(void) { free(G.raw); memset(&G, 0, sizeof G); }
+
+/* SSE and realtime transcript events share one growing allocation. The host
+ * consumes the event synchronously. vq_push copies only completed sentences. */
+static bool gen_append(const char *d)
+{
+    if (G.exhausted || !d || !*d) return false;
+    size_t dl = strlen(d);
+    if (dl > SIZE_MAX - G.raw_len - 1) { G.exhausted = true; return false; }
+    size_t need = G.raw_len + dl + 1;
+    if (need > G.capacity) {
+        size_t cap = G.capacity ? G.capacity : 256;
+        while (cap < need && cap <= SIZE_MAX / 2) cap *= 2;
+        if (cap < need) cap = need;
+        char *next = realloc(G.raw, cap);
+        if (!next && cap != need) { cap = need; next = realloc(G.raw, cap); }
+        if (!next) { G.exhausted = true; return false; }
+        G.raw = next;
+        G.capacity = cap;
+    }
+    G.visible = NULL;
+    memcpy(G.raw + G.raw_len, d, dl + 1);
+    G.raw_len += dl;
+    const char *vis; bool pend; char emo[24];
+    bool has = kv_strip_emo(G.raw, emo, sizeof emo, &vis, &pend);
+    if (has && !G.emo_sent) {
+        G.emo_sent = true;
+        snprintf(G.emo, sizeof G.emo, "%s", emo);
+        emit(KV_EV_EMOTION, KV_OK, G.emo, NULL, 0);
+    }
+    if (pend) return false;
+    G.visible = vis;
+    emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0);
+    return true;
+}
 static void on_content(const char *d, void *ud)
 {
     (void)ud;
-    size_t dl = strlen(d);
-    char *x = (char *)realloc(G.raw, G.raw_len + dl + 1); if (!x) return;
-    G.raw = x; memcpy(G.raw + G.raw_len, d, dl + 1); G.raw_len += dl;
-    const char *vis; bool pend; char emo[24];
-    bool has = kv_strip_emo(G.raw, emo, sizeof emo, &vis, &pend);
-    if (has && !G.emo_sent) { G.emo_sent = true; snprintf(G.emo, sizeof G.emo, "%s", emo); emit(KV_EV_EMOTION, KV_OK, G.emo, NULL, 0); }
-    if (pend) return;
-    free(G.visible); G.visible = strdup(vis);
-    if (!G.visible) return;
-    emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0);
+    if (!gen_append(d)) return;
     int e;
     while ((e = kv_sentence_cut(G.visible, G.vis_said, false)) > 0) { vq_push(G.visible + G.vis_said, e - G.vis_said); G.vis_said = e; }
 }
@@ -542,12 +568,10 @@ static void voice_tool_note(const kp_tool_turn_t *turn, const char *why, bool sp
         if (G.visible && *G.visible) on_content("\n\n", NULL);
         on_content(note, NULL);
     } else {
-        size_t n = G.visible ? strlen(G.visible) : 0;
-        char *x = realloc(G.visible, n + strlen(note) + 3);
-        if (x) {
-            G.visible = x; snprintf(G.visible + n, strlen(note) + 3, "%s%s", n ? "\n\n" : "", note);
-            emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0);
-        }
+        /* Discard an incomplete emotion tag before showing a local error. */
+        if (!G.visible) G.raw_len = 0;
+        if (G.visible && *G.visible) gen_append("\n\n");
+        gen_append(note);
     }
 }
 static kv_err_t think_and_speak(const char *user_text, bool *audio_failure)
@@ -578,6 +602,7 @@ static kv_err_t think_and_speak(const char *user_text, bool *audio_failure)
         int st = kv_http_post_ex(r.url, r.headers, r.body, r.body_len, r.first_ms, llm_data, &ks, &K.cancel, NULL, NULL, 0);
         kp_req_free(&r);
         kp_stream_end(&ks);
+        if (G.exhausted) { err = KV_E_MEM; kp_stream_free(&ks); break; }
         if (K.cancel) { kp_stream_free(&ks); break; }
         if (st == -2) err = KV_E_TIMEOUT;
         else if (st < 0 && !(ks.done || ks.n_text || ks.n_tc)) err = KV_E_NET;
@@ -638,6 +663,7 @@ static kv_err_t think_and_speak(const char *user_text, bool *audio_failure)
     if (!speech && !K.first_audio && G.visible && *G.visible) speech = KV_E_TTS_NO_AUDIO;
     *audio_failure = !K.cancel && ((!err && speech) || record_tool_result) && G.visible && *G.visible;
     if (!err && !K.cancel) err = speech;
+    if (G.exhausted && !K.cancel) err = KV_E_MEM;
     emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", record_tool_result ? "tool_result" : K.cancel ? "cut" : *audio_failure ? "tts" : NULL, 0);
     gen_reset();
     return err;
@@ -766,12 +792,9 @@ static kv_err_t rt_respond(kv_ws_t *ws)
         case KR_ERROR: err = KV_E_SERVER; break;
         case KR_USER_TRANSCRIPT: if (e.text) emit(KV_EV_USER_FINAL, KV_OK, e.text, NULL, 0); break;
         case KR_AUDIO_DELTA: if (e.audio_len >= 2) ring_push((const int16_t *)e.audio, (int)(e.audio_len / 2)); break;
-        case KR_TRANSCRIPT_DELTA: case KR_TEXT_DELTA: if (e.text) { size_t dl = strlen(e.text);
-                char *x = (char *)realloc(G.raw, G.raw_len + dl + 1);
-                if (x) { G.raw = x; memcpy(G.raw + G.raw_len, e.text, dl + 1); G.raw_len += dl;
-                    const char *vis; bool pend; char emo[24];
-                    if (kv_strip_emo(G.raw, emo, sizeof emo, &vis, &pend) && !G.emo_sent) { G.emo_sent = true; emit(KV_EV_EMOTION, KV_OK, emo, NULL, 0); }
-                    if (!pend) { free(G.visible); G.visible = strdup(vis); if (G.visible) emit(KV_EV_AI_DELTA, KV_OK, G.visible, NULL, 0); } } }
+        case KR_TRANSCRIPT_DELTA: case KR_TEXT_DELTA:
+            if (e.text) gen_append(e.text);
+            if (G.exhausted) err = KV_E_MEM;
             break;
         case KR_FUNC_DONE:
             if (ntool >= KV_TC_MAX) { note = "已到本轮工具调用上限，未执行额外操作。"; break; }
@@ -820,6 +843,7 @@ done:
     player_wait(K.cancel ? 1000 : 120000);
     if (!K.cancel && !err && K.write_failed) err = KV_E_AUDIO;
     if (!K.cancel && !err && !local_note && !K.first_audio && G.visible && *G.visible) err = KV_E_SERVER;
+    if (G.exhausted && !K.cancel) err = KV_E_MEM;
     emit(KV_EV_AI_DONE, K.cancel ? KV_E_NET : err, G.visible ? G.visible : "", record ? "tool_result" : K.cancel ? "cut" : NULL, 0);
     gen_reset();
     return err;

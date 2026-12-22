@@ -52,11 +52,15 @@ static float blink_lid(float t)
 {
     /* 原引擎眨眼表只覆盖约 900 秒；设备长期运行，这里按 898 秒循环 */
     t = fmodf(t, 898.f);
-    for (int i = 0; i < N_BLINKS; i++) {
-        float start = BLINKS[i];
-        if (t < start) break;
-        float k = (t - start) / BLINK_DUR;
-        if (k >= 0 && k <= 1) return k < .45f ? 1 - k / .45f : (k - .45f) / .55f;
+    int lo = 0, hi = N_BLINKS;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (BLINKS[mid] <= t) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo) {
+        float k = (t - BLINKS[lo - 1]) / BLINK_DUR;
+        if (k <= 1) return k < .45f ? 1 - k / .45f : (k - .45f) / .55f;
     }
     return 1;
 }
@@ -71,6 +75,8 @@ void kobi_engine_init(kobi_engine_t *e, int shape, int expr)
 {
     init_tables();
     memset(e, 0, sizeof(*e));
+    if ((unsigned)shape >= KOBI_SHAPE_N) shape = 0;
+    if ((unsigned)expr >= KOBI_EXPR_N) expr = 0;
     e->shape = shape; e->shape_prev = -1; e->shape_at = -10;
     e->expr = KOBI_EXPRS[expr]; e->expr_id = expr; e->expr_prev_id = -2; e->expr_at = -10;
     kobi_look_t none = {0, 0, 0, 0, 1};
@@ -80,7 +86,7 @@ void kobi_engine_init(kobi_engine_t *e, int shape, int expr)
 
 void kobi_engine_set_shape(kobi_engine_t *e, int shape, float now)
 {
-    if (shape == e->shape) return;
+    if ((unsigned)shape >= KOBI_SHAPE_N || shape == e->shape) return;
     e->shape_prev = e->shape; e->shape = shape; e->shape_at = now;
 }
 
@@ -109,13 +115,17 @@ void kobi_engine_expr_now(kobi_engine_t *e, float now, kobi_expr_t *out)
 void kobi_engine_set_expr(kobi_engine_t *e, const kobi_expr_t *x, int id, float now)
 {
     if (id >= 0 && id == e->expr_id) return;   /* 同一对象不重复设置（与 JS 引用比较一致） */
-    /* 原引擎：exprPrev 是上一个目标（不是插值中的值） */
-    e->expr_prev = e->expr; e->expr_prev_id = e->expr_id;
+    if (!x || id >= KOBI_EXPR_N) return;
+    /* A second touch can interrupt the 450 ms transition. Keep the displayed pose. */
+    kobi_expr_t current;
+    kobi_engine_expr_now(e, now, &current);
+    e->expr_prev = current; e->expr_prev_id = e->expr_id;
     e->expr = *x; e->expr_id = id; e->expr_at = now;
 }
 
 static void look_now(kobi_engine_t *e, float now, kobi_look_t *o)
 {
+    if (!(e->look_morph > 0)) { *o = e->look; return; }
     float k = (now - e->look_at) / e->look_morph;
     if (k >= 1) { *o = e->look; return; }
     float t = ease_out_quint(clampf(k, 0, 1));

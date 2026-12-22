@@ -31,6 +31,8 @@ bool spring_idle(const spring_t *s)
 static void rz_reset_bounds(rz_t *r) { r->ux0 = r->w + 3; r->ux1 = -1; r->uy0 = r->h; r->uy1 = -1; }
 bool rz_init(rz_t *r, int w, int h)
 {
+    r->acc = NULL;
+    if (w <= 0 || h <= 0 || w > 32767 || (size_t)h > SIZE_MAX / sizeof(int32_t) / (w + 3)) return false;
     r->w = w; r->h = h;
     r->acc = (int32_t *)calloc((size_t)(w + 3) * h, sizeof(int32_t));
     rz_reset_bounds(r);
@@ -39,7 +41,7 @@ bool rz_init(rz_t *r, int w, int h)
 void rz_free(rz_t *r) { free(r->acc); r->acc = NULL; }
 static inline int32_t q16(float f) { return (int32_t)(f * (float)RZ_ONE + (f >= 0 ? .5f : -.5f)); }
 
-void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
+static void line_at(rz_t *r, float x0p, float y0p, float x1p, float y1p, int top)
 {
     if (fabsf(y0p - y1p) <= 1e-6f) return;
     float W = (float)r->w;
@@ -47,18 +49,24 @@ void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
     float dir, ax, ay, bx, by;
     if (y0p < y1p) { dir = 1.f; ax = x0p; ay = y0p; bx = x1p; by = y1p; }
     else { dir = -1.f; ax = x1p; ay = y1p; bx = x0p; by = y0p; }
-    if (by <= 0 || ay >= r->h) return;
+    if (by <= top || ay >= top + r->h) return;
     float dxdy = (bx - ax) / (by - ay);
     float x = ax;
     if (ay < 0) { x -= ay * dxdy; }
     int ystart = ay < 0 ? 0 : (int)ay;
-    int yend = (int)ceilf(by); if (yend > r->h) yend = r->h;
+    int yend = by > top + r->h ? top + r->h : (int)ceilf(by);
+    /* Keep absolute coordinates and the original summation order at strip seams. */
+    while (ystart < top) {
+        float lo = (float)ystart > ay ? (float)ystart : ay;
+        x += dxdy * ((float)(ystart + 1) - lo);
+        ++ystart;
+    }
     if (ystart >= yend) return;
     const int stride = r->w + 3;
-    if (ystart < r->uy0) r->uy0 = ystart;
-    if (yend - 1 > r->uy1) r->uy1 = yend - 1;
+    if (ystart - top < r->uy0) r->uy0 = ystart - top;
+    if (yend - 1 - top > r->uy1) r->uy1 = yend - 1 - top;
     for (int y = ystart; y < yend; y++) {
-        int32_t *row = r->acc + (size_t)y * stride;
+        int32_t *row = r->acc + (size_t)(y - top) * stride;
         float ylo = (float)y > ay ? (float)y : ay;
         float yhi = (float)(y + 1) < by ? (float)(y + 1) : by;
         float dy = yhi - ylo;
@@ -104,6 +112,11 @@ void rz_line(rz_t *r, float x0p, float y0p, float x1p, float y1p)
     }
 }
 
+void rz_line(rz_t *r, float x0, float y0, float x1, float y1)
+{
+    line_at(r, x0, y0, x1, y1, 0);
+}
+
 void rz_poly(rz_t *r, const float *xy, int n)
 {
     for (int i = 0; i < n; i++) {
@@ -116,6 +129,7 @@ void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox)
 {
     const int stride = r->w + 3;
     uint32_t cr = c.red, cg = c.green, cb = c.blue;
+    const uint32_t rgb = (cr << 16) | (cg << 8) | cb;
     if (r->uy1 < r->uy0 || r->ux1 < r->ux0) { rz_reset_bounds(r); return; }
     int32_t oq = q16(opa < 0 ? 0 : opa > 1 ? 1 : opa);
     const int32_t skip = 262;                        /* 0.004 × 65536：与浮点版的「cov < 0.004 不画」相同 */
@@ -125,16 +139,19 @@ void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox)
         int32_t *row = r->acc + (size_t)y * stride;
         int32_t acc = 0;
         uint32_t *d = dst + (size_t)y * r->w;
-        bool any = false;
+        int first = xe + 1, last = -1;
         for (int x = xa; x <= xe; x++) {
             acc += row[x]; row[x] = 0;
             int32_t cov = acc < 0 ? -acc : acc; if (cov > RZ_ONE) cov = RZ_ONE;
-            cov = (int32_t)(((int64_t)cov * oq) >> 16);
+            if (oq != RZ_ONE) cov = (int32_t)(((int64_t)cov * oq) >> 16);
             if (cov < skip) continue;
             uint32_t sa = (uint32_t)((cov * 255 + 32768) >> 16);
+            if (x < first) first = x;
+            last = x;
+            if (sa == 255) { d[x] = 0xff000000u | rgb; continue; }
             uint32_t p = d[x];
             uint32_t da = p >> 24;
-            if (da == 0 || sa == 255) { d[x] = (sa << 24) | (cr << 16) | (cg << 8) | cb; }
+            if (!da) { d[x] = (sa << 24) | rgb; }
             else {
                 /* 非预乘 src-over */
                 uint32_t oa = sa + da * (255 - sa) / 255;
@@ -144,15 +161,49 @@ void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox)
                 uint32_t nr = (cr * wr + dr * wd) / den, ng = (cg * wr + dg * wd) / den, nb = (cb * wr + db * wd) / den;
                 d[x] = (oa << 24) | (nr << 16) | (ng << 8) | nb;
             }
-            if (bbox) {
-                if (x < bbox[0]) bbox[0] = x;
-                if (x > bbox[2]) bbox[2] = x;
-                any = true;
-            }
         }
         for (int x = xe + 1; x <= xb; x++) row[x] = 0;   /* 画布右侧之外的累积格 */
-        if (bbox && any) { if (y < bbox[1]) bbox[1] = y; if (y > bbox[3]) bbox[3] = y; }
+        if (bbox && last >= first) {
+            if (first < bbox[0]) bbox[0] = first;
+            if (last > bbox[2]) bbox[2] = last;
+            if (y < bbox[1]) bbox[1] = y;
+            if (y > bbox[3]) bbox[3] = y;
+        }
     }
+    rz_reset_bounds(r);
+}
+
+void rz_paint(rz_t *r, uint32_t *dst, int height, const float *xy, int n,
+              lv_color_t color, float opacity, int *bbox)
+{
+    if (!r->acc || n < 3 || height <= 0) return;
+    float low = xy[1], high = xy[1];
+    for (int i = 1; i < n; ++i) {
+        float y = xy[2*i+1];
+        if (y < low) low = y;
+        if (y > high) high = y;
+    }
+    if (high <= 0 || low >= height) return;
+    int rows = r->h;
+    for (int top = low > 0 ? (int)low : 0; top < height && top < high; top += rows) {
+        r->h = height - top < rows ? height - top : rows;
+        rz_reset_bounds(r);
+        for (int i = 0; i < n; ++i) {
+            int j = i + 1 == n ? 0 : i + 1;
+            float a = xy[2*i+1], b = xy[2*j+1];
+            if ((a <= top && b <= top) || (a >= top+r->h && b >= top+r->h)) continue;
+            line_at(r, xy[2*i], a, xy[2*j], b, top);
+        }
+        int bb[4] = {r->w, r->h, -1, -1};
+        rz_fill_argb(r, dst + (size_t)top*r->w, color, opacity, bb);
+        if (bbox && bb[2] >= bb[0]) {
+            if (bb[0] < bbox[0]) bbox[0] = bb[0];
+            if (top+bb[1] < bbox[1]) bbox[1] = top+bb[1];
+            if (bb[2] > bbox[2]) bbox[2] = bb[2];
+            if (top+bb[3] > bbox[3]) bbox[3] = top+bb[3];
+        }
+    }
+    r->h = rows;
     rz_reset_bounds(r);
 }
 
@@ -208,12 +259,11 @@ const lv_image_dsc_t *m3_shape_img(const char *kind, int size)
     m3_shape_points(kind, (float)size, pts);
     int n = catmull_flatten(pts, 96, flat, 4);
     rz_t r;
-    if (!rz_init(&r, size, size)) return NULL;
+    if (!rz_init(&r, size, size < KOBI_RASTER_ROWS ? size : KOBI_RASTER_ROWS)) return NULL;
     uint32_t *argb = (uint32_t *)calloc((size_t)size * size, 4);
     uint8_t *a8 = (uint8_t *)malloc((size_t)size * size);
     if (!argb || !a8) { rz_free(&r); free(argb); free(a8); return NULL; }
-    rz_poly(&r, flat, n);
-    rz_fill_argb(&r, argb, lv_color_white(), 1.f, NULL);
+    rz_paint(&r, argb, size, flat, n, lv_color_white(), 1.f, NULL);
     for (int i = 0; i < size * size; i++) a8[i] = (uint8_t)(argb[i] >> 24);
     free(argb); rz_free(&r);
     shape_cache_t *c = &s_cache[s_ncache++];

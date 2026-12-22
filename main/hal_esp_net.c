@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "esp_log.h"
@@ -30,7 +31,8 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 /* ================= Wi-Fi ================= */
 static SemaphoreHandle_t s_wmx;
 static wr_t s_wr; static wl_list_t s_wl; static int s_try;
-static bool s_wifi_on = true, s_wifi_started, s_manual;
+static bool s_wifi_on = true, s_wifi_started;
+static _Atomic bool s_manual;
 static volatile hal_wifi_state_t s_wst = HAL_WIFI_IDLE;
 static char s_wssid[33];
 static EventGroupHandle_t s_wev;
@@ -49,8 +51,8 @@ static void wl_load(void)
 static void set_sta(const char *ssid, const char *pass)
 {
     wifi_config_t c = {0};
-    snprintf((char *)c.sta.ssid, sizeof c.sta.ssid, "%s", ssid);
-    snprintf((char *)c.sta.password, sizeof c.sta.password, "%s", pass);
+    memcpy(c.sta.ssid, ssid, strnlen(ssid, sizeof c.sta.ssid));
+    memcpy(c.sta.password, pass, strnlen(pass, sizeof c.sta.password));
     c.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     esp_wifi_set_config(WIFI_IF_STA, &c);
     snprintf(s_wssid, sizeof s_wssid, "%s", ssid);
@@ -81,7 +83,7 @@ static void wifi_ev(void *a, esp_event_base_t base, int32_t id, void *data)
         wr_got_ip(&s_wr);
         xSemaphoreGive(s_wmx);
         s_wst = HAL_WIFI_CONNECTED;
-        wifi_config_t c; if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK) snprintf(s_wssid, sizeof s_wssid, "%s", (char *)c.sta.ssid);
+        wifi_config_t c; if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK) snprintf(s_wssid, sizeof s_wssid, "%.*s", (int)sizeof c.sta.ssid, (char *)c.sta.ssid);
         xEventGroupSetBits(s_wev, EV_IP);
     }
 }
@@ -153,17 +155,20 @@ static void scan_task(void *p)
                 snprintf(a->ssid, sizeof a->ssid, "%s", (char *)rec[i].ssid);
                 a->rssi = rec[i].rssi; a->secure = rec[i].authmode != WIFI_AUTH_OPEN; a->band5g = rec[i].primary > 14;
             }
-        }
+        } else esp_wifi_clear_ap_list();
         free(rec);
     }
-    hal_ui_post(scan_done_ui, j);
+    if (!hal_ui_post(scan_done_ui, j)) { free(j->aps); free(j); }
     vTaskDelete(NULL);
 }
 void hal_wifi_scan_async(hal_scan_cb_t cb, void *ud)
 {
     wifi_start();
-    scan_job_t *j = (scan_job_t *)calloc(1, sizeof(scan_job_t)); j->cb = cb; j->ud = ud;
-    xTaskCreate(scan_task, "wscan", 4096, j, 5, NULL);
+    if (!cb) return;
+    scan_job_t *j = calloc(1, sizeof *j);
+    if (!j) { cb(NULL, 0, ud); return; }
+    j->cb = cb; j->ud = ud;
+    if (xTaskCreate(scan_task, "wscan", 4096, j, 5, NULL) != pdPASS) scan_done_ui(j);
 }
 typedef struct { char ssid[33], pass[65]; hal_result_cb_t cb; void *ud; bool ok; char msg[48]; } conn_job_t;
 static void conn_ui(void *p) { conn_job_t *j = (conn_job_t *)p; if (j->cb) j->cb(j->ok, j->msg, j->ud); free(j); }
@@ -171,7 +176,6 @@ static void conn_ui(void *p) { conn_job_t *j = (conn_job_t *)p; if (j->cb) j->cb
 static void conn_task(void *p)
 {
     conn_job_t *j = (conn_job_t *)p;
-    s_manual = true;
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(200));
     xEventGroupClearBits(s_wev, EV_IP | EV_FAIL);
@@ -191,16 +195,31 @@ static void conn_task(void *p)
     }
     xSemaphoreGive(s_wmx);
     s_manual = false;
-    hal_ui_post(conn_ui, j);
+    if (!hal_ui_post(conn_ui, j)) free(j);
     vTaskDelete(NULL);
 }
 void hal_wifi_connect_async(const char *ssid, const char *pass, hal_result_cb_t cb, void *ud)
 {
     wifi_start();
-    conn_job_t *j = (conn_job_t *)calloc(1, sizeof(conn_job_t));
+    if (!ssid || !*ssid || strlen(ssid) > 32 || (pass && strlen(pass) > 64)) {
+        if (cb) cb(false, "网络名称或密码长度不正确", ud);
+        return;
+    }
+    if (!s_wifi_started || !s_wev || !s_wmx) { if (cb) cb(false, "无线网络未启动", ud); return; }
+    conn_job_t *j = calloc(1, sizeof *j);
+    if (!j) { if (cb) cb(false, "内存不足", ud); return; }
+    if (atomic_exchange(&s_manual, true)) {
+        free(j);
+        if (cb) cb(false, "正在连接网络", ud);
+        return;
+    }
     snprintf(j->ssid, sizeof j->ssid, "%s", ssid); snprintf(j->pass, sizeof j->pass, "%s", pass ? pass : "");
     j->cb = cb; j->ud = ud;
-    xTaskCreate(conn_task, "wconn", 4096, j, 5, NULL);
+    if (xTaskCreate(conn_task, "wconn", 4096, j, 5, NULL) != pdPASS) {
+        s_manual = false;
+        free(j);
+        if (cb) cb(false, "无法启动连接任务", ud);
+    }
 }
 void hal_wifi_forget(const char *ssid)
 {
@@ -224,6 +243,7 @@ static esp_err_t get_ev(esp_http_client_event_t *e)
     }
     return ESP_OK;
 }
+static void ota_meta_got(int, const char *, size_t, void *);
 static void get_ui(void *p) { get_job_t *j = (get_job_t *)p; j->cb(j->status, j->rb.buf, j->rb.len, j->ud); rb_free(&j->rb); free(j); }
 static void get_task(void *p)
 {
@@ -241,7 +261,11 @@ static void get_task(void *p)
     }
     if (j->rb.over) j->status = -2;
     if (h) esp_http_client_cleanup(h);
-    hal_ui_post(get_ui, j);
+    if (!hal_ui_post(get_ui, j)) {
+        rb_free(&j->rb);
+        if (j->cb == ota_meta_got) free(j->ud);
+        free(j);
+    }
     vTaskDelete(NULL);
 }
 static void get_start(const char *url, const char *bearer, hal_http_cb_t cb, void *ud)
@@ -515,10 +539,10 @@ static void stt_task(void *p)
         rb_free(&rb);
         esp_http_client_close(h); esp_http_client_cleanup(h);
     }
-    hal_ui_post(stt_ui, j);
+    if (!hal_ui_post(stt_ui, j)) { free(j->text); free(j->wav); free(j); }
     vTaskDelete(NULL);
 }
-static void stt_go(stt_job_t *j) { if (xTaskCreate(stt_task, "stt", 8192, j, 5, NULL) != pdPASS) { snprintf(j->err, sizeof j->err, "内存不足"); hal_ui_post(stt_ui, j); } }
+static void stt_go(stt_job_t *j) { if (xTaskCreate(stt_task, "stt", 8192, j, 5, NULL) != pdPASS) { snprintf(j->err, sizeof j->err, "内存不足"); stt_ui(j); } }
 void hal_stt_async(const hal_ai_cfg_t *cfg, const char *lang, hal_text_cb_t cb, void *ud)
 {
     stt_job_t *j = calloc(1, sizeof *j);
@@ -526,17 +550,19 @@ void hal_stt_async(const hal_ai_cfg_t *cfg, const char *lang, hal_text_cb_t cb, 
     j->cfg = *cfg; j->cb = cb; j->ud = ud;
     if (lang) snprintf(j->lang, sizeof j->lang, "%s", lang);
     j->wav = hal_rec_take_wav(&j->wav_len);
-    if (!j->wav) { snprintf(j->err, sizeof j->err, "没有录到声音"); hal_ui_post(stt_ui, j); return; }
+    if (!j->wav) { snprintf(j->err, sizeof j->err, "没有录到声音"); stt_ui(j); return; }
     uint8_t *small = heap_caps_realloc(j->wav, j->wav_len, MALLOC_CAP_SPIRAM);
     if (small) j->wav = small;
     stt_go(j);
 }
 void hal_stt_file_async(const hal_ai_cfg_t *cfg, const char *path, const char *lang, hal_text_cb_t cb, void *ud)
 {
-    stt_job_t *j = (stt_job_t *)calloc(1, sizeof(stt_job_t)); j->cfg = *cfg; j->cb = cb; j->ud = ud;
+    stt_job_t *j = calloc(1, sizeof *j);
+    if (!j) { cb(NULL, "内存不足", ud); return; }
+    j->cfg = *cfg; j->cb = cb; j->ud = ud;
     if (lang) snprintf(j->lang, sizeof j->lang, "%s", lang);
     size_t n = 0; kfs_err_t e; char *b = kfs_read(path, 2 * 1024 * 1024, &n, &e);
-    if (!b || n < 44) { free(b); snprintf(j->err, sizeof j->err, "录音文件不可读"); hal_ui_post(stt_ui, j); return; }
+    if (!b || n < 44) { free(b); snprintf(j->err, sizeof j->err, "录音文件不可读"); stt_ui(j); return; }
     j->wav = (uint8_t *)b; j->wav_len = n;
     stt_go(j);
 }
@@ -582,16 +608,20 @@ static void tts_task(void *p)
     }
     free(body);
     s_tts_playing = false;
-    hal_ui_post(tts_ui, j);
+    if (!hal_ui_post(tts_ui, j)) { free(j->text); free(j); }
     vTaskDelete(NULL);
 }
 void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, float speed, hal_result_cb_t cb, void *ud)
 {
     tts_job_t *j = (tts_job_t *)calloc(1, sizeof(tts_job_t));
+    if (!j) { if (cb) cb(false, "内存不足", ud); return; }
     j->speed = speed;
     j->cfg = *cfg; snprintf(j->voice, sizeof j->voice, "%s", voice && *voice ? voice : "nova");
     j->text = strdup(text); j->cb = cb; j->ud = ud;
-    xTaskCreate(tts_task, "tts", 8192, j, 5, NULL);
+    if (!j->text || xTaskCreate(tts_task, "tts", 8192, j, 5, NULL) != pdPASS) {
+        snprintf(j->msg, sizeof j->msg, "内存不足");
+        tts_ui(j);
+    }
 }
 void hal_tts_stop(void) { s_tts_stop = true; }
 bool hal_tts_playing(void) { return s_tts_playing; }
@@ -616,7 +646,7 @@ static void ota_ui(void *p) { ota_post_t *o = (ota_post_t *)p; if (o->cb) o->cb(
 static void ota_post(hal_ota_cb_t cb, void *ud, int st, int pct, const char *msg)
 {
     ota_post_t *o = (ota_post_t *)calloc(1, sizeof *o); if (!o) return;
-    o->cb = cb; o->ud = ud; o->stage = st; o->pct = pct; snprintf(o->msg, sizeof o->msg, "%s", msg ? msg : ""); hal_ui_post(ota_ui, o);
+    o->cb = cb; o->ud = ud; o->stage = st; o->pct = pct; snprintf(o->msg, sizeof o->msg, "%s", msg ? msg : ""); if (!hal_ui_post(ota_ui, o)) free(o);
 }
 /* ---- r4.2 设备拉取（正式 OTA，docs/OTA.md）：清单 v2 → 板型 / 分区表 / 防降级 / 仅 HTTPS → 正式 RSA-3072 或开发 ECDSA 验签
  *      → 下载边写边算 SHA-256（超长立即停）→ 长度与哈希核对 → esp_ota_end 镜像校验 → 切换启动分区 → 重启；新版本健康确认失败自动回滚 ---- */
@@ -675,7 +705,8 @@ int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key)
     if (ver) snprintf(ver, vn, "%s", s_km->version); if (size) *size = s_km->size; if (key) *key = s_km_key;
     return 1;
 }
-typedef struct { hal_ota_cb_t cb; void *ud; } ota_job_t;
+/* A new check can replace the UI's manifest while a download is in flight. */
+typedef struct { hal_ota_cb_t cb; void *ud; kota_manifest_t manifest; } ota_job_t;
 static volatile bool s_ota_busy;
 static void ota_task(void *p)
 {
@@ -683,7 +714,7 @@ static void ota_task(void *p)
     const char *err = NULL; char detail[96] = "";
     const esp_partition_t *nx = esp_ota_get_next_update_partition(NULL);
     esp_ota_handle_t oh = 0; bool begun = false; kota_dl_t dl = {0};
-    esp_http_client_config_t c = {.url = s_km->url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .disable_auto_redirect = true};
+    esp_http_client_config_t c = {.url = j->manifest.url, .timeout_ms = 15000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096, .disable_auto_redirect = true};
     esp_http_client_handle_t h = esp_http_client_init(&c);
     int code = 0;
     if (!nx) err = "没有可用的更新分区";
@@ -700,7 +731,7 @@ static void ota_task(void *p)
         code = 0;
     }
     if (!err && code != 200) { snprintf(detail, sizeof detail, "固件下载源返回 HTTP %d；未切换启动分区", code); err = detail; }
-    if (!err && (err = kota_dl_begin(&dl, s_km)) == NULL) {
+    if (!err && (err = kota_dl_begin(&dl, &j->manifest)) == NULL) {
         if (esp_ota_begin(nx, OTA_WITH_SEQUENTIAL_WRITES, &oh) != ESP_OK) err = "无法写入更新分区";
         else {
             begun = true;
@@ -719,7 +750,7 @@ static void ota_task(void *p)
             if (!err) { begun = false; if (esp_ota_end(oh) != ESP_OK) err = "镜像校验失败"; }
             if (!err) {   /* 新镜像的应用描述必须与清单版本一致 */
                 esp_app_desc_t ad;
-                if (esp_ota_get_partition_description(nx, &ad) != ESP_OK || strcmp(ad.version, s_km->version)) err = "镜像版本与清单不符";
+                if (esp_ota_get_partition_description(nx, &ad) != ESP_OK || strcmp(ad.version, j->manifest.version)) err = "镜像版本与清单不符";
             }
             if (!err && esp_ota_set_boot_partition(nx) != ESP_OK) err = "无法切换启动分区";
         }
@@ -727,8 +758,7 @@ static void ota_task(void *p)
     kota_dl_abort(&dl);
     if (begun) esp_ota_abort(oh);
     if (h) { esp_http_client_close(h); esp_http_client_cleanup(h); }
-    s_ota_busy = false;
-    if (err) ota_post(j->cb, j->ud, -1, 0, err);
+    if (err) { s_ota_busy = false; ota_post(j->cb, j->ud, -1, 0, err); }
     else { ota_post(j->cb, j->ud, 2, 100, "安装完成，即将重启；新版本运行正常后才会确认"); vTaskDelay(pdMS_TO_TICKS(2500)); esp_restart(); }
     free(j);
     vTaskDelete(NULL);
@@ -738,6 +768,7 @@ void hal_ota_install_async(hal_ota_cb_t cb, void *ud)
     if (!s_km_ok || !s_km) { cb(-1, 0, "请先检查更新", ud); return; }
     if (s_ota_busy) { cb(-1, 0, "正在升级", ud); return; }
     ota_job_t *j = (ota_job_t *)calloc(1, sizeof *j); if (!j) { cb(-1, 0, "内存不足", ud); return; }
+    j->manifest = *s_km;
     j->cb = cb; j->ud = ud; s_ota_busy = true;
     if (xTaskCreate(ota_task, "ota", 8192, j, 5, NULL) != pdPASS) { s_ota_busy = false; free(j); cb(-1, 0, "无法启动升级任务", ud); }
 }

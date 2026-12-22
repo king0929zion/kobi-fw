@@ -124,10 +124,16 @@ static void freeze(entry_t *e)
     lv_draw_buf_t *b = lv_snapshot_take(e->root,LV_COLOR_FORMAT_RGB565);
     if (!b) return;
     e->still = lv_image_create(e->root);
+    if (!e->still) { lv_draw_buf_destroy(b); return; }
     lv_obj_add_flag(e->still,LV_OBJ_FLAG_FLOATING|LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_remove_flag(e->still,LV_OBJ_FLAG_CLICKABLE);
     lv_image_set_src(e->still,b);
-    lv_obj_add_event_cb(e->still,free_still,LV_EVENT_DELETE,b);
+    if (!lv_obj_add_event_cb(e->still,free_still,LV_EVENT_DELETE,b)) {
+        lv_obj_delete(e->still);
+        e->still = NULL;
+        lv_image_cache_drop(b);
+        lv_draw_buf_destroy(b);
+    }
 }
 static void thaw(entry_t *e)
 {
@@ -287,8 +293,10 @@ static void wrap_clip(entry_t *e, lv_color_t tint, lv_obj_t **tint_out)
 }
 
 /* ---------------- 公共 API ---------------- */
+static void settle_gestures(void);
 static void go(const kui_page_def_t *def, void *param, nav_via_t via, const lv_area_t *from, lv_color_t tint)
 {
+    settle_gestures();
     finish_pending();
     if (s_n >= MAXSTACK) return;
     /* r4.0：页面模块状态是静态的，同一页不能叠两层（语音工具「打开页面」、App 远程跳转都可能重复打开）：已在顶层时原地重建 */
@@ -326,6 +334,7 @@ bool nav_try_go_public(const kui_page_def_t *def)
 void nav_back(void)
 {
     if (kui_keyboard_is_open()) return;
+    settle_gestures();
     finish_pending();
     if (s_n <= 1) return;
     entry_t cur = s_stack[--s_n];
@@ -347,7 +356,7 @@ void nav_back(void)
         lv_obj_move_background(prev->root);
         lv_area_t r; lv_color_t tint = cur.tint; bool have = false;
         if (s_icon_rect && s_icon_rect(cur.def->id, &r, &tint)) have = true;
-        else if (cur.has_from) { r = cur.from; have = false; }
+        else if (cur.has_from) { r = cur.from; have = true; }
         if (have) {
             s_cont = (cont_t){&s_dead, prev, false, r, NULL};
             /* 当前页包进裁剪容器 */
@@ -369,6 +378,7 @@ void nav_back(void)
 void nav_home(void)
 {
     kui_overlays_close();   /* r2：菜单、弹窗、键盘随回桌面一起关闭 */
+    settle_gestures();
     finish_pending();
     while (s_n > 1) { unmount(&s_stack[s_n - 1]); s_n--; }
     if (s_n == 1 && !s_stack[0].root) mount(&s_stack[0]);
@@ -377,6 +387,7 @@ void nav_home(void)
 
 void nav_rebuild(void)
 {
+    settle_gestures();
     finish_pending();
     if (!s_n) return;
     entry_t *e = &s_stack[s_n - 1];
@@ -410,7 +421,8 @@ static void desk_apply_p(float p, void *ud)
 void nav_desk_begin(const char *target)
 {
     finish_pending();
-    if (D.anim) { kanim_stop(D.anim); D.anim = NULL; }
+    if (!s_n || s_n >= MAXSTACK || nav_sheet_active() || strcmp(nav_top_id(), "desktop")) return;
+    if (D.tgt) settle_gestures();
     const kui_page_def_t *def = !strcmp(target, "ai") ? &PAGE_AI : !strcmp(target, "apps") ? &PAGE_APPS : &PAGE_CONTROL;
     D.tgt = def; D.back_mode = false;
     D.desk_e = &s_stack[s_n - 1];
@@ -463,7 +475,7 @@ void nav_desk_release(float p, float vel)
     if (D.back_mode) commit = p > .5f;
     if (D.anim) kanim_stop(D.anim);
     D.anim = kanim_start(D.p, commit ? 1 : 0, vel * 1000 / dist, 520, .9f, desk_apply_p, desk_finish, NULL);
-    catch_arm();
+    if (D.anim) catch_arm();
 }
 /* r4.1：手势被取消（输入被其他控件 / 通知接管，LV_EVENT_PRESS_LOST）：不提交导航，弹回原处 */
 void nav_desk_cancel(void)
@@ -478,7 +490,9 @@ void nav_desk_back_drag(int phase, float dy, float vy)
     static float pb;
     if (phase == 0) {
         finish_pending();
-        if (D.tgt && D.anim) { kanim_stop(D.anim); D.anim = NULL; pb = D.p; return; }
+        if (D.tgt) { kanim_stop(D.anim); D.anim = NULL; pb = D.p; return; }
+        if (s_n < 2 || nav_sheet_active() || !is_desk_target(nav_top_id()) ||
+            strcmp(s_stack[s_n - 2].def->id, "desktop")) return;
         entry_t *cur = &s_stack[s_n - 1];
         entry_t *prev = &s_stack[s_n - 2];
         D.tgt = cur->def; D.tgt_e = cur; D.desk_e = prev; D.back_mode = true;
@@ -491,11 +505,12 @@ void nav_desk_back_drag(int phase, float dy, float vy)
         pb = 1;
         return;
     }
+    if (!D.tgt || D.anim) return;
     if (phase == 1) { float p = pb - dy / 240.f; desk_apply_p(LV_CLAMP(0, p, 1), NULL); return; }
     bool back = D.p < .7f || vy > .4f;
     if (D.anim) kanim_stop(D.anim);
     D.anim = kanim_start(D.p, back ? 0 : 1, -vy * 1000 / 240, 520, .9f, desk_apply_p, desk_finish, NULL);
-    catch_arm();
+    if (D.anim) catch_arm();
 }
 void nav_back_cb(lv_event_t *e) { (void)e; nav_back(); }
 
@@ -515,7 +530,7 @@ static void catch_ev(lv_event_t *e)
         GR = (typeof(GR)){true, pt, pt, now, 0, 0, D.p};
         return;
     }
-    if (!GR.on) return;
+    if (!GR.on || !D.tgt) return;
     if (c == LV_EVENT_PRESSING) {
         nav_vel_update(&GR.vx, &GR.vy, &GR.last, &GR.tl, pt, now);
         float dx = pt.x - GR.p0.x, dy = pt.y - GR.p0.y, raw = !strcmp(D.tgt->id, "ai") ? -dx : !strcmp(D.tgt->id, "apps") ? dx : -dy;
@@ -533,7 +548,7 @@ static void catch_ev(lv_event_t *e)
 }
 static void catch_arm(void)
 {
-    if (s_catch) return;
+    if (s_catch || !D.tgt) return;
     s_catch = kui_obj(s_overlay); lv_obj_set_size(s_catch, KUI_W, KUI_H); lv_obj_set_pos(s_catch, 0, 0);
     lv_obj_add_flag(s_catch, LV_OBJ_FLAG_CLICKABLE); lv_obj_remove_flag(s_catch, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_catch, catch_ev, LV_EVENT_ALL, NULL);
@@ -571,6 +586,7 @@ float nav_desk_p(void) { return D.tgt ? D.p : -1; }
 void nav_sheet_drag(const kui_page_def_t *def, int phase, float dy, float vy)
 {
     if (phase == 0) {
+        if (D.tgt || !s_n || (SH.on && !SH.anim)) return;
         finish_pending();
         if (SH.anim) { kanim_stop(SH.anim); SH.anim = NULL; SH.pb = SH.p; SH.on = true; return; }   /* 动画中接手 */
         if (s_n && s_stack[s_n - 1].def == def) {          /* 已打开：收起 */
@@ -588,7 +604,7 @@ void nav_sheet_drag(const kui_page_def_t *def, int phase, float dy, float vy)
         SH.on = true; sheet_apply(SH.pb, NULL);
         return;
     }
-    if (!SH.on || !SH.e) return;
+    if (!SH.on || !SH.e || SH.anim) return;
     if (phase == 1) { sheet_apply(LV_CLAMP(0, SH.pb + dy / KUI_H, 1), NULL); return; }
     bool open = SH.opening ? ((SH.p > .3f || vy > .4f) && vy > -.3f) : !(SH.p < .75f || vy < -.35f);
     if (phase == 3) open = !SH.opening;                     /* 取消（PRESS_LOST）：回到开始前 */
@@ -601,4 +617,23 @@ void nav_sheet_close(void)
     if (!SH.on) return;
     SH.opening = false;
     SH.anim = kanim_start(SH.p, 0, 0, 700, .9f, sheet_apply, sheet_done, NULL);
+}
+
+/* System navigation can interrupt a live touch or spring. Restore the source
+ * before reusing any stack slot, including the transient notification root. */
+static void settle_gestures(void)
+{
+    if (D.tgt) {
+        kanim_stop(D.anim);
+        D.anim = NULL;
+        GR.on = false;
+        desk_apply_p(D.back_mode ? 1 : 0, NULL);
+        desk_finish(NULL);
+    }
+    if (SH.on) {
+        kanim_stop(SH.anim);
+        SH.anim = NULL;
+        sheet_apply(SH.opening ? 0 : 1, NULL);
+        sheet_done(NULL);
+    }
 }

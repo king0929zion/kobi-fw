@@ -17,7 +17,8 @@ static int deco_shape_index(int engine_idx)
     return -1;
 }
 
-typedef struct { float a; spring_t s; bool on; } dent_t;
+typedef struct { float weight[64]; spring_t s; bool on; } dent_t;
+enum { ROT_RESET, SIZE_RESET, BREATH_RESET, INFLATE_RESET, TILT, EXPR_RESET, LOOK_RESET, N_DUE };
 
 struct kobi_s {
     lv_obj_t *img, *clip;
@@ -36,7 +37,9 @@ struct kobi_s {
     int base_expr;       /* 基础表情下标 */
     float breath_amp, breath_rate, extra_rot, stretch_x, stretch_y;
     float eye_pos[2][2]; int n_eye;
-    lv_timer_t *expr_timer, *look_timer, *tick;
+    lv_timer_t *tick;
+    uint32_t due[N_DUE], pending;
+    float tilt, breath_phase;
     int bbox_prev[4];
     bool cached;
     float raster_scale;
@@ -73,16 +76,41 @@ static void deform(void *ud, float *r)
         if (!dn->on) continue;
         float dep = dn->s.x;
         if (fabsf(dep) < .0008f) continue;
-        for (int i = 0; i < 64; i++) {
-            float df = fmodf(fabsf((float)i / 64 * TAU - dn->a), TAU);
-            if (df > 3.14159265f) df = TAU - df;
-            float g1 = df / .62f, g2 = (3.14159265f - df) / .9f;
-            r[i] *= 1 - dep * expf(-(g1 * g1)) + dep * .22f * expf(-(g2 * g2));
-        }
+        for (int i = 0; i < 64; i++) r[i] *= 1 + dep * dn->weight[i];
     }
 }
 
 static void render(kobi_t *k);
+
+/* Timed actions belong to the character. No callbacks survive destruction.
+ * Updating one channel replaces its deadline even when LVGL ticks wrap. */
+static void later(kobi_t *k, int ms, int what)
+{
+    if (ms <= 0) { k->pending &= ~(1u << what); return; }
+    k->due[what] = lv_tick_get() + (uint32_t)ms;
+    k->pending |= 1u << what;
+}
+
+static void run_due(kobi_t *k)
+{
+    if (!k->pending) return;
+    uint32_t now = lv_tick_get();
+    for (int i = 0; i < N_DUE; ++i) {
+        if (!(k->pending & (1u << i)) || (int32_t)(now - k->due[i]) < 0) continue;
+        k->pending &= ~(1u << i);
+        switch (i) {
+        case ROT_RESET: k->rot.t = 0; k->pending &= ~(1u << TILT); break;
+        case SIZE_RESET: k->sy.t = 1; k->sx.t = 1; break;
+        case BREATH_RESET: k->breath_rate = 1; break;
+        case INFLATE_RESET: k->inflate.t = 1; break;
+        case TILT: k->rot.t = k->tilt; break;
+        case EXPR_RESET:
+            kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[k->base_expr], k->base_expr, k->clock);
+            break;
+        case LOOK_RESET: kobi_engine_set_look(&k->eng, NULL, k->clock, .6f); break;
+        }
+    }
+}
 
 static void tick_cb(lv_timer_t *t)
 {
@@ -99,7 +127,10 @@ static void tick_cb(lv_timer_t *t)
 void kobi_tick(kobi_t *k, float dt)
 {
     if (!k->running || !k->visible || k->cached) return;
+    run_due(k);
     k->clock += dt;
+    k->breath_phase += dt * k->breath_rate;
+    if (k->breath_phase >= 4.1f) k->breath_phase -= 4.1f;
     spring_t *ss[] = {&k->ox, &k->oy, &k->sx, &k->sy, &k->rot, &k->inflate};
     for (int i = 0; i < 6; i++) spring_step(ss[i], dt);
     for (int d = 0; d < 4; d++) if (k->dents[d].on) {
@@ -109,60 +140,62 @@ void kobi_tick(kobi_t *k, float dt)
     render(k);
 }
 
-kobi_t *kobi_create(lv_obj_t *parent, int size)
+static kobi_t *make_kobi(lv_obj_t *parent, int size, int shape, float cx, float cy, bool live)
 {
+    if (size < 1 || size > 1024) return NULL;
     kobi_t *k = (kobi_t *)calloc(1, sizeof(kobi_t));
     if (!k) return NULL;
-    k->size = size; k->deco = -2;
+    k->size = size; k->deco = live ? -2 : -1;
     int cs = k->cs = (size * 5 / 4 + 1) & ~1;
     k->buf = (uint32_t *)lv_malloc((size_t)cs * cs * 4);
-    if (!k->buf || !rz_init(&k->rz, cs, cs)) { lv_free(k->buf); free(k); return NULL; }
+    if (!k->buf || !rz_init(&k->rz, cs, cs < KOBI_RASTER_ROWS ? cs : KOBI_RASTER_ROWS)) { lv_free(k->buf); free(k); return NULL; }
     memset(k->buf, 0, (size_t)cs * cs * 4);
     k->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     k->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
     k->dsc.header.w = cs; k->dsc.header.h = cs; k->dsc.header.stride = cs * 4;
     k->dsc.data = (const uint8_t *)k->buf; k->dsc.data_size = cs * cs * 4;
     k->clip = kui_obj(parent);
+    if (!k->clip) goto fail;
     lv_obj_add_flag(k->clip, LV_OBJ_FLAG_IGNORE_LAYOUT);
     k->img = lv_image_create(k->clip);
+    if (!k->img) goto fail;
     lv_obj_remove_flag(k->img, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(k->img, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_image_set_src(k->img, &k->dsc);
-    kobi_engine_init(&k->eng, kobi_shape_for_setting(g_set.shape), 0);
+    kobi_engine_init(&k->eng, shape, 0);
     k->eng.deform = deform; k->eng.deform_ud = k;
-    k->clock = 1.5f; k->x = 160; k->y = 120; k->s = 1;
+    k->clock = k->breath_phase = 1.5f; k->x = cx; k->y = cy; k->s = 1;
     k->ox = spring_mk(0, SPR_SOFT); k->oy = spring_mk(0, SPR_SOFT);
     k->sx = spring_mk(1, 420, .62f); k->sy = spring_mk(1, 420, .62f);
     k->rot = spring_mk(0, 200, .68f); k->inflate = spring_mk(1, 360, .6f);
     k->breath_amp = 1; k->breath_rate = 1; k->stretch_x = 1; k->stretch_y = 1;
-    k->running = true; k->visible = true;
+    k->running = live; k->visible = true;
     k->bbox_prev[0] = 9999;
     k->last_ms = lv_tick_get();
-    k->tick = lv_timer_create(tick_cb, 33, k);   /* 约 30fps：SPI 屏带宽与 CPU 的折中 */
+    if (live && !(k->tick = lv_timer_create(tick_cb, 33, k))) goto fail;
     render(k);
+    if (!live) rz_free(&k->rz);
     return k;
+fail:
+    kobi_destroy(k);
+    return NULL;
 }
 
-/* 静态小样（外观选择格子用）：直接定形、渲染一帧后暂停计时器，不占 CPU */
+kobi_t *kobi_create(lv_obj_t *parent, int size)
+{
+    return make_kobi(parent, size, kobi_shape_for_setting(g_set.shape), 160, 120, true);
+}
+
 kobi_t *kobi_create_static(lv_obj_t *parent, int size, int shape, float cx, float cy)
 {
-    kobi_t *k = kobi_create(parent, size);
-    if (!k) return NULL;
-    kobi_engine_init(&k->eng, shape, 0);
-    k->eng.deform = deform; k->eng.deform_ud = k;
-    k->x = cx; k->y = cy; k->deco = -1;   /* 形状小样不戴装饰 */
-    render(k);
-    kobi_set_running(k, false);
-    return k;
+    return make_kobi(parent, size, shape, cx, cy, false);
 }
 
 void kobi_destroy(kobi_t *k)
 {
     if (!k) return;
     if (k->tick) lv_timer_delete(k->tick);
-    if (k->expr_timer) lv_timer_delete(k->expr_timer);
-    if (k->look_timer) lv_timer_delete(k->look_timer);
-    lv_obj_delete(k->clip);
+    if (k->clip) lv_obj_delete(k->clip);
     lv_image_cache_drop(&k->dsc);
     rz_free(&k->rz);
     lv_free(k->buf);
@@ -205,70 +238,66 @@ static void place(kobi_t *k)
 }
 void kobi_cached(kobi_t *k, bool on)
 {
-    if (!k) return;
+    if (!k || !k->tick || k->cached == on) return;
     if (on) place(k);
     else if (k->cached) { k->last_ms = lv_tick_get(); lv_timer_ready(k->tick); }
     k->cached = on;
 }
 void kobi_set_pos(kobi_t *k, float x, float y, float s)
 {
+    if (!k) return;
     k->x = x; k->y = y; k->s = s;
     if (k->cached) place(k);
 }
 void kobi_get_center(kobi_t *k, float *x, float *y) { *x = k->x + k->ox.x; *y = k->y + k->oy.x; }
 float kobi_unit_scale(kobi_t *k) { return k->size / 316.f * k->s; }
 float kobi_radius(kobi_t *k) { return k->size * 100.f / 316.f * k->s; }
-void kobi_set_running(kobi_t *k, bool on) { k->running = on; if (on) { k->last_ms = lv_tick_get(); lv_timer_resume(k->tick); } else lv_timer_pause(k->tick); }
+void kobi_set_running(kobi_t *k, bool on)
+{
+    if (!k) return;
+    if (on && !k->tick) {
+        /* Static previews can be promoted to live characters by the simulator. */
+        if (!rz_init(&k->rz, k->cs, KOBI_RASTER_ROWS)) return;
+        k->tick = lv_timer_create(tick_cb, 33, k);
+        if (!k->tick) { rz_free(&k->rz); return; }
+    }
+    k->running = on;
+    if (on && k->visible) { k->last_ms = lv_tick_get(); lv_timer_resume(k->tick); }
+    else if (k->tick) lv_timer_pause(k->tick);
+}
 void kobi_set_visible(kobi_t *k, bool on)
 {
+    if (!k) return;
     k->visible = on;
+    if (k->tick) { if (on && k->running) lv_timer_resume(k->tick); else lv_timer_pause(k->tick); }
     if (on) { lv_obj_remove_flag(k->clip, LV_OBJ_FLAG_HIDDEN); k->last_ms = lv_tick_get(); render(k); }
     else lv_obj_add_flag(k->clip, LV_OBJ_FLAG_HIDDEN);
 }
-void kobi_set_shape(kobi_t *k, int idx) { kobi_engine_set_shape(&k->eng, idx, k->clock); }
+void kobi_set_shape(kobi_t *k, int idx) { if (k) kobi_engine_set_shape(&k->eng, idx, k->clock); }
 void kobi_theme_changed(kobi_t *k) { render(k); }
-
-static void expr_restore(lv_timer_t *t)
-{
-    kobi_t *k = (kobi_t *)lv_timer_get_user_data(t);
-    k->expr_timer = NULL;
-    kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[k->base_expr], k->base_expr, k->clock);
-}
-static void after(lv_timer_t **slot, int ms, lv_timer_cb_t cb, void *ud)
-{
-    if (*slot) { lv_timer_delete(*slot); *slot = NULL; }
-    if (ms <= 0) return;
-    *slot = lv_timer_create(cb, ms, ud);
-    lv_timer_set_repeat_count(*slot, 1);
-    lv_timer_set_auto_delete(*slot, true);
-}
 
 void kobi_expr(kobi_t *k, const char *id, int hold)
 {
     int e = expr_idx(id);
     kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[e], e, k->clock);
-    if (k->expr_timer) { lv_timer_delete(k->expr_timer); k->expr_timer = NULL; }
-    if (hold) after(&k->expr_timer, hold, expr_restore, k);
+    later(k, hold, EXPR_RESET);
 }
 void kobi_set_base(kobi_t *k, const char *id)
 {
+    later(k, 0, EXPR_RESET);
     k->base_expr = expr_idx(id);
     kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[k->base_expr], k->base_expr, k->clock);
 }
-static void look_off_cb(lv_timer_t *t) { kobi_t *k = (kobi_t *)lv_timer_get_user_data(t); k->look_timer = NULL; kobi_engine_set_look(&k->eng, NULL, k->clock, .6f); }
 void kobi_look(kobi_t *k, float dx, float dy, int ms, float morph)
 {
-    kobi_expr_t ex; kobi_engine_expr_now(&k->eng, k->clock, &ex);
-    /* 原型：以当前表情目标视线为基准 */
-    const kobi_gaze_t *g = &k->eng.expr.gaze; (void)ex;
+    const kobi_gaze_t *g = &k->eng.expr.gaze;
     kobi_look_t lk = {g->yaw - dx * 22, g->pitch - dy * 16, 1, 0, .3f};
     kobi_engine_set_look(&k->eng, &lk, k->clock, morph);
-    if (k->look_timer) { lv_timer_delete(k->look_timer); k->look_timer = NULL; }
-    if (ms) after(&k->look_timer, ms, look_off_cb, k);
+    later(k, ms, LOOK_RESET);
 }
 void kobi_look_off(kobi_t *k, float morph)
 {
-    if (k->look_timer) { lv_timer_delete(k->look_timer); k->look_timer = NULL; }
+    later(k, 0, LOOK_RESET);
     kobi_engine_set_look(&k->eng, NULL, k->clock, morph);
 }
 void kobi_blink(kobi_t *k) { k->eng.blink_at = k->clock; }
@@ -278,51 +307,36 @@ void kobi_dent(kobi_t *k, float angle, float depth)
     for (int i = 0; i < 4; i++) if (!k->dents[i].on) { slot = i; break; }
     if (slot < 0) { memmove(&k->dents[0], &k->dents[1], sizeof(dent_t) * 3); slot = 3; }
     dent_t *d = &k->dents[slot];
-    d->on = true; d->a = angle; d->s = spring_mk(0, 520 * P()->spring, .55f); d->s.v = depth * 28;
+    /* The angular response is constant for the lifetime of this touch. */
+    for (int i = 0; i < 64; i++) {
+        float df = fmodf(fabsf((float)i / 64 * TAU - angle), TAU);
+        if (df > 3.14159265f) df = TAU - df;
+        float g1 = df / .62f, g2 = (3.14159265f - df) / .9f;
+        d->weight[i] = .22f * expf(-(g2*g2)) - expf(-(g1*g1));
+    }
+    d->on = true; d->s = spring_mk(0, 520 * P()->spring, .55f); d->s.v = depth * 28;
 }
 
 /* ---- 带身体动作的情绪表达（原型 emote） ---- */
-typedef struct { kobi_t *k; int what; } ktask_t;
-static void emote_later(lv_timer_t *t)
-{
-    ktask_t *tk = (ktask_t *)lv_timer_get_user_data(t);
-    kobi_t *k = tk->k;
-    switch (tk->what) {
-    case 0: k->rot.t = 0; break;
-    case 1: k->sy.t = 1; k->sx.t = 1; break;
-    case 2: k->breath_rate = 1; break;
-    case 3: k->inflate.t = 1; break;
-    default: break;
-    }
-    lv_free(tk);
-}
-static void later(kobi_t *k, int ms, int what)
-{
-    ktask_t *tk = (ktask_t *)lv_malloc(sizeof(ktask_t));
-    tk->k = k; tk->what = what;
-    lv_timer_t *t = lv_timer_create(emote_later, ms, tk);
-    lv_timer_set_repeat_count(t, 1);
-}
-static void curious_rot(lv_timer_t *t) { ktask_t *tk = (ktask_t *)lv_timer_get_user_data(t); tk->k->rot.t = (tk->what ? 1 : -1) * 7 * P()->amp; lv_free(tk); }
-
 void kobi_emote(kobi_t *k, const char *kind, int hold)
 {
     float a = P()->amp;
     kobi_expr(k, kind, hold);
-    int bh = hold ? hold : 1800;
+    int bh = hold > 0 ? hold : 1800;
+    later(k, 0, TILT);
     if (!strcmp(kind, "happy")) { k->oy.v += -60 * a; k->sy.v += 1.4f * a; k->sx.v += -.8f * a; }
     else if (!strcmp(kind, "curious")) {
         int side = rand() % 2;
         kobi_look(k, (side ? 1 : -1) * .8f, -.2f, 1200, .32f);
-        ktask_t *tk = (ktask_t *)lv_malloc(sizeof(ktask_t)); tk->k = k; tk->what = side;
-        lv_timer_t *t = lv_timer_create(curious_rot, 260, tk); lv_timer_set_repeat_count(t, 1);
-        later(k, bh, 0);
+        k->tilt = (side ? 1 : -1) * 7 * a;
+        if (bh > 260) later(k, 260, TILT);
+        later(k, bh, ROT_RESET);
     }
-    else if (!strcmp(kind, "puzzled")) { k->rot.t = (rand() % 2 ? -1 : 1) * 6 * a; later(k, bh, 0); }
-    else if (!strcmp(kind, "aggrieved")) { kobi_look(k, 0, .7f, bh, .32f); k->sy.t = .95f; k->sx.t = 1.02f; later(k, bh, 1); }
+    else if (!strcmp(kind, "puzzled")) { k->rot.t = (rand() % 2 ? -1 : 1) * 6 * a; later(k, bh, ROT_RESET); }
+    else if (!strcmp(kind, "aggrieved")) { kobi_look(k, 0, .7f, bh, .32f); k->sy.t = .95f; k->sx.t = 1.02f; later(k, bh, SIZE_RESET); }
     else if (!strcmp(kind, "surprised")) { k->inflate.v += 2.2f * a; kobi_blink(k); }
-    else if (!strcmp(kind, "sleepy")) { k->breath_rate = .6f; later(k, bh, 2); }
-    else if (!strcmp(kind, "shy")) { kobi_look(k, rand() % 2 ? 1 : -1, .35f, bh, .32f); k->inflate.t = .95f; later(k, (int)(bh * .7f), 3); }
+    else if (!strcmp(kind, "sleepy")) { k->breath_rate = .6f; later(k, bh, BREATH_RESET); }
+    else if (!strcmp(kind, "shy")) { kobi_look(k, rand() % 2 ? 1 : -1, .35f, bh, .32f); k->inflate.t = .95f; later(k, (int)(bh * .7f) + 1, INFLATE_RESET); }
 }
 
 kobi_phys_t kobi_phys(kobi_t *k)
@@ -350,13 +364,24 @@ bool kobi_near_eye(kobi_t *k, float lx, float ly, float r)
 static void capsule(float w, float h, float *xy, int *n)
 {
     float hw = (w < .01f ? .01f : w) / 2, hh = (h < .01f ? .01f : h) / 2, r = hw < hh ? hw : hh;
-    const int seg = 7;
+    enum { seg = 7 };
+    static float unit[4*(seg+1)][2];
+    static bool ready;
+    if (!ready) {
+        for (int q = 0; q < 4; ++q) for (int i = 0; i <= seg; ++i) {
+            float a = (q * 90 + 90.f * i / seg) * 3.14159265f / 180.f;
+            unit[q*(seg+1)+i][0] = cosf(a);
+            unit[q*(seg+1)+i][1] = sinf(a);
+        }
+        ready = true;
+    }
     float cx[4] = {hw - r, -hw + r, -hw + r, hw - r}, cy[4] = {hh - r, hh - r, -hh + r, -hh + r};
     int m = 0;
     for (int q = 0; q < 4; q++) {
         for (int i = 0; i <= seg; i++) {
-            float a = (q * 90 + 90.f * i / seg) * 3.14159265f / 180.f;
-            xy[2 * m] = cx[q] + cosf(a) * r; xy[2 * m + 1] = cy[q] + sinf(a) * r; m++;
+            xy[2*m] = cx[q] + unit[m][0] * r;
+            xy[2*m+1] = cy[q] + unit[m][1] * r;
+            ++m;
         }
     }
     *n = m;
@@ -479,9 +504,12 @@ uint32_t g_kobi_rend_us, g_kobi_rend_n, g_kobi_rend_max;   /* r4.3.1 性能日�
 static void render_body(kobi_t *k);
 static void render(kobi_t *k)
 {
-    if (!k->visible) return;
+    if (!k || !k->visible) return;
+    bool temporary = !k->rz.acc;
+    if (temporary && !rz_init(&k->rz, k->cs, KOBI_RASTER_ROWS)) return;
     uint32_t t0 = hal_us();
     render_body(k);
+    if (temporary) rz_free(&k->rz);
     uint32_t us = hal_us() - t0;
     g_kobi_rend_us += us; g_kobi_rend_n++; if (us > g_kobi_rend_max) g_kobi_rend_max = us;
 }
@@ -489,7 +517,7 @@ static void render_body(kobi_t *k)
 {
     kobi_frame_t f;
     kobi_engine_sample(&k->eng, k->clock, &f);
-    float br = 1 + .011f * k->breath_amp * sinf(k->clock * k->breath_rate * TAU / 4.1f);
+    float br = 1 + .011f * k->breath_amp * sinf(k->breath_phase * TAU / 4.1f);
     float sx = k->sx.x * k->stretch_x * k->inflate.x, sy = k->sy.x * k->stretch_y * k->inflate.x * br;
     float rot = (k->rot.x + k->extra_rot) * 3.14159265f / 180.f, cr = cosf(rot), sr = sinf(rot);
     float px = k->size / 316.f * k->s;
@@ -507,8 +535,7 @@ static void render_body(kobi_t *k)
     for (int i = 0; i < 64; i++) TX(f.body[2 * i], f.body[2 * i + 1], body[2 * i], body[2 * i + 1]);
     int n = catmull_flatten(body, 64, flat, 5);
     int bb[4] = {k->cs, k->cs, -1, -1};
-    rz_poly(&k->rz, flat, n);
-    rz_fill_argb(&k->rz, k->buf, T.kobi_body, 1.f, bb);
+    rz_paint(&k->rz, k->buf, k->cs, flat, n, T.kobi_body, 1.f, bb);
     /* 角色装饰：画在身体之上、眼睛之下 —— 眨眼和眼睛移动永远不被遮挡；随呼吸、弹跳、挤压、旋转、拖动一起变换 */
     deco_draw(k, sx, sy, cr, sr, px, lx0, ly0, bb);
     k->n_eye = 0;
@@ -521,8 +548,7 @@ static void render_body(kobi_t *k)
             float v = M[1] * cap[2 * i] + M[3] * cap[2 * i + 1] + M[5];
             TX(u, v, pts[2 * i], pts[2 * i + 1]);
         }
-        rz_poly(&k->rz, pts, m);
-        rz_fill_argb(&k->rz, k->buf, T.kobi_eye, f.eyes[e].alpha, bb);
+        rz_paint(&k->rz, k->buf, k->cs, pts, m, T.kobi_eye, f.eyes[e].alpha, bb);
         k->eye_pos[k->n_eye][0] = M[4]; k->eye_pos[k->n_eye][1] = M[5]; k->n_eye++;
     }
 #undef TX

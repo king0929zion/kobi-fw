@@ -90,6 +90,10 @@ void rz_poly(rz_t *r, const float *xy, int n);
 /* 把累积的覆盖率以给定颜色/不透明度叠加到 ARGB8888 缓冲（stride=w），同时清空累积；更新 bbox[4]=x0,y0,x1,y1 */
 void rz_fill_argb(rz_t *r, uint32_t *dst, lv_color_t c, float opa, int *bbox);
 /* 生成 M3E 表现力形状轮廓（原型 m3Shape）：输出 96 点 */
+/* Bounded Q16 scratch. r->h is the strip height, dst is w by height. */
+#define KOBI_RASTER_ROWS 32
+void rz_paint(rz_t *r, uint32_t *dst, int height, const float *xy, int n,
+              lv_color_t color, float opacity, int *bbox);
 int  m3_shape_points(const char *kind, float size, float *xy /* 2*96 */);
 /* 生成 A8 形状遮罩图（缓存），用于应用图标底形和桌面点缀 */
 const lv_image_dsc_t *m3_shape_img(const char *kind, int size);

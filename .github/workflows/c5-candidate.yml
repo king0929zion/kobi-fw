@@ -37,3 +37,19 @@ jobs:
             build/flasher_args.json
             build/ota_data_initial.bin
             build/SHA256SUMS
+      - name: Build native LVGL simulator and run device interaction regressions
+        shell: bash
+        run: |
+          set -eo pipefail
+          . "$IDF_PATH/export.sh"
+          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" PYTHON_PIL="$(command -v python)"
+          python sim/build_sim.py
+          export KOBI_RES="$PWD/build-sim/kobi-res.bin"
+          python tests/sim_settings_bento.py
+          python tests/sim_keyboard.py
+          python tests/sim_2048.py
+          python tests/sim_maze.py
+          python tests/sim_time_lifecycle.py
+          python tests/sim_bubble_geometry.py build-sim/kobi_sim build-sim/bubble-shots
+          python tests/sim_tool_turn.py
+          bash tests/run_ota.sh

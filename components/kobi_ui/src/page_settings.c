@@ -358,14 +358,24 @@ const kui_page_def_t PAGE_DECO = {"deco", deco_create, deco_destroy, false};
 static const char *SKIN_NAMES[] = {"Bloub", "卵石", "云朵", "软方", "胶囊", "水滴"};
 static kobi_t *s_prev_k;
 static lv_obj_t *s_skin_grid;
-static void skin_draw(void);
+static lv_obj_t *skin_buttons[6], *skin_labels[6];
+static void skin_mark(int index, bool on)
+{
+    if ((unsigned)index >= 6 || !skin_buttons[index]) return;
+    lv_obj_set_style_radius(skin_buttons[index], on ? 16 : 14, 0);
+    lv_obj_set_style_bg_color(skin_buttons[index], on ? T.primary_c : T.sc_low, 0);
+    lv_obj_set_style_text_color(skin_labels[index], on ? T.on_primary_c : T.on_surface, 0);
+}
 static void skin_cb(lv_event_t *e)
 {
-    g_set.shape = (int)(intptr_t)lv_event_get_user_data(e);
+    int prev = g_set.shape, next = (int)(intptr_t)lv_event_get_user_data(e);
+    if (prev == next || (unsigned)next >= 6) return;
+    g_set.shape = next;
     kui_settings_save();
     kobi_set_shape(s_prev_k, kobi_shape_for_setting(g_set.shape));
     if (KOBI) kobi_set_shape(KOBI, kobi_shape_for_setting(g_set.shape));
-    skin_draw();
+    skin_mark(prev, false);
+    skin_mark(next, true);
 }
 static kobi_t *s_mini[6];
 static void mini_free(void) { for (int i = 0; i < 6; i++) { kobi_destroy(s_mini[i]); s_mini[i] = NULL; } }
@@ -378,9 +388,11 @@ static void skin_draw(void)
         lv_obj_t *b = kui_obj(s_skin_grid);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(b, 84, 58);
-        lv_obj_set_style_radius(b, on ? 16 : 14, 0);
-        lv_obj_set_style_bg_color(b, on ? T.primary_c : T.sc_low, 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        skin_buttons[i] = b;
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_t *l = kui_label(b, SKIN_NAMES[i], &kobi_font_b12, on ? T.on_primary_c : T.on_surface);
+        skin_labels[i] = l;
+        skin_mark(i, on);
         lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -6);
         lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
         s_mini[i] = kobi_create_static(b, 36, kobi_shape_for_setting(i), 42, 21);   /* 与原型一致：格子里画该形状的实心小样 */
@@ -404,7 +416,7 @@ static void appear_create(lv_obj_t *root, void *p)
     lv_obj_set_style_pad_column(s_skin_grid, 6, 0); lv_obj_set_style_pad_row(s_skin_grid, 7, 0);
     skin_draw();
 }
-static void appear_destroy(void) { mini_free(); kobi_destroy(s_prev_k); s_prev_k = NULL; s_skin_grid = NULL; }
+static void appear_destroy(void) { mini_free(); kobi_destroy(s_prev_k); s_prev_k = NULL; s_skin_grid = NULL; memset(skin_buttons, 0, sizeof skin_buttons); memset(skin_labels, 0, sizeof skin_labels); }
 const kui_page_def_t PAGE_APPEARANCE = {"appearance", appear_create, appear_destroy, false};
 
 /* 角色名称（原型：名称框 + 「保存」按钮；改名后按钮才可用，点保存才写入设置） */
