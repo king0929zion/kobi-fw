@@ -25,7 +25,11 @@ jobs:
           idf.py reconfigure
           awk '/^  lvgl\/lvgl:/{p=1;next} /^  [^ ]/{p=0} p && /version: 9\.6\.1[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
           lv=managed_components/lvgl__lvgl/include/lvgl/lv_version.h
-          grep -Eq '^#define LVGL_VERSION_MAJOR +9          awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
+          grep -Eq '^#define LVGL_VERSION_MAJOR +9$' "$lv"
+          grep -Eq '^#define LVGL_VERSION_MINOR +6$' "$lv"
+          grep -Eq '^#define LVGL_VERSION_PATCH +1$' "$lv"
+          idf.py build
+          awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
           diff -u --label a/dependencies.lock --label b/dependencies.lock /tmp/kobi-dependencies-before.lock dependencies.lock > build/dependencies-lock.diff || test "$?" -eq 1
           cp dependencies.lock build/dependencies-resolved.lock
           python tools/check_xip.py build
@@ -82,175 +86,6 @@ jobs:
           python tests/sim_tool_turn.py
           bash tests/run_ota.sh
           python tests/sim_render_stress.py
- "$lv"
-          grep -Eq '^#define LVGL_VERSION_MINOR +6          awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
-          diff -u --label a/dependencies.lock --label b/dependencies.lock /tmp/kobi-dependencies-before.lock dependencies.lock > build/dependencies-lock.diff || test "$?" -eq 1
-          cp dependencies.lock build/dependencies-resolved.lock
-          python tools/check_xip.py build
-          idf.py size
-          test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
-          cd build
-          sha256sum kobi_os_fw.bin kobi-res.bin partition_table/partition-table.bin > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kobi-c5-unsigned-${{ github.sha }}
-          path: |
-            build/kobi_os_fw.bin
-            build/kobi-res.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/flasher_args.json
-            build/ota_data_initial.bin
-            build/SHA256SUMS
-            build/dependencies-lock.diff
-            build/dependencies-resolved.lock
-      - name: Build native LVGL simulator and run device interaction regressions
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" PYTHON_PIL="$(command -v python)"
-          python sim/build_sim.py
-          export KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          gcc -O2 -Icomponents/kobi_ui/src tests/test_pose_continuity.c components/kobi_ui/src/{kobi_engine,kobi_tables}.c -lm -o build-host/pose
-          build-host/pose
-          gcc -O2 -DLV_CONF_INCLUDE_SIMPLE=1 -DLV_LVGL_H_INCLUDE_SIMPLE=1 -DKOBI_SIM=1 -Isim -Imanaged_components/lvgl__lvgl -Icomponents/kobi_ui/include -Icomponents/kobi_ui/src -Icomponents/kobi_core/include -I"$IDF_PATH/components/json/cJSON" tests/test_render_strips.c components/kobi_ui/src/raster.c build-sim/managed_components_lvgl__lvgl_*.o -lm -lpthread -o build-host/strip
-          build-host/strip
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kobi-simulator-${{ github.sha }}
-          path: |
-            build-sim/kobi_sim
-            build-sim/kobi-res.bin
-      - name: LVGL interaction, OTA and resource checks
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          python tests/sim_settings_bento.py
-          python tests/sim_keyboard.py
-          python tests/sim_2048.py
-          python tests/sim_maze.py
-          python tests/sim_time_lifecycle.py
-          python tests/sim_bubble_geometry.py build-sim/kobi_sim build-sim/bubble-shots
-          python tests/sim_tool_turn.py
-          bash tests/run_ota.sh
-          python tests/sim_render_stress.py
- "$lv"
-          grep -Eq '^#define LVGL_VERSION_PATCH +1          awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
-          diff -u --label a/dependencies.lock --label b/dependencies.lock /tmp/kobi-dependencies-before.lock dependencies.lock > build/dependencies-lock.diff || test "$?" -eq 1
-          cp dependencies.lock build/dependencies-resolved.lock
-          python tools/check_xip.py build
-          idf.py size
-          test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
-          cd build
-          sha256sum kobi_os_fw.bin kobi-res.bin partition_table/partition-table.bin > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kobi-c5-unsigned-${{ github.sha }}
-          path: |
-            build/kobi_os_fw.bin
-            build/kobi-res.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/flasher_args.json
-            build/ota_data_initial.bin
-            build/SHA256SUMS
-            build/dependencies-lock.diff
-            build/dependencies-resolved.lock
-      - name: Build native LVGL simulator and run device interaction regressions
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" PYTHON_PIL="$(command -v python)"
-          python sim/build_sim.py
-          export KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          gcc -O2 -Icomponents/kobi_ui/src tests/test_pose_continuity.c components/kobi_ui/src/{kobi_engine,kobi_tables}.c -lm -o build-host/pose
-          build-host/pose
-          gcc -O2 -DLV_CONF_INCLUDE_SIMPLE=1 -DLV_LVGL_H_INCLUDE_SIMPLE=1 -DKOBI_SIM=1 -Isim -Imanaged_components/lvgl__lvgl -Icomponents/kobi_ui/include -Icomponents/kobi_ui/src -Icomponents/kobi_core/include -I"$IDF_PATH/components/json/cJSON" tests/test_render_strips.c components/kobi_ui/src/raster.c build-sim/managed_components_lvgl__lvgl_*.o -lm -lpthread -o build-host/strip
-          build-host/strip
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kobi-simulator-${{ github.sha }}
-          path: |
-            build-sim/kobi_sim
-            build-sim/kobi-res.bin
-      - name: LVGL interaction, OTA and resource checks
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          python tests/sim_settings_bento.py
-          python tests/sim_keyboard.py
-          python tests/sim_2048.py
-          python tests/sim_maze.py
-          python tests/sim_time_lifecycle.py
-          python tests/sim_bubble_geometry.py build-sim/kobi_sim build-sim/bubble-shots
-          python tests/sim_tool_turn.py
-          bash tests/run_ota.sh
-          python tests/sim_render_stress.py
- "$lv"
-          idf.py build
-          awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
-          diff -u --label a/dependencies.lock --label b/dependencies.lock /tmp/kobi-dependencies-before.lock dependencies.lock > build/dependencies-lock.diff || test "$?" -eq 1
-          cp dependencies.lock build/dependencies-resolved.lock
-          python tools/check_xip.py build
-          idf.py size
-          test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
-          cd build
-          sha256sum kobi_os_fw.bin kobi-res.bin partition_table/partition-table.bin > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kobi-c5-unsigned-${{ github.sha }}
-          path: |
-            build/kobi_os_fw.bin
-            build/kobi-res.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/flasher_args.json
-            build/ota_data_initial.bin
-            build/SHA256SUMS
-            build/dependencies-lock.diff
-            build/dependencies-resolved.lock
-      - name: Build native LVGL simulator and run device interaction regressions
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" PYTHON_PIL="$(command -v python)"
-          python sim/build_sim.py
-          export KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          gcc -O2 -Icomponents/kobi_ui/src tests/test_pose_continuity.c components/kobi_ui/src/{kobi_engine,kobi_tables}.c -lm -o build-host/pose
-          build-host/pose
-          gcc -O2 -DLV_CONF_INCLUDE_SIMPLE=1 -DLV_LVGL_H_INCLUDE_SIMPLE=1 -DKOBI_SIM=1 -Isim -Imanaged_components/lvgl__lvgl -Icomponents/kobi_ui/include -Icomponents/kobi_ui/src -Icomponents/kobi_core/include -I"$IDF_PATH/components/json/cJSON" tests/test_render_strips.c components/kobi_ui/src/raster.c build-sim/managed_components_lvgl__lvgl_*.o -lm -lpthread -o build-host/strip
-          build-host/strip
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kobi-simulator-${{ github.sha }}
-          path: |
-            build-sim/kobi_sim
-            build-sim/kobi-res.bin
-      - name: LVGL interaction, OTA and resource checks
-        shell: bash
-        run: |
-          set -eo pipefail
-          . "$IDF_PATH/export.sh"
-          export CC=gcc IDF556="$IDF_PATH" PYCRYPTO="$(command -v python)" KOBI_RES="$PWD/build-sim/kobi-res.bin"
-          python tests/sim_settings_bento.py
-          python tests/sim_keyboard.py
-          python tests/sim_2048.py
-          python tests/sim_maze.py
-          python tests/sim_time_lifecycle.py
-          python tests/sim_bubble_geometry.py build-sim/kobi_sim build-sim/bubble-shots
-          python tests/sim_tool_turn.py
-          bash tests/run_ota.sh
-          python tests/sim_render_stress.py
       - name: Capture resolved upstream diagnostics
         if: always()
         shell: bash
@@ -271,3 +106,4 @@ jobs:
         with:
           name: lvgl-upstream-diagnostics-${{ github.sha }}
           path: upstream-diagnostics/
+
