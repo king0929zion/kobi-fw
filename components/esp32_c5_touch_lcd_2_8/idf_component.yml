@@ -9,7 +9,7 @@ dependencies:
     public: true
     version: "0.4.3~1"
   idf: '>=5.5.4,<6.0'
-  lvgl/lvgl: '9.5.0'
+  lvgl/lvgl: '9.6.1'
   esp_lcd_panel_io_additions: "^1"
   waveshare/qmi8658: 
       version: ^1.0.1
@@ -23,3 +23,4 @@ targets:
 - esp32c5
 url: https://www.waveshare.com/ESP32-C5-Touch-LCD-2.8.htm
 version: 1.0.0
+
