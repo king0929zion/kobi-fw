@@ -21,9 +21,11 @@ jobs:
           . "$IDF_PATH/export.sh"
           export IDF_TARGET=esp32c5
           idf.py --version | grep -Eq 'v5\.5\.7([^0-9]|$)'
+          cp dependencies.lock /tmp/kobi-dependencies-before.lock
           idf.py build
           awk '/^  idf:/{p=1;next} /^  [^ ]/{p=0} p && /version: 5\.5\.7[[:space:]]*$/{ok=1} END{exit !ok}' dependencies.lock
-          git diff -- dependencies.lock > build/dependencies-lock.diff
+          diff -u --label a/dependencies.lock --label b/dependencies.lock /tmp/kobi-dependencies-before.lock dependencies.lock > build/dependencies-lock.diff || test "$?" -eq 1
+          cp dependencies.lock build/dependencies-resolved.lock
           python tools/check_xip.py build
           idf.py size
           test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
@@ -41,6 +43,7 @@ jobs:
             build/ota_data_initial.bin
             build/SHA256SUMS
             build/dependencies-lock.diff
+            build/dependencies-resolved.lock
       - name: Build native LVGL simulator and run device interaction regressions
         shell: bash
         run: |
