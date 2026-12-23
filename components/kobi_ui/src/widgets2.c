@@ -394,15 +394,18 @@ void kui_dialog_show(lv_obj_t *scrim)
 }
 
 /* ================= 连接式按钮组（原型 .bgroup）：首项左 17 右 6、末项左 6 右 17、选中项全 17 ================= */
-typedef struct { lv_obj_t *row; const char *const *labels; const char *const *icons; int n, sel, h, icon_sz; void (*cb)(int); } seg_t;
+typedef struct { lv_obj_t *row; const char *const *labels; const char *const *icons; int n, sel, h, icon_sz; unsigned clicks_active; void (*cb)(int); } seg_t;
 static void seg_draw(seg_t *g);
 static void seg_click(lv_event_t *e)
 {
     seg_t *g = (seg_t *)lv_event_get_user_data(e);
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e));
+    /* The callback can synchronously rebuild the page and delete this row. */
+    ++g->clicks_active;
     g->sel = i;
     if (g->cb) g->cb(i);
-    if (lv_obj_is_valid(g->row)) seg_draw(g);
+    if (g->row) seg_draw(g);
+    if (--g->clicks_active == 0 && !g->row) lv_free(g);
 }
 static void side_patch(lv_obj_t *b, bool right_side, lv_color_t bg, lv_color_t pressed)
 {
@@ -443,11 +446,17 @@ static void seg_draw(seg_t *g)
         lv_obj_add_event_cb(b, seg_click, LV_EVENT_CLICKED, g);
     }
 }
-static void seg_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+static void seg_free(lv_event_t *e)
+{
+    seg_t *g = (seg_t *)lv_event_get_user_data(e);
+    g->row = NULL;
+    if (g->clicks_active == 0) lv_free(g);
+}
 lv_obj_t *kui_seg(lv_obj_t *parent, const char *const *labels, const char *const *icons, int n, int sel, int h, void (*cb)(int))
 {
     seg_t *g = (seg_t *)lv_malloc(sizeof(seg_t));
     g->labels = labels; g->icons = icons; g->n = n; g->sel = sel; g->h = h; g->cb = cb; g->icon_sz = icons ? 16 : 15;
+    g->clicks_active = 0;
     g->row = kui_obj(parent);
     lv_obj_set_size(g->row, lv_pct(100), h);
     lv_obj_set_flex_flow(g->row, LV_FLEX_FLOW_ROW);
