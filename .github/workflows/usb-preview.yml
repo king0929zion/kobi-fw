@@ -1,17 +1,16 @@
-name: Publish verified r4.3.15 USB preview
+name: Publish verified r4.4.0 USB preview
 on:
   push:
-    branches: ["release/r4.3.15-usb-preview"]
-    paths: [".github/workflows/usb-preview.yml"]
+    branches: ["release/r4.4.0-usb-preview"]
 permissions:
   actions: read
   contents: read
 env:
   GH_REPO: ${{ github.repository }}
-  CANDIDATE: 18b90406e05b5d0511ab2343c514f524cc2f2c85
-  RUN_ID: '51086509002'
-  APP_SHA256: 428322afcb4d8fa009bbd7b8ed5112150eabd1bcb29bba7afe29d032de8ef4a3
-  TAG: r4.3.15-usb-preview
+  CANDIDATE: 7179fc2a15d1296c4273bc6f48ac46a7a12df6eb
+  RUN_ID: '51518667212'
+  APP_SHA256: 7995e485c1fadc89c0b49f3abc7bdd9185b5858db0118b9055b2f8366b1fcce3
+  TAG: r4.4.0-usb-preview
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -27,17 +26,67 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD^)" = "$CANDIDATE"
           test "$(gh run view "$RUN_ID" --json headSha,conclusion --jq '.headSha+" "+.conclusion')" = "$CANDIDATE success"
-          gh run download "$RUN_ID" -n "kobi-c5-unsigned-$CANDIDATE" -D firmware
-          (cd firmware && sha256sum -c SHA256SUMS)
-          mkdir delivery
-          python3 tools/usb_preview/package.py firmware delivery/Kobi-r4.3.15-USB-preview.zip "$APP_SHA256"
-          unzip -q delivery/Kobi-r4.3.15-USB-preview.zip -d check
+          gh run download "$RUN_ID" -n Kobi-r4.4.0-tested -D delivery
+          (cd delivery && sha256sum -c SHA256SUMS-r4.4.0.txt)
+          gzip -dc delivery/Kobi-r4.4.0-source.tar.gz >archive.tar
+          test "$(git get-tar-commit-id < archive.tar)" = "$CANDIDATE"
+          unzip -q delivery/Kobi-r4.4.0-USB-preview.zip -d check
+          echo "$APP_SHA256  check/kobi_os_fw.bin" | sha256sum -c -
           python3 check/upgrade.py --check-only
-          git archive --format=tar.gz --prefix=Kobi-r4.3.15/ -o delivery/Kobi-r4.3.15-source.tar.gz "$CANDIDATE"
-          cp tools/usb_preview/validation.md delivery/Kobi-r4.3.15-validation.md
+          cat > delivery/Kobi-r4.4.0-validation.md <<'NOTES'
+          # Kobi OS r4.4.0 · USB 预览版
+
+          适用于微雪 ESP32-C5-Touch-LCD-2.8，32 MB Flash、8 MB PSRAM。仅支持从未进行过 OTA 的原版 r4.3.14 或 r4.3.15 USB 预览版，分区表须为 kobi-pt-r431。 [固件提交 7179fc2](https://github.com/king0929zion/kobi-fw/commit/7179fc2a15d1296c4273bc6f48ac46a7a12df6eb) · [ESP-IDF 5.5.6 构建与测试](https://github.com/king0929zion/kobi-fw/actions/runs/51518667212)
+
+          **已有 OTA 记录的设备请等签名版。** 预览包未经正式 OTA 签名，默认在线更新源保持不变。请勿清空 OTA 记录或擦除整片 Flash。USB 写入当前应用槽，断电后可能需要 USB 修复，没有自动回滚保护。
+
+          ## 存储与刷新对比
+
+          | 指标 | r4.3.15 | r4.4.0 |
+          | --- | ---: | ---: |
+          | 应用镜像 | 4,288,880 B | 4,030,576 B |
+          | 每个应用槽剩余空间 | 1,085,072 B | 1,343,376 B |
+          | 内置图标位图数据 | 450,231 B | 181,659 B |
+          | 链接后 HP SRAM 静态余量 | 160,656 B | 159,406 B |
+          | 模拟器桌面 30 秒送屏像素 | 6,335,229 | 5,307,459 |
+          | 模拟器桌面 30 秒送屏调用 | 833 | 699 |
+
+          应用减少 258,304 B（6.02%）。分区表和资源包逐字节不变，个人数据分区容量不变。图标按需解码会占用临时内存，诊断采样也保留少量内存。静态余量不能代表运行时堆余量。桌面数据来自同一脚本、全新数据目录的 LVGL 模拟器，不能推算真机帧率或续航。
+
+          ## 安装
+
+          备份个人资料，核对 SHA256SUMS-r4.4.0.txt 后解压 Kobi-r4.4.0-USB-preview.zip。阅读包内 README.md，运行 `python upgrade.py --check-only`。安装 `python -m pip install "esptool>=5,<6"` 后接入设备，用实际串口替换 `python upgrade.py COM3` 中的 COM3。脚本检查板上分区、OTA 记录和旧应用版本。确认后先保存旧应用副本，再只写应用槽。保持供电，重启后核对版本。旧应用副本不含个人数据。
+
+          ## 软件验收
+
+          - 2,515 项核心和语音检查、78 项 API 单测、19 项日程检查通过。模拟器、主机和协议模拟服务按各自能力核对 396 步，另有 77 项设置生效、65 项手势与画板检查。
+          - 891 张图标逐像素一致。4,096 次表情与体型中断、3,000 组分带光栅对比、124 帧拖动画面比对、24 次切页画面比对和五组变向手势通过。三档速度分别加速模拟 30 天，另验证毫秒计数回绕和百万帧统计。
+          - OTA 53 项、资源包 21 项通过。模拟闪存读取失败、保存失败重试、OTA 换源及确认异常、UI 队列饱和。USB 脚本模拟 11 种情况，仅两个受支持版本允许写入。
+          - 旧 Android 1.0.2 兼容性检查有三项轻微差异。便签首尾空行会被裁掉，连续点两次恢复出厂时第二次会收到忙碌提示码。未发现阻断项。
+
+          应用 SHA-256 为 `7995e485c1fadc89c0b49f3abc7bdd9185b5858db0118b9055b2f8366b1fcce3`。
+
+          ## 主要变更
+
+          - 图标构建时逐张无损压缩，UI 只解码当前控件需要的图标，最后一个引用销毁时释放。891 张图标逐字节回归。小文件重复写入前核对完整内容，避免用相同内容覆盖已有回退副本。
+          - 挂载前识别完整空白分区，NVS 异常不自动擦除。设置失败重试并报告，更新源变更撤销旧清单，确认升级需检查系统返回值与读回状态。
+          - 调整角色长时间计时、待机刷新并对角色区域一次重绘、变向手势和回弹。诊断增加最近 128 次渲染和触摸延迟 P95、超过 50 ms 的刷新次数、最大连续块与界面栈水位。
+          - UI 消息队列为结果和完成事件预留容量。流式回复复用可增长缓冲，播放时短按麦克风打断、持续按住等待旧会话结束。修复包含“上”字的地名，过滤部分转述。过期候选不进入对话，确认新姓名或常住地时提示将替换旧值。
+
+          ## 验证入口
+
+          在 ESP-IDF 5.5.6 环境中运行 idf.py build、python tests/test_packed_icons.py、python tests/test_440_faults.py。对应提交的 C5 工作流另运行模拟器、OTA 和资源校验，产出预览包。完整主机回归另见 tests/run_tests.sh。
+
+          ## 实体板验收
+
+          1. 先备份个人资料，检查设备版本与 OTA 状态。启动后分别核对字库、配对、网络、屏幕翻转与用户数据。
+          2. 测试点击、长按、转向、斜划、手指停顿和通知取消。确认快速拖动与待机眨眼没有残影。对比设备诊断中的延迟分位数与可用堆。
+          3. 在连续 24 小时内交替运行语音打断、弱网、衣柜、游戏、息屏唤醒。比较每轮静置后的最低堆余量和连续块。检查语音不会在松手后启动。
+          4. OTA 需使用原发布签名并在独立测试板上验证断电与回滚。此 USB 包未签名，不应加入 OTA 更新源。不得为了安装清除已有 OTA 记录。
+          NOTES
           cd delivery
-          sha256sum Kobi-* > SHA256SUMS-r4.3.15.txt
-          cat SHA256SUMS-r4.3.15.txt
+          sha256sum Kobi-* > SHA256SUMS-r4.4.0.txt
+          cat SHA256SUMS-r4.4.0.txt
       - uses: actions/upload-artifact@v4
         with:
           name: usb-delivery
@@ -59,11 +108,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          (cd delivery && sha256sum -c SHA256SUMS-r4.3.15.txt)
+          (cd delivery && sha256sum -c SHA256SUMS-r4.4.0.txt)
           gh release create "$TAG" delivery/* --target "$CANDIDATE" --prerelease --latest=false \
-            --title 'Kobi OS r4.3.15 · USB 测试版' --notes-file delivery/Kobi-r4.3.15-validation.md
-          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName
+            --title 'Kobi OS r4.4.0 · USB 测试版' --notes-file delivery/Kobi-r4.4.0-validation.md
+          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName,assets --jq '{url,isDraft,isPrerelease,tagName,files:[.assets[].name]}'
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease,assets --jq '[.isDraft,.isPrerelease,(.assets|length)]|@csv')" = 'false,true,4'
           test "$(gh api repos/$GH_REPO/git/ref/tags/$TAG --jq .object.sha)" = "$CANDIDATE"
           gh release download "$TAG" -D verify
-          cmp verify/SHA256SUMS-r4.3.15.txt delivery/SHA256SUMS-r4.3.15.txt
-          (cd verify && sha256sum -c SHA256SUMS-r4.3.15.txt)
+          cmp verify/SHA256SUMS-r4.4.0.txt delivery/SHA256SUMS-r4.4.0.txt
+          (cd verify && sha256sum -c SHA256SUMS-r4.4.0.txt)
