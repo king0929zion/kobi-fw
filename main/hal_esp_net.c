@@ -41,7 +41,13 @@ static EventGroupHandle_t s_wev;
 #define EV_FAIL BIT1
 static volatile bool s_kick;   /* 事件回调里只置位，由管理任务发起连接 */
 static void wl_path(char *o, size_t c) { snprintf(o, c, "%s/wifi.json", hal_data_dir()); }
-static void wl_save(void) { char p[64]; wl_path(p, sizeof p); char *j = wl_to_json(&s_wl); if (j) { kfs_write_str(p, j); free(j); } }
+static bool wl_save(void)
+{
+    char p[64]; wl_path(p,sizeof p);
+    char *j=wl_to_json(&s_wl);
+    bool ok=j && kfs_write_str(p,j)==KFS_OK;
+    free(j);return ok;
+}
 static void wl_load(void)
 {
     char p[64]; wl_path(p, sizeof p); kfs_recover(p);
@@ -698,8 +704,15 @@ typedef struct { hal_ota_cb_t cb; void *ud; int stage, pct; char msg[96]; } ota_
 static void ota_ui(void *p) { ota_post_t *o = (ota_post_t *)p; if (o->cb) o->cb(o->stage, o->pct, o->msg, o->ud); free(o); }
 static void ota_post(hal_ota_cb_t cb, void *ud, int st, int pct, const char *msg)
 {
-    ota_post_t *o = (ota_post_t *)calloc(1, sizeof *o); if (!o) return;
-    o->cb = cb; o->ud = ud; o->stage = st; o->pct = pct; snprintf(o->msg, sizeof o->msg, "%s", msg ? msg : ""); if (!hal_ui_post(ota_ui, o)) free(o);
+    ota_post_t *o=calloc(1,sizeof *o);
+    if (!o) {
+        if (st!=1 && cb && bsp_display_lock(UINT32_MAX)) {
+            cb(st,pct,msg,ud);
+            bsp_display_unlock();
+        }
+        return;
+    }
+    o->cb = cb; o->ud = ud; o->stage = st; o->pct = pct; snprintf(o->msg, sizeof o->msg, "%s", msg ? msg : ""); if (!hal_ui_post_result(ota_ui,o)) free(o);
 }
 /* ---- r4.2 设备拉取（正式 OTA，docs/OTA.md）：清单 v2 → 板型 / 分区表 / 防降级 / 仅 HTTPS → 正式 RSA-3072 或开发 ECDSA 验签
  *      → 下载边写边算 SHA-256（超长立即停）→ 长度与哈希核对 → esp_ota_end 镜像校验 → 切换启动分区 → 重启；新版本健康确认失败自动回滚 ---- */
@@ -1307,14 +1320,22 @@ int hal_geo_search_sync(const char *q, wx_place_t *out, int max, int timeout_ms)
 /* ================= 初始化 ================= */
 void hal_net_init(void)
 {
-    s_wmx = xSemaphoreCreateMutex(); s_rqmx = xSemaphoreCreateMutex(); s_wev = xEventGroupCreate();
+    static StaticSemaphore_t wifi_mem,rq_mem;
+    static StaticEventGroup_t events;
+    s_wmx=xSemaphoreCreateMutexStatic(&wifi_mem);
+    s_rqmx=xSemaphoreCreateMutexStatic(&rq_mem);
+    s_wev=xEventGroupCreateStatic(&events);
     rq_init(&s_rq); wr_init(&s_wr);
     wl_load();
     /* r2 → r3 迁移：驱动 NVS 里另存的网络导入 /data/wifi.json，再清掉驱动副本 */
     wifi_config_t c;
-    if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) {
-        if (!wl_find(&s_wl, (char *)c.sta.ssid)) { wl_commit(&s_wl, (char *)c.sta.ssid, (char *)c.sta.password); wl_save(); }
-        esp_wifi_restore();
+    if (!hal_data_readonly() && esp_wifi_get_config(WIFI_IF_STA,&c)==ESP_OK && c.sta.ssid[0]) {
+        char ssid[33]={0},pass[65]={0};
+        memcpy(ssid,c.sta.ssid,32); memcpy(pass,c.sta.password,64);
+        bool saved=wl_find(&s_wl,ssid);
+        if (!saved) {wl_commit(&s_wl,ssid,pass); saved=wl_save();}
+        memset(pass,0,sizeof pass);
+        if (saved) esp_wifi_restore();
     }
     esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, wifi_ev, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_ev, NULL);

@@ -24,10 +24,29 @@ static bool hit(void) { s_stage++; return kfs_fault_stage >= 0 && s_stage == kfs
 bool kfs_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 long kfs_size(const char *p) { struct stat st; return stat(p, &st) == 0 ? (long)st.st_size : -1; }
 
+/* Avoid replacing a valid rollback copy with a byte-identical duplicate.
+ * Limit comparisons to small settings and metadata, with bounded stack usage. */
+static bool same_small_file(const char *path,const void *data,size_t len)
+{
+    if (len>8192 || kfs_size(path)!=(long)len) return false;
+    FILE *f=fopen(path,"rb");
+    if (!f) return false;
+    uint8_t buf[192];
+    const uint8_t *p=data;
+    bool same=true;
+    while (len) {
+        size_t count=len>sizeof buf?sizeof buf:len;
+        if (fread(buf,1,count,f)!=count || memcmp(buf,p,count)) {same=false;break;}
+        len-=count;p+=count;
+    }
+    if (same) same=fgetc(f)==EOF && !ferror(f);
+    return fclose(f)==0 && same;
+}
 kfs_err_t kfs_write(const char *path, const void *data, size_t len)
 {
     if (kfs_readonly) return KFS_READONLY;
-    if (fail_hit(path)) return KFS_IOERR;
+    if (!path || fail_hit(path) || (len && !data)) return KFS_IOERR;
+    if (kfs_fault_stage<0 && same_small_file(path,data,len)) return KFS_OK;
     char tmp[160], bak[160];
     snprintf(tmp, sizeof tmp, "%s.tmp", path); snprintf(bak, sizeof bak, "%s.bak", path);
     s_stage = 0;

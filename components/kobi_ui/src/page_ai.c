@@ -239,6 +239,7 @@ static void flush_cb(lv_timer_t *t)
 }
 static void live_update(void)
 {
+    if (!s_visible || !s_right) return;
     if (!s_live) { render(); return; }
     if (!s_flush) { s_flush = lv_timer_create(flush_cb,s_raw_len>2048?130:65,NULL); if (s_flush) lv_timer_set_repeat_count(s_flush, 1); else flush_cb(NULL); }
 }
@@ -340,6 +341,7 @@ static void tools_cb(kp_stream_t *ks, int st, const char *eb, void *ud)
 {
     if ((uint32_t)(uintptr_t)ud != s_seq || s_gen_idx < 0) { if (ks) { kp_stream_free(ks); free(ks); } return; }
     ai_prov_t *p = tl_prov();
+    if (s_lost) {if (ks) {kp_stream_free(ks);free(ks);}return;}
     if (!s_tround && st >= 400 && eb && s_toffered && !s_tfb && kp_tools_unsupported(st, eb) && p && p->tools == 0) {
         p->tools_fb = 1; kui_ai_save(); s_tredo_fb = true;
     } else if (ks && ks->n_tc > 0) {

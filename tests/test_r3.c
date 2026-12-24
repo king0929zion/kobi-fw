@@ -173,6 +173,8 @@ TEST(t2_01_atomic_write_interrupt)
     /* 正常写：保留上一版 */
     CHECK(kfs_write_str(p, "[1]") == KFS_OK && kfs_write_str(p, "[2]") == KFS_OK);
     size_t l; kfs_err_t e; char bk[64]; snprintf(bk, sizeof bk, "%s.bak", p); char *r = kfs_read(bk, 100, &l, &e); CHECK(r && !strcmp(r, "[1]")); free(r);
+    CHECK(kfs_write_str(p,"[2]")==KFS_OK);
+    r=kfs_read(bk,100,&l,&e);CHECK(r && !strcmp(r,"[1]"));free(r);
     /* 主档损坏（半截 JSON）→ 读 .bak */
     put(p, "[2"); bool fb; r = kfs_read_valid(p, 100, kfs_json_valid, NULL, &e, &fb); CHECK(r && fb && !strcmp(r, "[1]")); free(r);
     /* 停写模式 */

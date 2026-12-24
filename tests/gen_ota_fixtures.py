@@ -19,9 +19,16 @@ rsa2k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 dev = ec.generate_private_key(ec.SECP256R1())
 w('rel_pub.pem', pub_pem(rel)); w('other_pub.pem', pub_pem(other)); w('dev_pub.pem', pub_pem(dev)); w('rsa2k_pub.pem', pub_pem(rsa2k))
 
+from pathlib import Path
+import re
+header=(Path(__file__).resolve().parents[1]/'components/kobi_core/include/kobi_r3.h').read_text()
+current=re.search(r'^#define KOBI_FW_VERSION "(r[0-9.]+)"',header,re.M)[1]
+def newer(delta):
+    prefix,patch=current.rsplit('.',1)
+    return prefix+'.'+str(int(patch)+delta)
 img = bytes([0xE9]) + os.urandom(65535)
 w('app.bin', img)
-base = {'sigv': 2, 'board': mr.BOARD, 'version': 'r4.4', 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r431',
+base = {'sigv': 2, 'board': mr.BOARD, 'version': newer(1), 'secureVersion': 1, 'channel': 'stable', 'ptab': 'kobi-pt-r431',
         'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(), 'url': 'https://example.invalid/kobi_os_fw.bin'}
 
 def sign(m, keys):
@@ -37,7 +44,7 @@ put('m_dev.json', sign(base, ['dev']))
 put('m_both.json', sign(base, ['dev', 'rel']))
 put('m_other.json', sign(base, ['other']))
 put('m_none.json', sign(base, []))
-t = sign(base, ['rel']); t['version'] = 'r4.5'; put('m_tamper_ver.json', t)            # 签名后改字段
+t = sign(base, ['rel']); t['version'] = newer(2); put('m_tamper_ver.json', t)            # 签名后改字段
 t = sign(base, ['rel']); t['sha256'] = '0' * 64; put('m_tamper_sha.json', t)
 t = sign(base, ['rel']); t['size'] += 1; put('m_tamper_size.json', t)
 t = sign(base, ['rel']); t['ptab'] = 'kobi-pt-r41'; put('m_tamper_ptab.json', t)
@@ -45,7 +52,7 @@ t = sign(base, ['rel']); t['channel'] = 'beta'; put('m_tamper_chan.json', t)
 t = sign(base, ['rel']); s = t['sigs'][0]['sig']; t['sigs'][0]['sig'] = s[:10] + ('A' if s[10] != 'A' else 'B') + s[11:]; put('m_badsig.json', t)
 t = sign(base, ['rel']); t['sigs'][0]['alg'] = 'ecdsa-p256'; put('m_algswap.json', t)    # 正式签名冒充开发签名
 put('m_old.json', sign(dict(base, version='r4.3'), ['rel']))   # r4.3.1 固件：更旧
-put('m_same.json', sign(dict(base, version='r4.3.5'), ['rel']))   # 同版本（KOBI_FW_VERSION）
+put('m_same.json', sign(dict(base, version=current), ['rel']))   # 同版本（KOBI_FW_VERSION）
 put('m_secure0.json', sign(dict(base, secureVersion=0), ['rel']))
 put('m_ptab.json', sign(dict(base, ptab='kobi-pt-r41'), ['rel']))
 put('m_board.json', sign(dict(base, board='esp32s3-box'), ['rel']))

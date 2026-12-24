@@ -87,7 +87,7 @@ int main(int argc, char **argv)
 
     CASE("防降级 · 更旧版本 r4.2 → 不安装（已是最新）");
     CHECK(decide("m_old.json", &key, &why) == 1, "old r=%s", why ? why : "");
-    CASE("防降级 · 同版本 r4.3 → 已是最新");
+    CASE("防降级 · 同版本 → 已是最新");
     CHECK(decide("m_same.json", &key, &why) == 1, "same");
     CASE("防降级 · secureVersion 低于本机 → 拒绝（不是「已是最新」）");
     CHECK(decide("m_secure0.json", &key, &why) == -1 && why && strstr(why, "防降级"), "why=%s", why ? why : "");

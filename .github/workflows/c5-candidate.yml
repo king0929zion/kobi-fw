@@ -23,6 +23,7 @@ jobs:
           idf.py build
           python tools/check_xip.py build
           python tests/test_packed_icons.py
+          python tests/test_440_faults.py
           idf.py size
           test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
           cd build

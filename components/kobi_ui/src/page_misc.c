@@ -371,7 +371,9 @@ static void lt_save(void)
         cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "t", LT[i].t); cJSON_AddStringToObject(o, "src", LT[i].src);
         cJSON_AddBoolToObject(o, "pending", LT[i].pending); cJSON_AddNumberToObject(o, "ts", (double)LT[i].ts); cJSON_AddItemToArray(a, o);
     }
-    char *s = cJSON_PrintUnformatted(a); cJSON_Delete(a); kui_save_file("ltm.json", s); free(s);
+    char *s = cJSON_PrintUnformatted(a); cJSON_Delete(a);
+    if (!s) {kui_toast("内存不足，记忆未保存");return;}
+    kui_save_file("ltm.json",s);free(s);
 }
 static void lt_load(void)
 {
@@ -475,6 +477,12 @@ static void lt_draw(void)
     lv_obj_t *gap = kui_obj(s_ll); lv_obj_set_size(gap, 10, 6);
     for (int i = 0; i < NLT; i++) {
         char sub[96]; snprintf(sub, sizeof sub, "%s来自：%s", lt_expired(&LT[i])?"已过期 · ":LT[i].pending ? "待确认 · " : "", LT[i].src[0] ? LT[i].src : "—");
+        if (LT[i].pending && !lt_expired(&LT[i])) {
+            int prefix=!strncmp(LT[i].t,"用户叫",9)?9:!strncmp(LT[i].t,"常在",6)?6:0;
+            for (int j=0;prefix && j<NLT;j++) if (!LT[j].pending && !strncmp(LT[j].t,LT[i].t,prefix)) {
+                snprintf(sub,sizeof sub,"确认将替换 · %s",LT[j].t);break;
+            }
+        }
         lv_obj_t *row = kui_row(s_ll, NULL, LT[i].t, NULL, false, lt_edit, (void *)(intptr_t)i);
         lv_obj_set_height(row, 46);
         lv_obj_t *sl = kui_label(row, sub, &kobi_font_r11, LT[i].pending ? T.primary : T.on_surface_var);
