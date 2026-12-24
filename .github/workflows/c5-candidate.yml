@@ -1,7 +1,7 @@
-name: C5 firmware candidate
+name: Kobi C5 mDNS compatibility
 on:
   push:
-    branches: ["release/r4.4.0"]
+    branches: ["compat/upstream-mdns-v1.16.1-r4.4.0"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,21 @@ jobs:
           set -eo pipefail
           . "$IDF_PATH/export.sh"
           export IDF_TARGET=esp32c5
+          cp dependencies.lock "$RUNNER_TEMP/kobi-baseline.lock"
           idf.py build
+          python - "$RUNNER_TEMP/kobi-baseline.lock" dependencies.lock <<'PY'
+          import sys, yaml
+          from pathlib import Path
+          before, after = (yaml.safe_load(Path(p).read_text()) for p in sys.argv[1:])
+          target = "espressif/mdns"
+          assert before["dependencies"][target]["version"] == "1.15.1"
+          assert after["dependencies"][target]["version"] == "1.16.1"
+          for data in (before, after):
+              data["dependencies"].pop(target)
+              data.pop("manifest_hash", None)
+          assert before == after, "Unexpected drift outside the single mDNS component"
+          PY
+          test "$(stat -c %s build/kobi_os_fw.bin)" -lt 4288880
           python tools/check_xip.py build
           python tests/test_packed_icons.py
           python tests/test_440_faults.py
@@ -28,6 +42,11 @@ jobs:
           test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
           cd build
           sha256sum kobi_os_fw.bin kobi-res.bin partition_table/partition-table.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mdns-resolved-lock
+          path: dependencies.lock
       - uses: actions/upload-artifact@v4
         with:
           name: kobi-c5-unsigned-${{ github.sha }}
@@ -75,22 +94,14 @@ jobs:
           python tests/sim_render_stress.py
           python tests/sim_r435.py
           python tests/sim_idle_budget.py
-      - name: Validate the r4.4.0 USB package and report app size
+      - name: Test unsigned USB package constraints without publishing
         shell: bash
         run: |
           set -euo pipefail
           image=build/kobi_os_fw.bin
           sha=$(sha256sum "$image" | cut -d" " -f1)
           wc -c "$image"
-          test "$(stat -c %s "$image")" -lt 4288880
-          mkdir delivery
-          python3 tools/usb_preview/package.py build delivery/Kobi-r4.4.0-USB-preview.zip "$sha"
-          unzip -q delivery/Kobi-r4.4.0-USB-preview.zip -d check
-          python3 check/upgrade.py --check-only
-          git -c safe.directory="$PWD" archive --format=tar.gz --prefix=Kobi-r4.4.0/ -o delivery/Kobi-r4.4.0-source.tar.gz HEAD
-          cd delivery
-          sha256sum Kobi-* | tee SHA256SUMS-r4.4.0.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kobi-r4.4.0-tested
-          path: delivery/
+          mkdir -p mdns-check
+          python3 tools/usb_preview/package.py build mdns-check/preview.zip "$sha"
+          unzip -q mdns-check/preview.zip -d mdns-check/unpacked
+          python3 mdns-check/unpacked/upgrade.py --check-only
