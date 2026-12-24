@@ -30,6 +30,9 @@ jobs:
           target = "espressif/dl_fft"
           assert before["dependencies"][target]["version"] == "0.8.0"
           assert after["dependencies"][target]["version"] == "0.8.1"
+          direct_before, direct_after = before["direct_dependencies"], after["direct_dependencies"]
+          assert sorted(direct_after) == sorted(direct_before + [target]), "Unexpected direct dependency change"
+          direct_after.remove(target)
           for data in (before, after):
               data["dependencies"].pop(target)
               data.pop("manifest_hash", None)
