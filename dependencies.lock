@@ -327,7 +327,7 @@ dependencies:
       type: service
     version: 1.6.59~1
   espressif/mdns:
-    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
     dependencies:
     - name: idf
       require: private
@@ -335,7 +335,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.15.1
+    version: 1.16.1
   espressif/qoi:
     component_hash: a6ba68ee51fabb676458c70b5203e4322b00eabaceecbc969bde360e41d4e304
     dependencies:
@@ -413,6 +413,6 @@ direct_dependencies:
 - waveshare/custom_io_expander_ch32v003
 - waveshare/pcf85063a
 - waveshare/qmi8658
-manifest_hash: 4481ecf93f316df8738d5673ff0aa2d61c00dc25ec2d77828aba273d17d30779
+manifest_hash: 525f761c66df78bbf0857576c36064e72d10465556f2a1e7373e0f1c65ff714f
 target: esp32c5
 version: 2.0.0
