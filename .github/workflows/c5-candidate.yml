@@ -1,7 +1,7 @@
-name: C5 firmware candidate
+name: Kobi C5 FFT compatibility
 on:
   push:
-    branches: ["release/r4.4.0"]
+    branches: ["compat/upstream-dl-fft-v0.8.1-r4.4.0"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,20 +14,44 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Build and check C5 image
         shell: bash
         run: |
           set -eo pipefail
           . "$IDF_PATH/export.sh"
           export IDF_TARGET=esp32c5
+          git -c safe.directory="$PWD" show 7179fc2a15d1296c4273bc6f48ac46a7a12df6eb:dependencies.lock > "$RUNNER_TEMP/kobi-baseline.lock"
           idf.py build
+          python - "$RUNNER_TEMP/kobi-baseline.lock" dependencies.lock <<'PY'
+          import sys, yaml
+          from pathlib import Path
+          before, after = (yaml.safe_load(Path(p).read_text()) for p in sys.argv[1:])
+          target = "espressif/dl_fft"
+          assert before["dependencies"][target]["version"] == "0.8.0"
+          assert after["dependencies"][target]["version"] == "0.8.1"
+          for data in (before, after):
+              data["dependencies"].pop(target)
+              data.pop("manifest_hash", None)
+          assert before == after, "Unexpected drift outside the single dl_fft component"
+          PY
+          test "$(stat -c %s build/kobi_os_fw.bin)" -lt 4288880
           python tools/check_xip.py build
           python tests/test_packed_icons.py
           python tests/test_440_faults.py
           idf.py size
+          {
+            printf '%s\n' 'Linked FFT symbols (presence is not runtime-path verification):'
+            grep -E 'dl_(i?r?fft|bitrev).*([fs]32|s16)' build/kobi_os_fw.map | head -80 || true
+          } > build/fft-link-summary.txt
           test "$(stat -c %s build/kobi_os_fw.bin)" -le $((0x520000))
           cd build
           sha256sum kobi_os_fw.bin kobi-res.bin partition_table/partition-table.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fft-resolved-lock
+          path: dependencies.lock
       - uses: actions/upload-artifact@v4
         with:
           name: kobi-c5-unsigned-${{ github.sha }}
@@ -39,6 +63,7 @@ jobs:
             build/flasher_args.json
             build/ota_data_initial.bin
             build/SHA256SUMS
+            build/fft-link-summary.txt
       - name: Build native LVGL simulator and run device interaction regressions
         shell: bash
         run: |
@@ -75,22 +100,14 @@ jobs:
           python tests/sim_render_stress.py
           python tests/sim_r435.py
           python tests/sim_idle_budget.py
-      - name: Validate the r4.4.0 USB package and report app size
+      - name: Test unsigned USB package constraints without publishing
         shell: bash
         run: |
           set -euo pipefail
           image=build/kobi_os_fw.bin
           sha=$(sha256sum "$image" | cut -d" " -f1)
           wc -c "$image"
-          test "$(stat -c %s "$image")" -lt 4288880
-          mkdir delivery
-          python3 tools/usb_preview/package.py build delivery/Kobi-r4.4.0-USB-preview.zip "$sha"
-          unzip -q delivery/Kobi-r4.4.0-USB-preview.zip -d check
-          python3 check/upgrade.py --check-only
-          git -c safe.directory="$PWD" archive --format=tar.gz --prefix=Kobi-r4.4.0/ -o delivery/Kobi-r4.4.0-source.tar.gz HEAD
-          cd delivery
-          sha256sum Kobi-* | tee SHA256SUMS-r4.4.0.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kobi-r4.4.0-tested
-          path: delivery/
+          mkdir -p fft-check
+          python3 tools/usb_preview/package.py build fft-check/preview.zip "$sha"
+          unzip -q fft-check/preview.zip -d fft-check/unpacked
+          python3 fft-check/unpacked/upgrade.py --check-only
