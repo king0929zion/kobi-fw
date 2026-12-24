@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # r4.0 起：应用描述里的版本固定为固件版本（与 components/kobi_core/include/kobi_r3.h 的 KOBI_FW_VERSION 一致），
 # 不再用构建时的 git describe（之前会写进「<提交>-dirty」这类与发布无关的字符串）
-set(PROJECT_VER "r4.3.15")
+set(PROJECT_VER "r4.4.0")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/components/kobi_core/include/kobi_r3.h"
      KOBI_VERSION_LINE REGEX "^#define KOBI_FW_VERSION ")
 if(NOT KOBI_VERSION_LINE STREQUAL "#define KOBI_FW_VERSION \"${PROJECT_VER}\"")

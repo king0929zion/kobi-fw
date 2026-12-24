@@ -95,66 +95,93 @@ lv_obj_t *kui_label(lv_obj_t *parent, const char *txt, const lv_font_t *f, lv_co
 }
 
 /* ---------- 图标（A8 位图，按主题着色） ---------- */
-typedef struct { const uint8_t *map; int size; lv_image_dsc_t dsc; } icon_dsc_t;
-static icon_dsc_t s_icons[160];
-static int s_nicons;
-static const lv_image_dsc_t *icon_dsc(const char *name, int size)
+#include "icon_unpack.h"
+/* LVGL owns each image. Share its decoded map only while at least one widget uses it. */
+typedef struct icon {
+    lv_image_dsc_t image;
+    struct icon *next;
+    const uint8_t *source;
+    unsigned refs;
+    uint8_t data[];
+} icon_t;
+static icon_t *live_icons;
+static void icon_release(const void *src)
 {
-    const uint8_t *m = kobi_icon_a8(name, size);
-    if (!m) { /* 没有该尺寸时退回最接近的已生成尺寸 */
-        static const int SZ[] = {11, 12, 14, 16, 18, 20, 22, 24, 26};
-        int best = -1;
-        for (unsigned i = 0; i < sizeof SZ / sizeof SZ[0]; i++)
-            if (kobi_icon_a8(name, SZ[i]) && (best < 0 || abs(SZ[i] - size) < abs(best - size))) best = SZ[i];
-        if (best < 0) return NULL;
-        size = best; m = kobi_icon_a8(name, size);
+    if (!src) return;
+    for (icon_t **p=&live_icons; *p; p=&(*p)->next) {
+        icon_t *ic=*p;
+        if (&ic->image!=src) continue;
+        if (--ic->refs==0) {
+            *p=ic->next;
+            lv_image_cache_drop(&ic->image);
+            lv_free(ic);
+        }
+        return;
     }
-    for (int i = 0; i < s_nicons; i++) if (s_icons[i].map == m) return &s_icons[i].dsc;
-    if (s_nicons >= 160) return NULL;
-    icon_dsc_t *d = &s_icons[s_nicons++];
-    d->map = m; d->size = size;
-    memset(&d->dsc, 0, sizeof d->dsc);
-    d->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; d->dsc.header.cf = LV_COLOR_FORMAT_A8;
-    d->dsc.header.w = size; d->dsc.header.h = size; d->dsc.header.stride = size;
-    d->dsc.data = m; d->dsc.data_size = size * size;
-    return &d->dsc;
 }
-lv_obj_t *kui_icon(lv_obj_t *parent, const char *name, int size, lv_color_t c)
+static void icon_deleted(lv_event_t *e)
 {
-    lv_obj_t *img = lv_image_create(parent);
-    const lv_image_dsc_t *d = icon_dsc(name, size);
-    if (d) lv_image_set_src(img, d);
-    lv_obj_set_size(img, size, size);
-    lv_obj_set_style_image_recolor(img, c, 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    icon_release(lv_image_get_src(lv_event_get_target(e)));
+}
+static void icon_bind(lv_obj_t *img,const uint8_t *src,int side,bool wx)
+{
+    if (!src) return;
+    const void *old=lv_image_get_src(img);
+    icon_t *ic=live_icons;
+    while (ic && ic->source!=src) ic=ic->next;
+    if (!ic) {
+        size_t stride=(size_t)side*(wx?4:1), n=stride*side;
+        ic=lv_malloc(sizeof *ic+n);
+        if (!ic) return;
+        memset(ic,0,sizeof *ic);
+        if (!icon_unpack(src,ic->data,n)) { lv_free(ic); return; }
+        ic->source=src;
+        ic->image.header.magic=LV_IMAGE_HEADER_MAGIC;
+        ic->image.header.cf=wx?LV_COLOR_FORMAT_ARGB8888:LV_COLOR_FORMAT_A8;
+        ic->image.header.w=ic->image.header.h=side;
+        ic->image.header.stride=stride;
+        ic->image.data=ic->data;
+        ic->image.data_size=n;
+        ic->next=live_icons;
+        live_icons=ic;
+    }
+    if (old==&ic->image) return;
+    ic->refs++;
+    lv_image_set_src(img,&ic->image);
+    if (lv_image_get_src(img)==&ic->image) icon_release(old);
+    else icon_release(&ic->image);
+}
+void kui_icon_set(lv_obj_t *img,const char *name,int size)
+{
+    const uint8_t *m=kobi_icon_a8(name,size);
+    if (!m) {
+        static const int sizes[]={11,12,14,16,18,20,22,24,26};
+        int best=-1;
+        for (unsigned i=0;i<sizeof sizes/sizeof sizes[0];i++)
+            if ((best<0 || abs(sizes[i]-size)<abs(best-size)) && kobi_icon_a8(name,sizes[i])) best=sizes[i];
+        if (best<0) return;
+        size=best;
+        m=kobi_icon_a8(name,size);
+    }
+    icon_bind(img,m,size,false);
+}
+lv_obj_t *kui_icon(lv_obj_t *parent,const char *name,int size,lv_color_t c)
+{
+    lv_obj_t *img=lv_image_create(parent);
+    lv_obj_add_event_cb(img,icon_deleted,LV_EVENT_DELETE,NULL);
+    kui_icon_set(img,name,size);
+    lv_obj_set_size(img,size,size);
+    lv_obj_set_style_image_recolor(img,c,0);
+    lv_obj_set_style_image_recolor_opa(img,LV_OPA_COVER,0);
+    lv_obj_remove_flag(img,LV_OBJ_FLAG_CLICKABLE);
     return img;
 }
-void kui_icon_set(lv_obj_t *img, const char *name, int size)
+lv_obj_t *kui_wx_icon(lv_obj_t *parent,const char *kind,int size)
 {
-    const lv_image_dsc_t *d = icon_dsc(name, size);
-    if (d) lv_image_set_src(img, d);
-}
-
-typedef struct { const uint8_t *map; lv_image_dsc_t dsc; } wx_dsc_t;
-static wx_dsc_t s_wx[40];
-static int s_nwx;
-lv_obj_t *kui_wx_icon(lv_obj_t *parent, const char *kind, int size)
-{
-    lv_obj_t *img = lv_image_create(parent);
-    const uint8_t *m = kobi_wx_argb(kind, size, T.dark);
-    lv_obj_set_size(img, size, size);
-    if (!m) return img;
-    for (int i = 0; i < s_nwx; i++) if (s_wx[i].map == m) { lv_image_set_src(img, &s_wx[i].dsc); return img; }
-    if (s_nwx < 40) {
-        wx_dsc_t *d = &s_wx[s_nwx++];
-        d->map = m;
-        memset(&d->dsc, 0, sizeof d->dsc);
-        d->dsc.header.magic = LV_IMAGE_HEADER_MAGIC; d->dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-        d->dsc.header.w = size; d->dsc.header.h = size; d->dsc.header.stride = size * 4;
-        d->dsc.data = m; d->dsc.data_size = size * size * 4;
-        lv_image_set_src(img, &d->dsc);
-    }
+    lv_obj_t *img=lv_image_create(parent);
+    lv_obj_add_event_cb(img,icon_deleted,LV_EVENT_DELETE,NULL);
+    icon_bind(img,kobi_wx_argb(kind,size,T.dark),size,true);
+    lv_obj_set_size(img,size,size);
     return img;
 }
 

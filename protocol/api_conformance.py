@@ -6,7 +6,7 @@
 import base64, hashlib, json, os, socket, struct, sys, time, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ks1, spec
-EXPECTED_FW = os.environ.get("KOBI_EXPECT_FW", "r4.3.15")
+EXPECTED_FW = os.environ.get("KOBI_EXPECT_FW", "r4.4.0")
 DS_ONLY = os.getenv("KOBI_DEEPSEEK_ONLY") == "1"
 SPEECH_IDS = ["deepseek"] if DS_ONLY else ["dashscope","openai","volc","deepseek"]
 

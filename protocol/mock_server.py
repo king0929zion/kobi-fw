@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs, unquote
 import spec, ks1
 
-FW = os.environ.get("KOBI_EXPECT_FW", "r4.3.15"); BOARD = "esp32c5-touch-lcd-2.8"
+FW = os.environ.get("KOBI_EXPECT_FW", "r4.4.0"); BOARD = "esp32c5-touch-lcd-2.8"
 L = spec.LIMITS
 
 class ApiError(Exception):

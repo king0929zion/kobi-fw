@@ -1,4 +1,4 @@
-"""Kobi C5 r4.3.15 USB preview. Read-only unless all preconditions and consent pass."""
+"""Kobi C5 r4.4.0 USB preview. Read-only unless all preconditions and consent pass."""
 from hashlib import sha256
 from pathlib import Path
 import argparse
@@ -25,13 +25,13 @@ def descriptor(data):
 def check_image(data, expected):
     require(144 <= len(data) <= SLOT and sha256(data).hexdigest() == expected,
             '升级文件不完整或校验错误。')
-    require(descriptor(data) == b'r4.3.15' and data[23] == 1
+    require(descriptor(data) == b'r4.4.0' and data[23] == 1
             and sha256(data[:-32]).digest() == data[-32:], '应用版本或镜像摘要异常。')
 
 def check_device(table, state, header):
     require(sha256(table).hexdigest() == TABLE_SHA, '分区表不匹配，停止写入。')
     require(state == b'\xff' * 8192, '存在 OTA 记录或状态不明确，请等待签名 OTA。')
-    require(descriptor(header) == b'r4.3.14', '只支持未进行过 OTA 的 r4.3.14 原版。')
+    require(descriptor(header) in (b'r4.3.14', b'r4.3.15'), '只支持未进行过 OTA 的 r4.3.14 或 r4.3.15 USB 测试版。')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -41,7 +41,7 @@ def main():
     expected = (ROOT / 'app.sha256').read_text(encoding='ascii').split()[0]
     data = APP.read_bytes()
     check_image(data, expected)
-    print('r4.3.15 应用镜像校验通过。此 USB 测试包无 OTA 签名。')
+    print('r4.4.0 应用镜像校验通过。此 USB 测试包无 OTA 签名。')
     if args.check_only:
         return
     port = args.port or input('开发板串口号 ').strip()
@@ -73,7 +73,7 @@ def main():
         image.write_bytes(data)
         check_image(image.read_bytes(), expected)
         run('write-flash', OFFSET, str(image))
-        print('请在设备关于页面确认 r4.3.15，等待健康检查完成后再断电。')
+        print('请在设备关于页面确认 r4.4.0，等待健康检查完成后再断电。')
 
 if __name__ == '__main__':
     main()

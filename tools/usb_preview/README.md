@@ -1,6 +1,6 @@
-# Kobi OS r4.3.15 · USB 测试版
+# Kobi OS r4.4.0 · USB 测试版
 
-仅适用于微雪 ESP32-C5-Touch-LCD-2.8，32 MB Flash、8 MB PSRAM。需要原版 r4.3.14、kobi-pt-r431 分区表、无 OTA 记录。
+仅适用于微雪 ESP32-C5-Touch-LCD-2.8，32 MB Flash、8 MB PSRAM。需要原版 r4.3.14 或 r4.3.15 USB 测试版、kobi-pt-r431 分区表、无 OTA 记录。
 
 **通过在线升级到 r4.3.14 的设备请等待签名 OTA。** 本包不含 OTA 签名，不能填入 App 更新源。不适用于新板、其他版本或其他分区表。已装设备请勿清空 OTA 记录或擦除整片 Flash。
 

@@ -19,6 +19,10 @@ srcs=[f for f in glob.glob(LV+'/src/**/*.c',recursive=True)]
 RES=[l.strip() for l in open(os.path.join(ROOT,'tools/res_fonts.txt'),encoding='utf8') if l.startswith('kobi_font_')]
 srcs+=glob.glob(ROOT+'/components/kobi_ui/src/*.c')+[f for f in glob.glob(ROOT+'/components/kobi_ui/fonts/*.c') if os.path.basename(f)[:-2] not in RES]+glob.glob(ROOT+'/components/kobi_ui/assets/*.c')
 srcs+=glob.glob(ROOT+'/components/kobi_core/src/*.c')+glob.glob(ROOT+'/components/kobi_voice/src/*.c')+[IDF+'/components/json/cJSON/cJSON.c']+glob.glob(ROOT+'/sim/*.c')+[ROOT+'/tests/kv_port_posix.c']
+icons=os.path.join(ROOT,'components/kobi_ui/assets/icons_gen.c')
+packed=os.path.join(OUT,'icons_lz.c')
+subprocess.run([sys.executable,os.path.join(ROOT,'tools/pack_icons.py'),icons,packed],check=True)
+srcs[srcs.index(icons)]=packed
 def obj(s): return os.path.join(OUT,s.replace(ROOT,'').replace('/workspace','').strip('/').replace('/','_')+'.o')
 def comp(s):
     o=obj(s)
