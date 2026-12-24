@@ -33,6 +33,10 @@ struct kobi_s {
     int deco;            /* -2 跟随设置；-1 无；0..14 固定（装饰选择页预览用） */
     kobi_engine_t eng;
     float clock;
+    uint32_t phase_us, active_until;
+    bool boost, quiet;
+    uint32_t *tiles;
+    int old_x,old_y;
     float x, y, s;
     bool running, visible;
     spring_t ox, oy, sx, sy, rot, inflate;
@@ -121,6 +125,12 @@ static void run_due(kobi_t *k)
     }
 }
 
+static void boost_motion(kobi_t *k)
+{
+    if (!k) return;
+    k->active_until=lv_tick_get()+1100; k->boost=true;
+    if (k->quiet && k->tick) {k->quiet=false;lv_timer_set_period(k->tick,33);}
+}
 static void tick_cb(lv_timer_t *t)
 {
     kobi_t *k = (kobi_t *)lv_timer_get_user_data(t);
@@ -130,6 +140,11 @@ static void tick_cb(lv_timer_t *t)
     if (dt > .05f) dt = .05f;
     if (dt <= 0) dt = .001f;
     { extern int kapi_anim_speed(void); dt = dt * kapi_anim_speed() / 100.f; }   /* r4.0 动画速度 75/100/125% */
+    if (k->boost && (int32_t)(now-k->active_until)>=0) k->boost=false;
+    extern bool desk_touch_down(void);
+    bool quiet=!k->boost && !k->pending && !k->cached && !desk_touch_down() &&
+               nav_top_id() && !strcmp(nav_top_id(),"desktop") && fabsf(k->ox.v)+fabsf(k->oy.v)<.2f;
+    if (quiet!=k->quiet) {k->quiet=quiet;lv_timer_set_period(t,quiet?48:33);}
     kobi_tick(k, dt);
 }
 
@@ -137,7 +152,9 @@ void kobi_tick(kobi_t *k, float dt)
 {
     if (!k || !k->running || !k->visible || k->cached || !isfinite(dt) || dt <= 0) return;
     run_due(k);
-    k->clock += dt;
+    k->phase_us+=(uint32_t)lroundf(fminf(dt,1.f)*1000000.f);
+    if (k->phase_us>=898000000u) {k->phase_us-=898000000u; kobi_rebase(&k->eng);}
+    k->clock=(float)k->phase_us*.000001f;
     k->breath_phase += dt * k->breath_rate;
     if (k->breath_phase >= 4.1f) k->breath_phase -= 4.1f;
     spring_t *ss[] = {&k->ox, &k->oy, &k->sx, &k->sy, &k->rot, &k->inflate};
@@ -173,6 +190,7 @@ static kobi_t *make_kobi(lv_obj_t *parent, int size, int shape, float cx, float 
     lv_image_set_src(k->img, &k->dsc);
     kobi_engine_init(&k->eng, shape, 0);
     k->eng.deform = deform; k->eng.deform_ud = k;
+    k->phase_us=1500000; boost_motion(k);
     k->clock = k->breath_phase = 1.5f; k->x = cx; k->y = cy; k->s = 1;
     k->ox = spring_mk(0, SPR_SOFT); k->oy = spring_mk(0, SPR_SOFT);
     k->sx = spring_mk(1, 420, .62f); k->sy = spring_mk(1, 420, .62f);
@@ -181,6 +199,7 @@ static kobi_t *make_kobi(lv_obj_t *parent, int size, int shape, float cx, float 
     k->running = live; k->visible = true;
     k->bbox_prev[0] = 9999;
     k->last_ms = lv_tick_get();
+    if (live && cs<=176) k->tiles=calloc(121,sizeof(uint32_t));
     if (live && !(k->tick = lv_timer_create(tick_cb, 33, k))) goto fail;
     render(k);
     if (!live) rz_free(&k->rz);
@@ -208,6 +227,7 @@ void kobi_destroy(kobi_t *k)
     lv_image_cache_drop(&k->dsc);
     rz_free(&k->rz);
     lv_free(k->buf);
+    free(k->tiles);
     free(k);
 }
 
@@ -282,23 +302,26 @@ void kobi_set_visible(kobi_t *k, bool on)
     if (on) { lv_obj_remove_flag(k->clip, LV_OBJ_FLAG_HIDDEN); k->last_ms = lv_tick_get(); render(k); }
     else lv_obj_add_flag(k->clip, LV_OBJ_FLAG_HIDDEN);
 }
-void kobi_set_shape(kobi_t *k, int idx) { if (k) kobi_engine_set_shape(&k->eng, idx, k->clock); }
+void kobi_set_shape(kobi_t *k, int idx) { boost_motion(k); if (k) kobi_engine_set_shape(&k->eng, idx, k->clock); }
 void kobi_theme_changed(kobi_t *k) { render(k); }
 
 void kobi_expr(kobi_t *k, const char *id, int hold)
 {
+    boost_motion(k);
     int e = expr_idx(id);
     kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[e], e, k->clock);
     later(k, hold, EXPR_RESET);
 }
 void kobi_set_base(kobi_t *k, const char *id)
 {
+    boost_motion(k);
     later(k, 0, EXPR_RESET);
     k->base_expr = expr_idx(id);
     kobi_engine_set_expr(&k->eng, &KOBI_EXPRS[k->base_expr], k->base_expr, k->clock);
 }
 void kobi_look(kobi_t *k, float dx, float dy, int ms, float morph)
 {
+    boost_motion(k);
     const kobi_gaze_t *g = &k->eng.expr.gaze;
     kobi_look_t lk = {g->yaw - dx * 22, g->pitch - dy * 16, 1, 0, .3f};
     kobi_engine_set_look(&k->eng, &lk, k->clock, morph);
@@ -309,10 +332,11 @@ void kobi_look_off(kobi_t *k, float morph)
     later(k, 0, LOOK_RESET);
     kobi_engine_set_look(&k->eng, NULL, k->clock, morph);
 }
-void kobi_blink(kobi_t *k) { k->eng.blink_at = k->clock; }
+void kobi_blink(kobi_t *k) { boost_motion(k); k->eng.blink_at = k->clock; }
 void kobi_dent(kobi_t *k, float angle, float depth)
 {
     if (!k || !isfinite(angle) || !isfinite(depth)) return;
+    boost_motion(k);
     int slot = -1;
     for (int i = 0; i < 4; i++) if (!k->dents[i].on) { slot = i; break; }
     if (slot < 0) { memmove(&k->dents[0], &k->dents[1], sizeof(dent_t) * 3); slot = 3; }
@@ -543,6 +567,7 @@ static void render_body(kobi_t *k)
     float cxs = k->x + k->ox.x, cys = k->y + k->oy.x;
     int ix = (int)floorf(cxs - k->cs / 2.f), iy = (int)floorf(cys - k->cs / 2.f);
     float lx0 = cxs - ix, ly0 = cys - iy;
+    if (k->running && !k->cached) lx0+=.38f*k->breath_amp*sinf(k->breath_phase*TAU/4.1f);
 #define TX(u, v, OX, OY) do { float _x = (u) * sx, _y = ((v) - 96) * sy; float _rx = _x * cr - _y * sr, _ry = _x * sr + _y * cr + 96; OX = lx0 + _rx * px; OY = ly0 + _ry * px; } while (0)
     /* 清空上一帧区域 */
     if (k->bbox_prev[0] <= k->bbox_prev[2]) {
@@ -571,6 +596,9 @@ static void render_body(kobi_t *k)
     }
 #undef TX
     lv_image_cache_drop(&k->dsc);
+    bool fixed=k->tiles && !k->cached && !memcmp(k->bbox_prev,bb,sizeof bb) &&
+               ix==k->old_x && iy==k->old_y && k->last_scale==256;
+    k->old_x=ix; k->old_y=iy;
     memcpy(k->bbox_prev, bb, sizeof bb);
     if (bb[0] > bb[2] || bb[1] > bb[3]) {
         lv_obj_set_size(k->clip, 0, 0);
@@ -578,5 +606,25 @@ static void render_body(kobi_t *k)
     }
     k->raster_scale = k->s;
     place(k);
-    lv_obj_invalidate(k->clip);
+    if (!k->tiles) {lv_obj_invalidate(k->clip);return;}
+    /* One 16 px band per invalidation. Moving/resizing the clip always repaints fully. */
+    lv_area_t pos; lv_obj_get_coords(k->clip,&pos);
+    for (int y=bb[1];y<=bb[3];y+=16) {
+        int bot=LV_MIN(y+15,bb[3]), first=k->cs,last=-1;
+        for (int x=bb[0];x<=bb[2];x+=16) {
+            int end=LV_MIN(x+15,bb[2]);
+            uint32_t sig=2166136261u;
+            for (int j=y;j<=bot;j++) {
+                const uint32_t *row=k->buf+j*k->cs;
+                for (int z=x;z<=end;z++) sig=(sig^row[z])*16777619u;
+            }
+            uint32_t *prev=&k->tiles[((y-bb[1])/16)*11+(x-bb[0])/16];
+            if (*prev!=sig) {first=LV_MIN(first,x);last=end;*prev=sig;}
+        }
+        if (fixed && last>=first) {
+            lv_area_t dirty={pos.x1+first-bb[0],pos.y1+y-bb[1],pos.x1+last-bb[0],pos.y1+bot-bb[1]};
+            lv_obj_invalidate_area(k->clip,&dirty);
+        }
+    }
+    if (!fixed) lv_obj_invalidate(k->clip);
 }

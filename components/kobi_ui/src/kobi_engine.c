@@ -48,6 +48,16 @@ static float loop_noise(float t, float period, float seed)
     return .55f * sinf(p + seed) + .3f * sinf(2 * p + seed * 1.7f + 1.1f) + .15f * sinf(3 * p + seed * 2.3f + 2.4f);
 }
 
+/* Rebase on the blink cycle. The eight unrelated oscillators keep their phases. */
+void kobi_rebase(kobi_engine_t *e)
+{
+    static const float period[]={11.3f,3.7f,9.1f,4.3f,13.7f,7.9f,5.3f,3.4f};
+    for (int i=0;i<8;i++) e->phase[i]=fmodf(e->phase[i]+898.f,period[i]);
+    e->blink_at=fmaxf(-10.f,e->blink_at-898.f);
+    e->look_at=fmaxf(-10.f,e->look_at-898.f);
+    e->expr_at=fmaxf(-10.f,e->expr_at-898.f);
+    e->shape_at=fmaxf(-10.f,e->shape_at-898.f);
+}
 static float blink_lid(float t)
 {
     /* 原引擎眨眼表只覆盖约 900 秒；设备长期运行，这里按 898 秒循环 */
@@ -218,12 +228,12 @@ void kobi_engine_sample(kobi_engine_t *e, float now, kobi_frame_t *out)
     kobi_look_t lk; look_now(e, now, &lk);
     /* liveliness */
     float wander = lk.wander;
-    float dYaw = (loop_noise(now, 11.3f, .4f) * 5.5f + loop_noise(now, 3.7f, 2.1f) * 1.6f) * wander;
-    float dPitch = (loop_noise(now, 9.1f, 1.3f) * 4.2f + loop_noise(now, 4.3f, .7f) * 1.3f) * wander;
-    float dRoll = loop_noise(now, 13.7f, 3.2f) * 2.2f * wander;
+    float dYaw = (loop_noise(now+e->phase[0], 11.3f, .4f) * 5.5f + loop_noise(now+e->phase[1], 3.7f, 2.1f) * 1.6f) * wander;
+    float dPitch = (loop_noise(now+e->phase[2], 9.1f, 1.3f) * 4.2f + loop_noise(now+e->phase[3], 4.3f, .7f) * 1.3f) * wander;
+    float dRoll = loop_noise(now+e->phase[4], 13.7f, 3.2f) * 2.2f * wander;
     float lid = blink_lid(now);
-    float driftX = loop_noise(now, 7.9f, 1.9f) * .006f, driftY = loop_noise(now, 5.3f, .3f) * .007f;
-    float breath = 1 + sinf(now / 3.4f * TAU) * .005f;
+    float driftX = loop_noise(now+e->phase[5], 7.9f, 1.9f) * .006f, driftY = loop_noise(now+e->phase[6], 5.3f, .3f) * .007f;
+    float breath = 1 + sinf((now+e->phase[7]) / 3.4f * TAU) * .005f;
     kobi_gaze_t g = { lerpf(ex.gaze.yaw, lk.yaw, lk.mix) + dYaw - lk.spin, lerpf(ex.gaze.pitch, lk.pitch, lk.mix) + dPitch, ex.gaze.roll + dRoll };
     float forced = clampf((now - e->blink_at) / .2f, 0, 1);
     float forced_lid = forced < 1 ? fabsf(forced * 2 - 1) : 1;

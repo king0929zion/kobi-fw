@@ -43,7 +43,7 @@ static void __attribute__((unused)) write_flip(bool f)
 void app_main(void)
 {
     esp_err_t r = nvs_flash_init();
-    if (r == ESP_ERR_NVS_NO_FREE_PAGES || r == ESP_ERR_NVS_NEW_VERSION_FOUND) { nvs_flash_erase(); nvs_flash_init(); }
+    if (r != ESP_OK) ESP_LOGE(TAG, "NVS unavailable (%s), preserving existing partitions",esp_err_to_name(r));
     hal_boot_begin();
     bool safe = hal_boot_safe_mode();
 #if CONFIG_PM_ENABLE
@@ -98,6 +98,8 @@ void app_main(void)
 
     hal_boot_stage(BS_UI);
     if (bsp_display_lock(UINT32_MAX)) {
+        extern bool hal_delivery_init(void);
+        if (!hal_delivery_init()) {bsp_display_unlock(); ESP_LOGE(TAG,"UI delivery unavailable"); return;}
         kui_start();
         if (!KOBI) {
             bsp_display_unlock();

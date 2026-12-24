@@ -40,6 +40,7 @@ extern void ai_font_changed(void);
 static int s_font;
 static void apply(const char *g)
 {
+    if (!strcmp(g,"ota")) { extern void kui_update_source_changed(void); kui_update_source_changed(); return; }
     if (!strcmp(g, "display")) {
         if (!kui_screen_is_off()) hal_backlight_set(g_set.brightness);
         hal_volume_set(g_set.volume);
@@ -583,9 +584,10 @@ extern int r42_provider_test(int kind, const char *id);   /* r42_provtest.c */
 extern void r42_diag_json(cJSON *o);                    /* r42_diag.c */
 /* ---- r4.2 正式 OTA（设备从更新源拉取，docs/OTA.md）：检查 / 机身确认后安装。异步开始，避免任务尚未建立就回执 ---- */
 static bool s_opc_busy, s_opi_busy;
+static uint32_t api_ticket;
 static void opc_cb(int stage, int pct, const char *msg, void *ud)
 {
-    (void)ud; s_opc_busy = false;
+    (void)ud; s_opc_busy = false; api_ticket=stage==0 && pct==100?hal_ota_ticket():0;
     cJSON *r = cJSON_CreateObject();
     if (stage == 0) {
         bool up = pct == 100; cJSON_AddBoolToObject(r, "update", up); cJSON_AddStringToObject(r, "message", msg ? msg : "");
@@ -599,15 +601,19 @@ static int ota_pull_check(const char *url)
 {
     if (s_opc_busy || s_opi_busy) return 409;
     (void)url; s_opc_busy = true;
-    lv_async_call(opc_start, NULL); return 0;
+    api_ticket=0;
+    if (lv_async_call(opc_start,NULL)!=LV_RESULT_OK) {s_opc_busy=false;return 409;}
+    return 0;
 }
 static void opi_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; if (stage != 1) s_opi_busy = false; kapi_ota_pull_progress(stage, pct, msg); }
-static void opi_start(void *p) { (void)p; hal_ota_install_async(opi_cb, NULL); }
+static void opi_start(void *p) { if (!(uintptr_t)p || (uint32_t)(uintptr_t)p!=hal_ota_ticket()) {opi_cb(-1,0,"更新源已变化，请重新检查",NULL);return;} hal_ota_install_async(opi_cb,NULL); }
 static int ota_pull_install(void)
 {
     if (s_opi_busy || s_opc_busy) return 409;
-    if (!hal_ota_checked(NULL, 0, NULL, NULL)) return 412;
-    s_opi_busy = true; lv_async_call(opi_start, NULL); return 0;
+    if (!api_ticket || api_ticket!=hal_ota_ticket()) return 412;
+    s_opi_busy = true;
+    if (lv_async_call(opi_start,(void*)(uintptr_t)api_ticket)!=LV_RESULT_OK) {s_opi_busy=false;return 409;}
+    return 0;
 }
 extern void r42_perf_get(cJSON *o);                     /* r42_diag.c */
 /* r4.3.2 */

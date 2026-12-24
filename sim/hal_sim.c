@@ -30,6 +30,7 @@ void hal_kv_set_str_nc(const char *k, const char *v) { hal_kv_set_str(k, v); }
 void hal_kv_set_i32_nc(const char *k, int32_t v) { hal_kv_set_i32(k, v); }
 void hal_kv_erase(const char *k) { for (int i = 0; i < NE; i++) if (!strcmp(E[i].k, k)) { E[i] = E[--NE]; return; } }
 void hal_kv_commit(void) {}
+uint32_t hal_kv_failures(void) {return 0;}
 uint32_t hal_rand(void) { return (uint32_t)rand(); }
 
 int sim_brightness = 80;
@@ -329,7 +330,10 @@ void hal_ota_check_async(const char *u, hal_ota_cb_t cb, void *ud)
 int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key) { (void)ver; (void)vn; (void)size; (void)key; return 0; }
 const char *hal_ptab_id(void) { return "kobi-pt-r431"; }
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud) { cb(-1, 0, "模拟器不支持", ud); }
-void hal_ota_mark_valid(void) {}
+void hal_ota_invalidate(void) {}
+uint32_t hal_ota_ticket(void) {return 0;}
+int hal_ota_state(void) {return 0;}
+bool hal_ota_mark_valid(void) {return true;}
 bool hal_ota_pending_verify(void) { return false; }
 static bool s_web;
 bool hal_web_start(bool ap, int m, const char *c, hal_web_req_t h) { (void)ap; (void)m; (void)c; (void)h; s_web = true; return true; }

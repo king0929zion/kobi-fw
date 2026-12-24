@@ -623,7 +623,7 @@ static void dg_draw(void)
     snprintf(v, sizeof v, "%u KB · 最大块 %u KB", (unsigned)(b.heap_min_int / 1024), (unsigned)(b.largest_int / 1024)); dkv(l, "内部 RAM 最低", v);
     snprintf(v, sizeof v, "%u KB", (unsigned)(b.heap_min_psram / 1024)); dkv(l, "PSRAM 最低", v);
     dkv(l, "数据分区", hal_data_readonly() ? "挂载异常 · 已停写" : "正常");
-    dkv(l, "新固件", hal_ota_pending_verify() ? "待确认（运行正常后自动确认）" : "已确认");
+    dkv(l, "新固件", hal_ota_state()<0 ? "状态未知" : hal_ota_pending_verify() ? "待确认（运行正常后自动确认）" : "已确认");
     kui_list_done(l);
     lv_obj_t *br = btn_row(s_dgb);
     if (b.coredump) kui_btn(br, "save", "导出崩溃转储到 SD", BTN_TONAL, cd_export, NULL);

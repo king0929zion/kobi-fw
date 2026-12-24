@@ -33,6 +33,7 @@ typedef struct {
     kobi_look_t look, look_prev;
     float look_at, look_morph;
     float blink_at;
+    float phase[8];
     kobi_deform_fn deform; void *deform_ud;
 } kobi_engine_t;
 
@@ -43,6 +44,7 @@ typedef struct {
     struct { float m[6]; float w, h, alpha; } eyes[2];   /* m = SVG matrix(a,b,c,d,e,f) */
 } kobi_frame_t;
 
+void kobi_rebase(kobi_engine_t *e);
 int  kobi_expr_index(const char *id);
 void kobi_engine_init(kobi_engine_t *e, int shape, int expr);
 void kobi_engine_set_shape(kobi_engine_t *e, int shape, float now);

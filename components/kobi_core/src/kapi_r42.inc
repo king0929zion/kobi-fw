@@ -379,11 +379,21 @@ static bool r42_ota(const kapi_req_t *rq, kapi_resp_t *rs, const char *r)
         if (!strcmp(rq->method, "GET")) { cJSON *o = cJSON_CreateObject(); ota_src_view(o); rs_json(rs, 200, o); return true; }
         NEEDB("PUT"); cJSON *b = parse_body(rq, rs, false); if (!b) return true;
         const cJSON *u = cJSON_GetObjectItem(b, "url");
+        char prior[sizeof(((kobi_settings_t*)0)->ota_url)]="";
+        if (H->set) cpy(prior,sizeof prior,H->set->ota_url);
         if (cJSON_IsNull(u)) { if (H->set) H->set->ota_url[0] = 0; }
         else if (!cJSON_IsString(u) || !ota_url_ok(u->valuestring)) { cJSON_Delete(b); err(rs, 400, "bad_value", "更新源必须是 https:// 地址（≤159 字节），或 null 恢复默认", "url"); return true; }
         else if (H->set) cpy(H->set->ota_url, sizeof H->set->ota_url, u->valuestring);
         cJSON_Delete(b);
-        if (H->set && H->kv) kobi_settings_save(H->set, H->kv);
+        if (H->set && H->kv) {
+            uint32_t failures=kv_failures(H->kv);
+            H->kv->set_str("ota_url",H->set->ota_url);
+            if (H->kv->commit) H->kv->commit();
+            if (kv_failures(H->kv)!=failures) {
+                cpy(H->set->ota_url,sizeof H->set->ota_url,prior);
+                err(rs,507,"storage_error","更新源写入失败",NULL); return true;
+            }
+        }
         if (H->apply) H->apply("ota");
         cJSON *o = cJSON_CreateObject(); ota_src_view(o); kapi_emit("ota.source", cJSON_Duplicate(o, true)); rs_json(rs, 200, o); return true;
     }

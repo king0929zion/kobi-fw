@@ -24,6 +24,7 @@ void   hal_kv_set_str_nc(const char *key, const char *val);
 void   hal_kv_set_i32_nc(const char *key, int32_t v);
 void   hal_kv_erase(const char *key);
 void   hal_kv_commit(void);
+uint32_t hal_kv_failures(void);
 
 /* ---------- 显示 / 声音 ---------- */
 void hal_backlight_set(int percent);       /* 0..100 */
@@ -176,7 +177,10 @@ void hal_ota_install_async(hal_ota_cb_t cb, void *ud);   /* 安装上次检查�
 /* r4.2 正式 OTA（kota）：上次检查通过的版本（返回 1）；key 1 正式签名 2 开发签名。hal_ptab_id：设备实际分区表核对结果 */
 int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key);
 const char *hal_ptab_id(void);
-void hal_ota_mark_valid(void);                           /* 健康检查通过后确认新版本 */
+void hal_ota_invalidate(void);
+uint32_t hal_ota_ticket(void);
+int hal_ota_state(void); /* -1 unknown, 0 stable, 1 pending */
+bool hal_ota_mark_valid(void);                           /* 健康检查通过后确认新版本 */
 bool hal_ota_pending_verify(void);
 /* r3：配网 / 网页管理（SoftAP 或局域网 HTTP 服务，限时 + 配对码） */
 typedef void (*hal_web_req_t)(const char *method, const char *path, const char *body, char **resp, const char **ctype, int *status);

@@ -1,6 +1,7 @@
 /* Kobi OS 平台层（真机，r3）网络部分：Wi-Fi（退避重连、多网络、连通后才替换）、HTTP GET（响应预算）、
  * OpenAI 兼容流式对话（独立序号与取消、错误分类、中断判定）、STT/TTS（JSON 库）、OTA（签名校验、回滚）、配网/网页管理 HTTP 服务。 */
 #include "hal_priv.h"
+#include "kapi.h"
 #include "kv_core.h"
 #include "kwardrobe.h"
 #include "bsp/esp-bsp.h"
@@ -158,7 +159,7 @@ static void scan_task(void *p)
         } else esp_wifi_clear_ap_list();
         free(rec);
     }
-    if (!hal_ui_post(scan_done_ui, j)) { free(j->aps); free(j); }
+    if (!hal_ui_post_result(scan_done_ui, j)) { free(j->aps); free(j); }
     vTaskDelete(NULL);
 }
 void hal_wifi_scan_async(hal_scan_cb_t cb, void *ud)
@@ -195,7 +196,7 @@ static void conn_task(void *p)
     }
     xSemaphoreGive(s_wmx);
     s_manual = false;
-    if (!hal_ui_post(conn_ui, j)) free(j);
+    if (!hal_ui_post_result(conn_ui, j)) free(j);
     vTaskDelete(NULL);
 }
 void hal_wifi_connect_async(const char *ssid, const char *pass, hal_result_cb_t cb, void *ud)
@@ -261,7 +262,7 @@ static void get_task(void *p)
     }
     if (j->rb.over) j->status = -2;
     if (h) esp_http_client_cleanup(h);
-    if (!hal_ui_post(get_ui, j)) {
+    if (!hal_ui_post_result(get_ui, j)) {
         rb_free(&j->rb);
         if (j->cb == ota_meta_got) free(j->ud);
         free(j);
@@ -283,20 +284,48 @@ void hal_http_get_auth_async(const char *url, const char *bearer, hal_http_cb_t 
 /* ================= AI：流式 chat（08：每个请求独立序号与取消） ================= */
 static rq_reg_t s_rq; static SemaphoreHandle_t s_rqmx;
 static bool rq_is_cancelled(uint32_t id) { xSemaphoreTake(s_rqmx, portMAX_DELAY); bool c = rq_cancelled(&s_rq, id); xSemaphoreGive(s_rqmx); return c; }
-typedef struct { uint32_t id; hal_ai_cfg_t cfg; char *body; int max_tok; hal_chat_cb_t cb; void *ud; } chat_job_t;
+typedef struct { uint32_t id; bool think_sent, dropped; hal_chat_cb_t cb; void *ud; } chat_job_t;
 typedef struct { uint32_t id; char *delta; bool done; int err; hal_chat_cb_t cb; void *ud; } chat_post_t;
+/* Keep completion independent of heap allocation, including early launch errors. */
+static chat_post_t final_pool[RQ_SLOTS];
+static _Atomic bool final_used[RQ_SLOTS];
 static void chat_ui(void *p)
 {
     chat_post_t *c = (chat_post_t *)p;
     if (!rq_is_cancelled(c->id)) c->cb(c->delta, c->done, c->err, c->ud);   /* 已取消 / 已结束的旧请求：一律丢弃 */
     if (c->done) { xSemaphoreTake(s_rqmx, portMAX_DELAY); rq_end(&s_rq, c->id); xSemaphoreGive(s_rqmx); }
-    free(c->delta); free(c);
+    if (c->done) final_used[c-final_pool]=false;
+    else free(c);
 }
 static void chat_post(chat_job_t *j, const char *delta, bool done, int err)
 {
-    chat_post_t *c = (chat_post_t *)calloc(1, sizeof(chat_post_t)); if (!c) return;
-    c->id = j->id; c->delta = delta ? strdup(delta) : NULL; c->done = done; c->err = err; c->cb = j->cb; c->ud = j->ud;
-    if (!hal_ui_post_chat_ordered(chat_ui, c)) { free(c->delta); free(c); }
+    chat_post_t *c=NULL;
+    if (done) {
+        for (int i=0;i<RQ_SLOTS;i++) if (!atomic_exchange(&final_used[i],true)) {c=&final_pool[i];break;}
+        if (!c) goto failed;
+    } else {
+        if (j->dropped) return;
+        c=malloc(sizeof *c+(delta?strlen(delta)+1:0));
+        if (!c) {j->dropped=true;return;}
+    }
+    *c=(chat_post_t){.id=j->id,.done=done,.err=err,.cb=j->cb,.ud=j->ud};
+    if (!done && delta) {c->delta=(char*)(c+1);strcpy(c->delta,delta);}
+    if (done) {
+        if (hal_ui_post_chat_ordered(chat_ui,c)) return;
+        final_used[c-final_pool]=false;
+    } else {
+        if (!hal_ui_post_fragment(chat_ui,c)) {free(c);j->dropped=true;}
+        return;
+    }
+failed:
+    xSemaphoreTake(s_rqmx,portMAX_DELAY);
+    bool active=!rq_cancelled(&s_rq,j->id);
+    rq_end(&s_rq,j->id);
+    xSemaphoreGive(s_rqmx);
+    if (active && bsp_display_lock(UINT32_MAX)) {
+        j->cb(NULL,true,AE_OTHER,j->ud);
+        bsp_display_unlock();
+    }
 }
 esp_http_client_handle_t hal_open_post(const hal_ai_cfg_t *cfg, const char *path, const char *ctype, int len, int timeout, esp_err_t *err)
 {
@@ -335,8 +364,11 @@ static void llm_tc_ui(void *p)
     free(t->eb); free(t);
 }
 static void llm_delta(const char *d, void *ud) { chat_post((chat_job_t *)ud, d, false, 0); }
-static bool s_think_sent;
-static void llm_reason(void *ud) { if (!s_think_sent) { s_think_sent = true; chat_post((chat_job_t *)ud, NULL, false, HAL_CHAT_THINKING); } }
+static void llm_reason(void *ud)
+{
+    chat_job_t *j=ud;
+    if (!j->think_sent) {j->think_sent=true;chat_post(j,NULL,false,HAL_CHAT_THINKING);}
+}
 static void set_headers(esp_http_client_handle_t h, const char *hs)
 {
     while (hs && *hs) {
@@ -363,7 +395,9 @@ static void llm_task(void *p)
             esp_err_t oe = esp_http_client_open(h, (int)r.body_len);
             if (oe != ESP_OK) err = err_of_open(oe);
             else {
-                esp_http_client_write(h, r.body, (int)r.body_len);
+                if (esp_http_client_write(h,r.body,(int)r.body_len)!=(int)r.body_len) {
+                    err=AE_NET;goto http_done;
+                }
                 int64_t hl = esp_http_client_fetch_headers(h);
                 st = esp_http_client_get_status_code(h);
                 if (hl < 0 && st <= 0) err = AE_TIMEOUT;
@@ -372,7 +406,8 @@ static void llm_task(void *p)
                     while ((n = esp_http_client_read(h, buf, sizeof buf)) > 0) if (!rb_append(&rb, buf, n)) break;
                     err = kp_classify(st, rb.buf, NULL, 0); eb = rb.buf ? strdup(rb.buf) : NULL; rb_free(&rb);
                 } else {
-                    ks = (kp_stream_t *)calloc(1, sizeof *ks); s_think_sent = false;
+                    ks=calloc(1,sizeof *ks); cj.think_sent=false;
+                    if (!ks) {err=AE_OTHER;goto http_done;}
                     kp_stream_init(ks, r.api, llm_delta, llm_reason, &cj);
                     ks->capture_tool_reasoning = j->tools && kp_llm_needs_tool_reasoning(j->p.base);
                     esp_http_client_set_timeout_ms(h, r.idle_ms);
@@ -390,9 +425,11 @@ static void llm_task(void *p)
                     else { err = kp_stream_status(ks); if (err == AE_CUT && (rd_err || !started)) err = started ? AE_CUT : (hal_wifi_is_connected() ? AE_TIMEOUT : AE_NET); }
                 }
             }
+http_done:
             esp_http_client_close(h); esp_http_client_cleanup(h);
         }
         kp_req_free(&r);
+        if (cj.dropped) {err=AE_CUT;break;}
         int d = kp_retry_delay((ai_err_t)err, attempt, started);
         if (d < 0 || rq_is_cancelled(j->id) || (eb && kp_tools_unsupported(st, eb))) break;
         if (ks) { kp_stream_free(ks); free(ks); ks = NULL; }
@@ -489,7 +526,7 @@ static void req_task(void *p)
     }
 finish:
     memset(j->hdrs, 0, sizeof j->hdrs); if (j->body) { memset(j->body, 0, j->blen); free(j->body); j->body = NULL; }
-    if (!hal_ui_post(req_ui, j)) { free(j->resp); free(j); }
+    if (!hal_ui_post_result(req_ui, j)) { free(j->resp); free(j); }
     vTaskDelete(NULL);
 }
 void hal_http_req_async(const kp_req_t *r, size_t cap, const char *want, hal_req_cb_t cb, void *ud)
@@ -539,7 +576,7 @@ static void stt_task(void *p)
         rb_free(&rb);
         esp_http_client_close(h); esp_http_client_cleanup(h);
     }
-    if (!hal_ui_post(stt_ui, j)) { free(j->text); free(j->wav); free(j); }
+    if (!hal_ui_post_result(stt_ui, j)) { free(j->text); free(j->wav); free(j); }
     vTaskDelete(NULL);
 }
 static void stt_go(stt_job_t *j) { if (xTaskCreate(stt_task, "stt", 8192, j, 5, NULL) != pdPASS) { snprintf(j->err, sizeof j->err, "内存不足"); stt_ui(j); } }
@@ -617,7 +654,7 @@ static void tts_task(void *p)
     }
     free(body);
     s_tts_playing = false;
-    if (!hal_ui_post(tts_ui, j)) { free(j->text); free(j); }
+    if (!hal_ui_post_result(tts_ui, j)) { free(j->text); free(j); }
     vTaskDelete(NULL);
 }
 void hal_tts_async(const hal_ai_cfg_t *cfg, const char *voice, const char *text, float speed, hal_result_cb_t cb, void *ud)
@@ -678,11 +715,29 @@ const char *hal_ptab_id(void)
     if (it) esp_partition_iterator_release(it);
     return kota_ptab_id(P, n);
 }
+typedef struct {hal_ota_cb_t cb; void *ud; uint32_t seq; char url[160];} ota_check_t;
+static uint32_t check_seq;
+static char checked_url[160];
+void hal_ota_invalidate(void)
+{
+    if (++check_seq==0) check_seq=1;
+    s_km_ok=false; s_km_key=0; checked_url[0]=0;
+}
+uint32_t hal_ota_ticket(void)
+{
+    return s_km_ok && s_km && !strcmp(checked_url,kapi_ota_url()) ? check_seq : 0;
+}
 static void ota_meta_got(int st, const char *body, size_t len, void *ud)
 {
-    void **x = (void **)ud; hal_ota_cb_t cb = (hal_ota_cb_t)x[0]; void *uud = x[1]; free(x);
+    ota_check_t *x=ud;
+    hal_ota_cb_t cb=x->cb;
+    void *uud=x->ud;
     (void)len;
-    s_km_ok = false; s_km_key = 0;
+    if (x->seq!=check_seq || strcmp(x->url,kapi_ota_url())) {
+        free(x); cb(-1,0,"旧检查已取消",uud); return;
+    }
+    memcpy(checked_url,x->url,sizeof checked_url);
+    free(x);
     if (st != 200 || !body) {
         char m[96];
         if (st == 404 || st == 401 || st == 403) snprintf(m, sizeof m, "更新源不可读（HTTP %d）：私有仓库设备无法匿名读取", st);
@@ -709,21 +764,25 @@ static void ota_meta_got(int st, const char *body, size_t len, void *ud)
 }
 void hal_ota_check_async(const char *url, hal_ota_cb_t cb, void *ud)
 {
+    hal_ota_invalidate();
     if (!url || !*url) { cb(-1, 0, "未设置更新地址", ud); return; }
     if (strncmp(url, "https://", 8)) { cb(-1, 0, "更新地址必须是 https://", ud); return; }
-    void **x = (void **)malloc(2 * sizeof(void *)); if (!x) { cb(-1, 0, "内存不足", ud); return; }
-    x[0] = (void *)cb; x[1] = ud;
+    ota_check_t *x=calloc(1,sizeof *x);
+    if (!x) {cb(-1,0,"内存不足",ud);return;}
+    x->seq=check_seq; x->cb=cb; x->ud=ud;
+    snprintf(x->url,sizeof x->url,"%s",url);
     hal_http_get_async(url, ota_meta_got, x);
 }
 int hal_ota_checked(char *ver, size_t vn, uint32_t *size, int *key)
 {
-    if (!s_km_ok || !s_km) return 0;
+    if (!hal_ota_ticket()) return 0;
     if (ver) snprintf(ver, vn, "%s", s_km->version); if (size) *size = s_km->size; if (key) *key = s_km_key;
     return 1;
 }
 /* A new check can replace the UI's manifest while a download is in flight. */
 typedef struct { hal_ota_cb_t cb; void *ud; kota_manifest_t manifest; } ota_job_t;
-static volatile bool s_ota_busy;
+static _Atomic bool s_ota_busy;
+static bool s_push_on;
 static void ota_task(void *p)
 {
     ota_job_t *j = (ota_job_t *)p;
@@ -781,20 +840,43 @@ static void ota_task(void *p)
 }
 void hal_ota_install_async(hal_ota_cb_t cb, void *ud)
 {
-    if (!s_km_ok || !s_km) { cb(-1, 0, "请先检查更新", ud); return; }
-    if (s_ota_busy) { cb(-1, 0, "正在升级", ud); return; }
+    if (!hal_ota_ticket()) { cb(-1, 0, "请先检查更新", ud); return; }
+    if (s_ota_busy || s_push_on) { cb(-1, 0, "正在升级", ud); return; }
     ota_job_t *j = (ota_job_t *)calloc(1, sizeof *j); if (!j) { cb(-1, 0, "内存不足", ud); return; }
     j->manifest = *s_km;
     j->cb = cb; j->ud = ud; s_ota_busy = true;
     if (xTaskCreate(ota_task, "ota", 8192, j, 5, NULL) != pdPASS) { s_ota_busy = false; free(j); cb(-1, 0, "无法启动升级任务", ud); }
 }
-void hal_ota_mark_valid(void) { esp_ota_mark_app_valid_cancel_rollback(); }
-bool hal_ota_pending_verify(void)
+int hal_ota_state(void)
 {
     esp_ota_img_states_t st;
-    const esp_partition_t *r = esp_ota_get_running_partition();
-    return r && esp_ota_get_state_partition(r, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+    const esp_partition_t *r=esp_ota_get_running_partition();
+    if (!r) return -1;
+    if (r->subtype==ESP_PARTITION_SUBTYPE_APP_FACTORY) return 0;
+    esp_err_t err=esp_ota_get_state_partition(r,&st);
+    if (err==ESP_OK) {
+        if (st==ESP_OTA_IMG_PENDING_VERIFY || st==ESP_OTA_IMG_NEW) return 1;
+        if (st==ESP_OTA_IMG_VALID || st==ESP_OTA_IMG_UNDEFINED) return 0;
+        return -1;
+    }
+    /* USB bootstrap has no selected OTA record. Only accept a positively blank pair. */
+    const esp_partition_t *p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_OTA,NULL);
+    if (err!=ESP_ERR_NOT_FOUND || !p || p->size<8192 || r->subtype!=ESP_PARTITION_SUBTYPE_APP_OTA_0) return -1;
+    for (int slot=0;slot<2;slot++) {
+        uint32_t record[8];
+        if (esp_partition_read(p,slot*4096,record,sizeof record)!=ESP_OK) return -1;
+        for (int j=0;j<8;j++) if (record[j]!=UINT32_MAX) return -1;
+    }
+    return 0;
 }
+bool hal_ota_mark_valid(void)
+{
+    esp_ota_img_states_t st;
+    const esp_partition_t *r=esp_ota_get_running_partition();
+    return r && esp_ota_mark_app_valid_cancel_rollback()==ESP_OK &&
+        esp_ota_get_state_partition(r,&st)==ESP_OK && st==ESP_OTA_IMG_VALID;
+}
+bool hal_ota_pending_verify(void) {return hal_ota_state()==1;}
 
 /* ================= HTTP 服务：设备管理协议 v1（/api/v1，常开，令牌鉴权）+ r3 配网/网页管理（限时 + 配对码） ================= */
 #include "kapi.h"
@@ -1117,10 +1199,10 @@ void hal_ip_str(char *out, size_t cap)
 int hal_wifi_rssi(void) { wifi_ap_record_t ap; return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0; }
 
 /* ---- 局域网 OTA 推送（/api/v1/ota/ 下的接口）：元数据验签 → 分块写入 → 核对哈希 → 切换启动分区 ---- */
-static esp_ota_handle_t s_push_h; static const esp_partition_t *s_push_p; static mbedtls_sha256_context s_push_sha; static bool s_push_on; static ota_meta_t s_push_meta;
+static esp_ota_handle_t s_push_h; static const esp_partition_t *s_push_p; static mbedtls_sha256_context s_push_sha; static ota_meta_t s_push_meta;
 const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size, const char *sha, const char *sig)
 {
-    if (s_push_on) { esp_ota_abort(s_push_h); s_push_on = false; }
+    if (s_ota_busy || s_push_on) return "正在升级";
     memset(&s_push_meta, 0, sizeof s_push_meta);
     snprintf(s_push_meta.board, sizeof s_push_meta.board, "%s", board); snprintf(s_push_meta.version, sizeof s_push_meta.version, "%s", ver);
     s_push_meta.size = size; snprintf(s_push_meta.sha256, sizeof s_push_meta.sha256, "%s", sha); snprintf(s_push_meta.sig, sizeof s_push_meta.sig, "%s", sig);
@@ -1135,7 +1217,7 @@ const char *hal_ota_push_begin(const char *board, const char *ver, uint32_t size
 const char *hal_ota_push_write(const void *d, size_t n)
 {
     if (!s_push_on) return "没有进行中的 OTA";
-    if (esp_ota_write(s_push_h, d, n) != ESP_OK) { esp_ota_abort(s_push_h); s_push_on = false; return "写入失败"; }
+    if (esp_ota_write(s_push_h, d, n) != ESP_OK) { hal_ota_push_abort(); return "写入失败"; }
     mbedtls_sha256_update(&s_push_sha, d, n); return NULL;
 }
 static void push_reboot(void *a) { (void)a; vTaskDelay(pdMS_TO_TICKS(1000)); esp_restart(); }
@@ -1147,7 +1229,9 @@ const char *hal_ota_push_commit(void)
     if (hex_decode(s_push_meta.sha256, want, 32) != 32 || memcmp(h, want, 32)) { esp_ota_abort(s_push_h); return "固件哈希不符"; }
     if (esp_ota_end(s_push_h) != ESP_OK) return "镜像校验失败";
     if (esp_ota_set_boot_partition(s_push_p) != ESP_OK) return "无法切换启动分区";
-    xTaskCreate(push_reboot, "otarb", 2048, NULL, 5, NULL);
+    s_ota_busy=true;
+    if (xTaskCreate(push_reboot,"otarb",2048,NULL,5,NULL)!=pdPASS)
+        ESP_LOGE(TAG,"OTA installed, manual reboot required");
     return NULL;
 }
 void hal_ota_push_abort(void) { if (s_push_on) { esp_ota_abort(s_push_h); mbedtls_sha256_free(&s_push_sha); s_push_on = false; } }
@@ -1197,7 +1281,7 @@ static void geo_task(void *p)
     j->n = wx_city_local(j->q, j->res, 8);
     if (!j->n) j->n = wx_geo_search(j->q, geo_get, NULL, j->res, 8);
     ESP_LOGI(TAG, "城市搜索「%s」→ %d", j->q, j->n);
-    if (j->cb) { if (!hal_ui_post(geo_ui, j)) free(j); }
+    if (j->cb) { if (!hal_ui_post_result(geo_ui, j)) free(j); }
     else { xSemaphoreGive(j->done); geo_release(j); }
     vTaskDeleteWithCaps(NULL);
 }

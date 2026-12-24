@@ -1,6 +1,7 @@
 /* Kobi OS 平台层（真机，r3）：NVS、背光、音频（提示音补播、录音、回放、WAV）、SNTP+RTC、传感器、BLE（持久化绑定、单一终态）、
  * 存储（FAT 挂载策略、SD）、设备信息、启动记录、core dump、恢复出厂、BOOT 键。网络部分见 hal_esp_net.c。 */
 #include "hal_priv.h"
+#include <stdatomic.h>
 #include "kobi_r41.h"
 #include "bsp/esp-bsp.h"
 #include <string.h>
@@ -49,58 +50,77 @@ const char *TAG_HAL = "hal";
 
 /* ================= UI 线程投递 ================= */
 typedef struct { void (*fn)(void *); void *arg; } post_t;
-bool hal_ui_post(void (*fn)(void *), void *arg)
+/* The delivery timer is created once, not under memory pressure. All producers
+ * serialize on the display lock. A bounded batch keeps touch events responsive. */
+enum { POST_N=64, POST_RESERVED=16 };
+static post_t mailbox[POST_N];
+static unsigned post_head, post_count;
+static lv_timer_t *delivery;
+static void deliver(lv_timer_t *t)
 {
-    if (!fn || !bsp_display_lock(UINT32_MAX)) return false;
-    /* lv_async_call already owns a callback/argument pair. */
-    bool ok = lv_async_call(fn, arg) == LV_RESULT_OK;
+    unsigned n=post_count>24?24:post_count;
+    while (n--) {
+        post_t job=mailbox[post_head];
+        post_head=(post_head+1)%POST_N; post_count--;
+        job.fn(job.arg);
+    }
+    if (!post_count) lv_timer_pause(t);
+}
+bool hal_delivery_init(void)
+{
+    delivery=lv_timer_create(deliver,8,NULL);
+    if (delivery) lv_timer_pause(delivery);
+    return delivery!=NULL;
+}
+static bool enqueue(void (*fn)(void *),void *arg,unsigned cap)
+{
+    if (!fn || !delivery || !bsp_display_lock(UINT32_MAX)) return false;
+    bool ok=post_count<cap;
+    if (ok) {
+        mailbox[(post_head+post_count)%POST_N]=(post_t){fn,arg};
+        if (!post_count++) {lv_timer_resume(delivery);lv_timer_ready(delivery);}
+    }
     bsp_display_unlock();
     return ok;
 }
-/* Chat stream fragments and completion must arrive FIFO. LVGL's individual
- * zero-delay async timers run newest-first; retain one drain per pending batch. */
-typedef struct chat_ui_job { post_t post; struct chat_ui_job *next; } chat_ui_job_t;
-static chat_ui_job_t *s_chat_ui_head, *s_chat_ui_tail;
-static void chat_ui_drain(void *unused)
+bool hal_ui_post(void (*fn)(void *),void *arg)
 {
-    (void)unused;
-    chat_ui_job_t *job = s_chat_ui_head;
-    s_chat_ui_head = s_chat_ui_tail = NULL;
-    while (job) {
-        chat_ui_job_t *next = job->next;
-        job->post.fn(job->post.arg);
-        free(job);
-        job = next;
-    }
-}
-bool hal_ui_post_chat_ordered(void (*fn)(void *), void *arg)
-{
-    chat_ui_job_t *job = malloc(sizeof *job);
-    if (!job) return false;
-    *job = (chat_ui_job_t){.post = {.fn = fn, .arg = arg}};
-    bool ok = false;
-    if (bsp_display_lock(UINT32_MAX)) {
-        ok = s_chat_ui_head || lv_async_call(chat_ui_drain, NULL) == LV_RESULT_OK;
-        if (ok) {
-            if (s_chat_ui_tail) s_chat_ui_tail->next = job;
-            else s_chat_ui_head = job;
-            s_chat_ui_tail = job;
-        }
-        bsp_display_unlock();
-    }
-    if (!ok) free(job);
+    if (enqueue(fn,arg,POST_N-RQ_SLOTS)) return true;
+    if (!fn || !bsp_display_lock(UINT32_MAX)) return false;
+    bool ok=lv_async_call(fn,arg)==LV_RESULT_OK;
+    bsp_display_unlock();
     return ok;
+}
+bool hal_ui_post_chat_ordered(void (*fn)(void *),void *arg)
+{
+    return enqueue(fn,arg,POST_N);
+}
+bool hal_ui_post_fragment(void (*fn)(void *),void *arg)
+{
+    for (int n=0;n<12;n++) {
+        if (enqueue(fn,arg,POST_N-POST_RESERVED)) return true;
+        vTaskDelay(pdMS_TO_TICKS(8)+1);
+    }
+    return false;
+}
+bool hal_ui_post_result(void (*fn)(void *),void *arg)
+{
+    /* Worker tasks only. Never block LVGL waiting for its own queue. */
+    while (delivery && !enqueue(fn,arg,POST_N-RQ_SLOTS)) vTaskDelay(pdMS_TO_TICKS(8)+1);
+    return delivery!=NULL;
 }
 uint32_t hal_rand(void) { return esp_random(); }
 
 /* ================= 设置存储（NVS） =================
  * r3：设置页走 *_nc + hal_kv_commit 批量提交（只写变更项）；其余零散调用保持即时提交。 */
 static nvs_handle_t s_nvs;
+static _Atomic uint32_t s_kv_errors;
+uint32_t hal_kv_failures(void) { return s_kv_errors; }
 static bool nvs_ok(void) { if (!s_nvs) return nvs_open("kobi", NVS_READWRITE, &s_nvs) == ESP_OK; return true; }
 bool hal_kv_get_str(const char *key, char *out, size_t cap) { size_t n = cap; return nvs_ok() && nvs_get_str(s_nvs, key, out, &n) == ESP_OK; }
-void hal_kv_set_str_nc(const char *key, const char *val) { if (nvs_ok()) nvs_set_str(s_nvs, key, val); }
-void hal_kv_set_i32_nc(const char *key, int32_t v) { if (nvs_ok()) nvs_set_i32(s_nvs, key, v); }
-void hal_kv_commit(void) { if (nvs_ok()) nvs_commit(s_nvs); }
+void hal_kv_set_str_nc(const char *key, const char *val) { if (!nvs_ok() || nvs_set_str(s_nvs, key, val)!=ESP_OK) s_kv_errors++; }
+void hal_kv_set_i32_nc(const char *key, int32_t v) { if (!nvs_ok() || nvs_set_i32(s_nvs, key, v)!=ESP_OK) s_kv_errors++; }
+void hal_kv_commit(void) { if (!nvs_ok() || nvs_commit(s_nvs)!=ESP_OK) s_kv_errors++; }
 void hal_kv_set_str(const char *key, const char *val) { hal_kv_set_str_nc(key, val); hal_kv_commit(); }
 bool hal_kv_set_str_checked(const char *key, const char *val)
 {
@@ -908,26 +928,21 @@ static bool s_data_ro;
 static void data_mount(void)
 {
     esp_vfs_fat_mount_config_t mc = {.format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 4096};
-    esp_err_t r = esp_vfs_fat_spiflash_mount_rw_wl("/data", "storage", &mc, &s_wl);
-    int32_t ever = hal_kv_get_i32("fat_ok", 0);
-    bool blank = false;
-    if (r != ESP_OK) {
-        const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
-        if (p) {
-            blank = true; uint32_t w[64];
-            for (uint32_t off = 0; off < 0x10000 && blank; off += sizeof w) {
-                if (esp_partition_read(p, off, w, sizeof w) != ESP_OK) { blank = false; break; }
-                for (int i = 0; i < 64; i++) if (w[i] != 0xFFFFFFFFu) { blank = false; break; }
-            }
+    /* Establish virgin media BEFORE wear-levelling can write its metadata. */
+    bool ever = hal_kv_get_i32("fat_ok",0)!=0;
+    const esp_partition_t *p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_FAT,"storage");
+    bool blank=!ever && p && p->size && nvs_ok();
+    if (blank) {
+        uint32_t w[128];
+        for (size_t off=0; blank && off<p->size; off+=sizeof w) {
+            if (p->size-off<sizeof w || esp_partition_read(p,off,w,sizeof w)!=ESP_OK) { blank=false; break; }
+            for (size_t x=0; x<sizeof w/sizeof *w; x++) if (w[x]!=UINT32_MAX) { blank=false; break; }
+            if (!(off%0x40000)) vTaskDelay(1);
         }
     }
-    fm_decision_t d = fat_mount_decide(r == ESP_OK, ever != 0, blank);
-    if (d == FM_FORMAT_FIRST) {
-        ESP_LOGW(TAG, "数据分区为空，首次格式化");
-        mc.format_if_mount_failed = true;
-        r = esp_vfs_fat_spiflash_mount_rw_wl("/data", "storage", &mc, &s_wl);
-        d = r == ESP_OK ? FM_MOUNTED : FM_READONLY_ERROR;
-    }
+    mc.format_if_mount_failed=blank;
+    esp_err_t r=esp_vfs_fat_spiflash_mount_rw_wl("/data","storage",&mc,&s_wl);
+    fm_decision_t d=fat_mount_decide(r==ESP_OK,ever,false);
     if (d == FM_MOUNTED) { if (!ever) hal_kv_set_i32("fat_ok", 1); s_data_ro = false; kfs_readonly = false; }
     else { s_data_ro = true; kfs_readonly = true; ESP_LOGE(TAG, "数据分区挂载失败（已有数据），不自动格式化，已停写"); }
 }
@@ -1077,7 +1092,7 @@ static void boot_key(void *arg)
 }
 
 /* ================= 初始化 · OTA 健康确认（r4.1，评审 §2「开机与升级」、协议 §12） =================
- * 新固件（PENDING_VERIFY）开机 90 秒后检查：界面心跳（UI 线程 30 秒内调用过 hal_ui_heartbeat）、数据分区可读写（实际写读删一个探测文件）。
+ * 新固件（PENDING_VERIFY）开机 90 秒后检查：界面心跳（UI 线程 5 秒内调用过 hal_ui_heartbeat）、数据分区可读写（实际写读删一个探测文件）。
  * 都通过 → 确认新版本；可选传感器（IMU / 温湿度 / RTC / 音频）初始化失败只记 degraded，不阻止确认。
  * 界面无响应先再等 30 秒复查；仍不通过或数据分区只读 → 原因写进 NVS（kobiboot/hreason），标记无效并重启，bootloader 回滚到旧版本；
  * 下一次开机 /info.health = {"ota":"rolled_back","reason":…}。不是 OTA 新固件（正常开机）时只记录状态，不做回滚。 */
@@ -1111,28 +1126,51 @@ static bool data_rw_ok(void)
     char b[4] = ""; f = fopen(p, "r"); if (!f) return false; ok &= fgets(b, sizeof b, f) != NULL && !strcmp(b, "ok"); fclose(f);
     remove(p); return ok;
 }
-static int s_health_round;
+static int s_health_round, s_confirm_retry;
+static void health_error(const char *msg)
+{
+    snprintf(s_hstate,sizeof s_hstate,"unknown");
+    snprintf(s_hreason,sizeof s_hreason,"%s",msg);
+    ESP_LOGE(TAG,"Health: %s",msg);
+}
+static void health_retry(const char *why)
+{
+    health_error(why);
+    if (s_confirm_retry++<2 && esp_timer_start_once(s_health,10000000ULL)!=ESP_OK)
+        health_error("无法安排健康复查");
+}
 static void health_cb(void *a)
 {
     (void)a;
-    bool pending = hal_ota_pending_verify();
+    int status=hal_ota_state();
+    if (status<0) {health_retry("读取升级状态失败"); return;}
+    bool pending=status==1;
     hh_in_t in = {.ui_age_ms = s_hb_tick ? (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - s_hb_tick) : UINT32_MAX,
                   .data_mounted = !s_data_ro, .data_rw_ok = data_rw_ok(),
                   .imu_ok = !(s_degraded & HH_DEG_IMU), .env_ok = !(s_degraded & HH_DEG_ENV), .rtc_ok = !(s_degraded & HH_DEG_RTC), .audio_ok = !(s_degraded & HH_DEG_AUDIO)};
     hh_out_t out; ota_health_decide(&in, &out);   /* 决定逻辑在 kobi_core（tests/test_r41.c 覆盖三种失败） */
     if (out.confirm) {
+        if (pending && !hal_ota_mark_valid()) {health_retry("确认升级失败");return;}
         hal_boot_healthy();
-        if (pending) { hal_ota_mark_valid(); ESP_LOGW(TAG, "新固件运行 %d 秒：界面响应、数据分区可读写，已确认（取消回滚）%s", 90 + 30 * s_health_round, out.degraded ? "；可选传感器降级" : ""); }
-        if (strcmp(s_hstate, "rolled_back")) { snprintf(s_hstate, sizeof s_hstate, "confirmed"); if (out.degraded) snprintf(s_hreason, sizeof s_hreason, "%s", out.reason); }
+        if (strcmp(s_hstate,"rolled_back")) {
+            snprintf(s_hstate,sizeof s_hstate,"confirmed");
+            snprintf(s_hreason,sizeof s_hreason,"%s",out.degraded?out.reason:"");
+        }
         return;
     }
-    if (out.reboot && s_health_round++ == 0) { ESP_LOGW(TAG, "健康检查：%s，30 秒后复查", out.reason); esp_timer_start_once(s_health, 30ULL * 1000000ULL); return; }
+    if (out.reboot && s_health_round++==0) {
+        if (esp_timer_start_once(s_health,30000000ULL)!=ESP_OK) health_error("复查定时器启动失败");
+        return;
+    }
     snprintf(s_hreason, sizeof s_hreason, "%s", out.reason);
     ESP_LOGE(TAG, "健康检查未通过：%s", s_hreason);
     if (!pending) { snprintf(s_hstate, sizeof s_hstate, "confirmed"); return; }   /* 不是新 OTA 固件：只记录原因，无可回滚 */
     nvs_handle_t h;   /* 下一次开机（回滚后的旧版本若也是 r4.1+）在 /info.health 报告原因 */
     if (nvs_open("kobiboot", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, "hrb", 1); nvs_set_str(h, "hreason", s_hreason); nvs_commit(h); nvs_close(h); }
-    if (out.reboot) { ESP_LOGE(TAG, "新固件界面无响应：标记无效并回滚"); esp_ota_mark_app_invalid_rollback_and_reboot(); }
+    if (out.reboot) { ESP_LOGE(TAG, "新固件界面无响应：标记无效并回滚"); if (esp_ota_mark_app_invalid_rollback_and_reboot()!=ESP_OK) {
+        health_error("无法回滚，请检查备用分区");
+        if (nvs_open("kobiboot",NVS_READWRITE,&h)==ESP_OK) {nvs_set_i32(h,"hrb",0);nvs_commit(h);nvs_close(h);}
+    } }
     else { snprintf(s_hstate, sizeof s_hstate, "pending"); kui_toast_safe("新固件未确认：数据分区不可写，重启后回到旧版本"); }   /* 数据区问题：不强制重启（用户可先导出） */
 }
 /* ================= r4 语音对话：给 kobi_voice 的音频操作（同一个 ES8311、同一把音频互斥量） ================= */
@@ -1215,7 +1253,8 @@ void hal_esp_post_ui(void)
     xTaskCreate(boot_key, "bootkey", 3072, NULL, 3, NULL);
     hal_boot_stage(BS_RUNNING);
     health_load();
-    if (!hal_ota_pending_verify() && strcmp(s_hstate, "rolled_back")) snprintf(s_hstate, sizeof s_hstate, "confirmed");
+    if (hal_ota_state()==0 && strcmp(s_hstate, "rolled_back")) snprintf(s_hstate, sizeof s_hstate, "confirmed");
     esp_timer_create_args_t ta = {.callback = health_cb, .name = "health"};
-    if (esp_timer_create(&ta, &s_health) == ESP_OK) esp_timer_start_once(s_health, 90ULL * 1000000ULL);
+    if (esp_timer_create(&ta,&s_health)!=ESP_OK || esp_timer_start_once(s_health,90000000ULL)!=ESP_OK)
+        health_error("无法启动健康检查");
 }

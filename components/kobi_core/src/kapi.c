@@ -1652,12 +1652,25 @@ static bool settings_patch(cJSON *patch, kapi_resp_t *rs)
             if (!fcheck(f, it, &e)) { rs_err(rs, &e, NULL); return false; }
         }
     }
+    struct backup {kobi_settings_t settings; kapi_ext_t ext;} *old=NULL;
+    uint32_t failures=kv_failures(H->kv);
+    if (H->kv && H->kv->failures) {
+        old=malloc(sizeof *old);
+        if (!old) { err(rs,503,"busy","内存不足",NULL); return false; }
+        old->settings=*H->set; old->ext=*H->ext;
+    }
     cJSON_ArrayForEach(g, patch) cJSON_ArrayForEach(it, g) fset(ffind(g->string, it->string), it);
     /* 存盘 */
     H->set->tz = KAPI_TZ_MIN[H->ext->tz_idx];
     if (H->kv) {
         kobi_settings_save(H->set, H->kv);
         kapi_ext_save(H->ext, H->kv);
+        if (old && kv_failures(H->kv)!=failures) {
+            *H->set=old->settings; *H->ext=old->ext;
+            kobi_settings_save(H->set,H->kv); kapi_ext_save(H->ext,H->kv);
+            free(old); err(rs,507,"storage_error","设置写入失败，请检查存储",NULL); return false;
+        }
+        free(old);
         if (H->settings_committed) H->settings_committed();
     }
     cJSON *before = cJSON_Duplicate(s_snap, true);

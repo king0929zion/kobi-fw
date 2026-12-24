@@ -465,6 +465,10 @@ TEST(t4_memory_rules)
     CHECK(ltm_rules("我喜欢下雨吗？", out, 4) == 0);
     CHECK(ltm_rules("如果我住在北京会怎样", out, 4) == 0);
     CHECK(ltm_rules("我喜欢画画。", out, 4) == 1 && !strcmp(out[0], "喜欢画画"));
+    CHECK(ltm_rules("我住在上海",out,4)==1 && !strcmp(out[0],"常在上海"));
+    CHECK(ltm_rules("我住在上饶上学",out,4)==1 && !strcmp(out[0],"常在上饶"));
+    CHECK(ltm_rules("他说我喜欢吃草莓",out,4)==0);
+    CHECK(ltm_rules("我住在上海市浦东新区",out,4)==1 && !strcmp(out[0],"常在上海市浦东新区"));
     CHECK(ltm_rules("我住在杭州工作", out, 4) == 1 && !strcmp(out[0], "常在杭州"));
 }
 TEST(t4_persona_and_reply_language)

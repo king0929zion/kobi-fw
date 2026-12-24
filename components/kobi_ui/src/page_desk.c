@@ -15,6 +15,7 @@ static const persona_t *P(void) { int i = g_set.personality; return &PERSONA[i <
 static lv_obj_t *s_root, *s_deco;
 static lv_timer_t *s_sched;
 static bool s_enabled;
+bool desk_touch_down(void);
 
 /* ---------- 行为调度状态 ---------- */
 typedef struct { const char *id; float min, max, w; bool major; } act_t;
@@ -23,22 +24,31 @@ static const act_t ACTS[] = {
     {"wander", 25, 60, 1.6f, true}, {"stretch", 40, 90, .9f, true}, {"sleepy", 60, 120, .35f, true}, {"curious", 30, 70, .7f, true},
 };
 #define NACT (int)(sizeof ACTS / sizeof ACTS[0])
-static float s_last[NACT];
+/* Called every 50 ms even with autonomous actions off. Preserve fractional seconds across wrap. */
+static double desk_time(void)
+{
+    static uint32_t last;
+    static uint64_t elapsed;
+    uint32_t now=lv_tick_get();
+    elapsed+=(uint32_t)(now-last); last=now;
+    return (double)elapsed/1000.;
+}
+static double s_last[NACT];
 static bool s_last_set[NACT];
 static int s_recent[5], s_nrecent;
-static float s_last_touch = -1e9f, s_last_hidden = -1e9f, s_last_major = -1e9f, s_check_at;
-static float s_taps[8]; static int s_ntaps;
+static double s_last_touch = -1e9f, s_last_hidden = -1e9f, s_last_major = -1e9f, s_check_at;
+static double s_taps[8]; static int s_ntaps;
 static float s_last_dir;
 static bool s_pressing;
 /* 进行中的动作（可被打断） */
-typedef struct { float at; int what; float a, b; } step_t;
-static step_t s_steps[8]; static int s_nsteps; static float s_busy_until;
+typedef struct { double at; int what; float a, b; } step_t;
+static step_t s_steps[8]; static int s_nsteps; static double s_busy_until;
 static bool s_wander_active;
 
 static void interrupt(void)
 {
     kobi_phys_t p = kobi_phys(KOBI);
-    if (s_nsteps || s_busy_until > kui_now()) {
+    if (s_nsteps || s_busy_until > desk_time()) {
         s_nsteps = 0; s_busy_until = 0;
         if (s_wander_active) { p.ox->t = 0; p.oy->t = 0; p.ox->k = p.oy->k = 120; p.ox->z = p.oy->z = .95f; s_wander_active = false; }
         p.sx->t = 1; p.sy->t = 1; *p.breath_rate = 1;
@@ -47,14 +57,14 @@ static void interrupt(void)
 }
 static void plan(float delay_s, int what, float a, float b)
 {
-    if (s_nsteps < 8) s_steps[s_nsteps++] = (step_t){kui_now() + delay_s, what, a, b};
+    if (s_nsteps < 8) s_steps[s_nsteps++] = (step_t){desk_time() + delay_s, what, a, b};
 }
 
 /* ---------- 轻点：按部位产生不同局部形变 ---------- */
 static void tap(float px, float py)
 {
     kobi_t *k = KOBI;
-    float t = kui_now();
+    double t = desk_time();
     interrupt();
     s_last_touch = t;
     int n = 0;
@@ -76,7 +86,10 @@ static void tap(float px, float py)
     float pr = P()->hidden; if (s_ntaps >= 2) pr *= 1.6f;
     if (kui_rnd(0, 1) > pr) return;
     s_last_hidden = t;
-    int pick = rand() % 3;
+    static int previous=-1;
+    int pick=rand()%3;
+    if (pick==previous) pick=(pick+1+rand()%2)%3;
+    previous=pick;
     if (pick == 0) { plan(.28f, 10, 0, 0); }               /* 偷偷开心 */
     else if (pick == 1) { plan(.28f, 11, lx, ly); }        /* 疑惑歪头 */
     else { plan(.28f, 12, kui_rnd(0, 1) < .5f ? -1 : 1, 0); }   /* 果冻摇摇 */
@@ -85,7 +98,7 @@ static void tap(float px, float py)
 static void press_start(void)
 {
     kobi_t *k = KOBI; kobi_phys_t p = kobi_phys(k);
-    interrupt(); s_pressing = true; s_last_touch = kui_now();
+    interrupt(); s_pressing = true; s_last_touch = desk_time();
     p.sy->t = .9f; p.sx->t = 1.05f;
     kobi_press_expr(k, true);
 }
@@ -96,7 +109,7 @@ static void press_end(void)
     s_pressing = false;
     p.sy->t = 1; p.sx->t = 1; p.sy->v += 1.6f;
     kobi_press_expr(k, false);
-    float t = kui_now();
+    double t = desk_time();
     if (t - s_last_hidden > 18 && kui_rnd(0, 1) < P()->hidden * 1.4f) { s_last_hidden = t; kobi_expr(k, "sleepy", 1500); plan(1.3f, 20, 0, 0); }   /* 懒懒眯眼 */
 }
 
@@ -107,10 +120,10 @@ static void do_action(int id)
     const char *nm = ACTS[id].id;
     if (!strcmp(nm, "look")) { float a = kui_rnd(0, TAU); kobi_look(k, cosf(a) * .8f, sinf(a) * .5f, (int)kui_rnd(500, 2000), .45f); }
     else if (!strcmp(nm, "doubleBlink")) { kobi_blink(k); plan(.26f, 30, 0, 0); }
-    else if (!strcmp(nm, "tilt")) { float s = kui_rnd(0, 1) < .5f ? -1.f : 1.f; kobi_look(k, s * .4f, -.1f, 1400, .32f); plan(.3f, 31, s * 6 * A, 0); plan(1.9f, 32, 0, 0); s_busy_until = kui_now() + 1.9f; }
-    else if (!strcmp(nm, "stretch")) { p.sy->t = 1.07f; p.sx->t = .95f; kobi_expr(k, "happy", 900); plan(.8f, 33, 0, 0); s_busy_until = kui_now() + .8f; }
-    else if (!strcmp(nm, "sleepy")) { kobi_expr(k, "sleepy", 2600); *p.breath_rate = .6f; plan(2.7f, 34, 0, 0); s_busy_until = kui_now() + 2.7f; }
-    else if (!strcmp(nm, "curious")) { kobi_emote(k, "curious", 1700); s_busy_until = kui_now() + 1.8f; }
+    else if (!strcmp(nm, "tilt")) { float s = kui_rnd(0, 1) < .5f ? -1.f : 1.f; kobi_look(k, s * .4f, -.1f, 1400, .32f); plan(.3f, 31, s * 6 * A, 0); plan(1.9f, 32, 0, 0); s_busy_until = desk_time() + 1.9f; }
+    else if (!strcmp(nm, "stretch")) { p.sy->t = 1.07f; p.sx->t = .95f; kobi_expr(k, "happy", 900); plan(.8f, 33, 0, 0); s_busy_until = desk_time() + .8f; }
+    else if (!strcmp(nm, "sleepy")) { kobi_expr(k, "sleepy", 2600); *p.breath_rate = .6f; plan(2.7f, 34, 0, 0); s_busy_until = desk_time() + 2.7f; }
+    else if (!strcmp(nm, "curious")) { kobi_emote(k, "curious", 1700); s_busy_until = desk_time() + 1.8f; }
     else if (!strcmp(nm, "wander")) {
         /* 小范围游动：先看目标 → 轻微倾斜 → 柔软挪动 → 停留观察 → 回中央；越靠边越少继续外移 */
         float bx = 0, by = 0, ba = 0; bool found = false;
@@ -128,11 +141,13 @@ static void do_action(int id)
         float stay = kui_rnd(1.8f, 4.2f);
         s_wander_active = true;
         plan(.35f, 40, sg * 4, 0);
-        plan(.65f, 41, bx, by);
+        float pause=kui_rnd(.54f,.94f);
+        if (pause>.81f) plan(.49f,30,0,0);
+        plan(pause,41,bx,by);
         plan(2.1f, 42, 0, 0);
         plan(2.1f + stay, 43, sg, 0);
         plan(2.1f + stay + 2.6f, 44, 0, 0);
-        s_busy_until = kui_now() + 2.1f + stay + 2.6f;
+        s_busy_until = desk_time() + 2.1f + stay + 2.6f;
     }
 }
 static void run_step(step_t *st)
@@ -162,13 +177,17 @@ static void run_step(step_t *st)
 static void sched_cb(lv_timer_t *tm)
 {
     (void)tm;
-    float t = kui_now();
+    double t = desk_time();
     /* 执行到期的步骤 */
     for (int i = 0; i < s_nsteps;) {
-        if (t >= s_steps[i].at) { step_t st = s_steps[i]; s_steps[i] = s_steps[--s_nsteps]; run_step(&st); }
+        if (t >= s_steps[i].at) {
+            step_t st=s_steps[i]; --s_nsteps;
+            memmove(s_steps+i,s_steps+i+1,(size_t)(s_nsteps-i)*sizeof *s_steps);
+            run_step(&st);
+        }
         else i++;
     }
-    if (!s_enabled || !KOBI || s_pressing) return;
+    if (!s_enabled || !KOBI || s_pressing || kui_screen_is_off() || desk_touch_down()) return;
     { extern int kapi_idle_life(void); if (!kapi_idle_life()) return; }   /* r4.0：关闭待机小动作 */
     if (t < s_check_at) return;
     s_check_at = t + kui_rnd(1, 2.6f);
@@ -178,7 +197,7 @@ static void sched_cb(lv_timer_t *tm)
     int ids[NACT]; float ws[NACT]; int nc = 0; float tot = 0;
     for (int i = 0; i < NACT; i++) {
         const act_t *a = &ACTS[i];
-        float last = s_last_set[i] ? s_last[i] : -a->min / 2;
+        double last = s_last_set[i] ? s_last[i] : -a->min / 2;
         float since = t - last;
         if (since < a->min / f) continue;
         if (a->major && t - s_last_major < cool) continue;
@@ -243,10 +262,22 @@ static void pv_show(const char *tgt, float k)
         lv_obj_align(s_pv, ctl ? LV_ALIGN_TOP_MID : ai ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, 0, ctl ? 10 : 0);
         if (!ctl) lv_obj_set_x(s_pv, ai ? 10 : -10);
     }
-    lv_obj_set_style_opa(s_pv, (lv_opa_t)(LV_CLAMP(0.f, k, 1.f) * 255), 0);
-    lv_obj_set_style_bg_color(s_pv, k >= 1 ? T.primary : T.primary_c, 0);
+    float f=LV_CLAMP(0.f,k,1.f);
+    lv_obj_set_style_opa(s_pv,(lv_opa_t)(f*f*(3-2*f)*255),0);
+    lv_obj_set_style_bg_color(s_pv,lv_color_mix(T.primary,T.primary_c,(uint8_t)(255*LV_CLAMP(0.f,(f-.7f)/.3f,1.f))),0);
 }
-#define KDRAG_GO 54
+/* A diagonal or reversing swipe must not inherit an earlier fling. */
+static float drag_speed(const char *t,float vx,float vy)
+{
+    return !t?0:!strcmp(t,"control")?-vy:!strcmp(t,"ai")?-vx:vx;
+}
+static float drag_gate(const char *t,float dx,float dy,float speed)
+{
+    float main=t && !strcmp(t,"control")?-dy:fabsf(dx);
+    float other=t && !strcmp(t,"control")?fabsf(dx):fabsf(dy);
+    if (other>.72f*main) return 54.f;
+    return 54.f-16.f*LV_CLAMP(0.f,(speed-.35f)/.65f,1.f);
+}
 /* Re-evaluate on every point, including lift. The 7px diagonal band keeps
  * the pill stable until the finger clearly commits to the new axis. */
 static const char *drag_target(float x,float y,const char *prev)
@@ -343,7 +374,7 @@ static void touch_ev(lv_event_t *e)
             kobi_cached(KOBI, true);
             TS.tgt=drag_target(dx,dy,TS.tgt);
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
-            if (TS.tgt && raw >= 10) pv_show(TS.tgt, raw / KDRAG_GO); else pv_hide();
+            if (TS.tgt && raw >= 10) pv_show(TS.tgt, raw / drag_gate(TS.tgt,dx,dy,now-TS.tl>NAV_VEL_STALE_MS?0:drag_speed(TS.tgt,TS.vx,TS.vy))); else pv_hide();
             return;
         }
         if (TS.moved) {
@@ -391,12 +422,17 @@ static void touch_ev(lv_event_t *e)
             TS.tgt=drag_target(dx,dy,TS.tgt);
             float raw = !TS.tgt ? 0 : !strcmp(TS.tgt, "ai") ? -dx : !strcmp(TS.tgt, "apps") ? dx : -dy;
             const char *tg = TS.tgt; pv_hide();
-            if (tg && raw >= KDRAG_GO) { /* Transfer the current displacement without jumping 45% of a page. */
+            float speed=drag_speed(tg,TS.vx,TS.vy);
+            if (tg && speed>-.35f && raw >= drag_gate(tg,dx,dy,speed)) { /* Transfer the current displacement without jumping 45% of a page. */
                 float progress = !strcmp(tg, "ai") ? -p.ox->x / (DESK_X - AI_X) :
                     !strcmp(tg, "apps") ? p.ox->x / 320.f : -p.oy->x / 240.f;
                 progress = LV_CLAMP(0.f, progress, 1.f);
                 p.ox->x = p.oy->x = 0;
-                nav_desk_begin(tg); nav_desk_drag(progress); nav_desk_release(progress, .6f); }
+                nav_desk_begin(tg); nav_desk_drag(progress); nav_desk_release(progress,LV_CLAMP(.55f,speed,1.45f)); }
+            else {
+                p.ox->v=LV_CLAMP(-145.f,TS.vx*130.f,145.f);
+                p.oy->v=LV_CLAMP(-125.f,TS.vy*115.f,125.f);
+            }
             return;
         }
         if (TS.tgt) {

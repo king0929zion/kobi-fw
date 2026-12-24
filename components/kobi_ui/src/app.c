@@ -7,12 +7,31 @@
 
 #include "kobi_r3.h"
 /* 21：设置只写变更项并批量提交（与上次保存的副本比较） */
-static const kv_backend_t KV = {hal_kv_get_str, hal_kv_set_str_nc, hal_kv_get_i32, hal_kv_set_i32_nc, hal_kv_erase, hal_kv_commit};
+static const kv_backend_t KV = {hal_kv_get_str, hal_kv_set_str_nc, hal_kv_get_i32, hal_kv_set_i32_nc, hal_kv_erase, hal_kv_commit, hal_kv_failures};
 static kobi_settings_t s_saved;
 #include "kapi.h"
 extern kapi_ext_t g_ext;
-void kui_settings_committed(void) { s_saved = g_set; }
-void kui_settings_save(void) { kobi_settings_save_diff(&s_saved, &g_set, &KV); s_saved = g_set; kapi_sync("device"); }   /* r4.0：设备侧保存 → 推 settings.changed */
+static bool s_unsaved;
+static uint32_t s_save_due;
+static unsigned s_tries;
+void kui_settings_committed(void) { s_saved=g_set; s_unsaved=false; s_tries=0; }
+static void save_settings(bool retry)
+{
+    uint32_t before=kv_failures(&KV);
+    if (s_unsaved) kobi_settings_save(&g_set,&KV); /* also repair partially written keys reverted by user */
+    else kobi_settings_save_diff(&s_saved,&g_set,&KV);
+    if (kv_failures(&KV)!=before) {
+        if (!s_unsaved) kui_toast("设置未保存，将重试");
+        s_unsaved=true;
+        s_tries=retry?s_tries+1:0;
+        s_save_due=lv_tick_get()+(2000u<<s_tries);
+        if (s_tries==3) kui_toast("设置未保存，请检查存储");
+        return;
+    }
+    kui_settings_committed();
+    kapi_sync("device");
+}
+void kui_settings_save(void) { save_settings(false); }
 const kv_backend_t *kui_kv(void) { return &KV; }
 
 static lv_obj_t *s_off;          /* 熄屏黑幕 */
@@ -116,6 +135,7 @@ void kui_screen_off(bool off)
 static void off_click(lv_event_t *e) { (void)e; kui_screen_off(false); }
 static void idle_check(lv_timer_t *t)
 {
+    if (s_unsaved && s_tries<3 && (int32_t)(lv_tick_get()-s_save_due)>=0) save_settings(true);
     (void)t;
     extern bool tools_timer_running(void);
     if (s_screen_off) { aod_draw(); return; }

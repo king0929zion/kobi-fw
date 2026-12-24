@@ -15,6 +15,8 @@
 #include <time.h>
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #endif
 #ifndef KOBI_PERFLOG_DEFAULT
 #ifdef CONFIG_KOBI_PERF_LOG
@@ -25,8 +27,25 @@
 #endif
 
 /* ---------------- 帧统计（LVGL 显示刷新事件） ---------------- */
-typedef struct { uint32_t frames, sec_frames, fps_now, render_us_sum, render_us_max, t_sec; uint32_t active_s, active_frames; uint32_t t0; } fstat_t;
+typedef struct { uint64_t frames, render_us_sum; uint32_t sec_frames, fps_now, render_us_max, t_sec; uint32_t active_s, active_frames; uint32_t t0; } fstat_t;
 static fstat_t FS;
+typedef struct {uint16_t v[128]; unsigned n,pos;} sample_t;
+static sample_t frame_samples,touch_samples;
+static uint64_t stalls;
+static void sample_us(sample_t *s,uint32_t us)
+{
+    s->v[s->pos++%128]=(uint16_t)(us>65535000?65535:(us+999)/1000);
+    if (s->n<128) s->n++;
+}
+static int cmp_ms(const void *a,const void *b) {return *(const uint16_t*)a-*(const uint16_t*)b;}
+static unsigned p95_ms(const sample_t *s)
+{
+    if (!s->n) return 0;
+    uint16_t sorted[128];
+    memcpy(sorted,s->v,s->n*sizeof *sorted);
+    qsort(sorted,s->n,sizeof *sorted,cmp_ms);
+    return sorted[(s->n*95-1)/100];
+}
 /* r4.3.1 性能窗口（串口性能日志用，每 2 秒一行后清零）：只统计真正画了东西的刷新 */
 typedef struct { uint32_t frames, refr_us, refr_max, wait_us, flushes, px, touch_n, touch_us, touch_max; } pwin_t;
 static pwin_t PW; static bool s_rendered; static uint32_t s_wait_t0, s_touch_t0; static bool s_perflog; static uint8_t s_plog_div;
@@ -45,9 +64,10 @@ static void refr_ready(lv_event_t *e)
     (void)e;
     uint32_t us = hal_us() - FS.t0;
     if (!s_rendered) return;   /* r4.3.1：没有重绘的空刷新不计（以前会把帧率与平均耗时都算错） */
+    sample_us(&frame_samples,us); if (us>50000) stalls++;
     FS.frames++; FS.sec_frames++; FS.render_us_sum += us; if (us > FS.render_us_max) FS.render_us_max = us;
     PW.frames++; PW.refr_us += us; if (us > PW.refr_max) PW.refr_max = us;
-    if (s_touch_t0) { uint32_t l = hal_us() - s_touch_t0; PW.touch_n++; PW.touch_us += l; if (l > PW.touch_max) PW.touch_max = l; s_touch_t0 = 0; }
+    if (s_touch_t0) { uint32_t l = hal_us() - s_touch_t0; sample_us(&touch_samples,l); PW.touch_n++; PW.touch_us += l; if (l > PW.touch_max) PW.touch_max = l; s_touch_t0 = 0; }
 }
 /* 触摸延迟：按下（LVGL 读到触点）到下一次画完并送出的时间；不含触摸芯片自身扫描与屏幕响应 */
 static void indev_pressed(lv_event_t *e) { (void)e; if (!s_touch_t0) s_touch_t0 = hal_us(); }
@@ -99,6 +119,14 @@ void r42_perf_get(cJSON *o)
     cJSON_AddNumberToObject(o, "fpsNow", FS.fps_now); cJSON_AddNumberToObject(o, "fpsActive", fps_active());
     cJSON_AddNumberToObject(o, "renderMsAvg", render_ms_avg()); cJSON_AddNumberToObject(o, "renderMsMax", FS.render_us_max / 1000);
     cJSON_AddNumberToObject(o, "frames", FS.frames);
+    cJSON_AddNumberToObject(o,"renderP95Ms",p95_ms(&frame_samples));
+    cJSON_AddNumberToObject(o,"touchP95Ms",p95_ms(&touch_samples));
+    cJSON_AddNumberToObject(o,"framesOver50Ms",stalls);
+    hal_bootinfo_t info={0};hal_boot_info(&info);
+    cJSON_AddNumberToObject(o,"largestInternal",info.largest_int);
+#ifdef ESP_PLATFORM
+    cJSON_AddNumberToObject(o,"uiStackMinBytes",uxTaskGetStackHighWaterMark(NULL));
+#endif
 }
 
 /* ---------------- 诊断 JSON（脱敏） ---------------- */

@@ -402,10 +402,22 @@ static void take_src(const char *q, char *o, size_t cap)
     while (*q && ch < 18 && n + 5 < cap) { unsigned char c = (unsigned char)*q; int l = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4; memcpy(o + n, q, l); n += l; q += l; ch++; }
     o[n] = 0;
 }
+static bool lt_expired(const lt_t *x)
+{
+    return x->pending && x->ts>0 && (int64_t)time(NULL)-x->ts>30LL*86400;
+}
 static bool lt_add(const char *t, const char *src)
 {
-    for (int i = 0; i < NLT; i++) if (!strcmp(LT[i].t, t)) return false;
-    if (NLT == 20) NLT--;
+    for (int i=0;i<NLT;i++) if (!strcmp(LT[i].t,t)) {
+        if (!lt_expired(&LT[i])) return false;
+        LT[i].ts=time(NULL); take_src(src,LT[i].src,sizeof LT[i].src); lt_save(); return true;
+    }
+    if (NLT==20) {
+        int n=NLT-1;
+        while (n>=0 && !lt_expired(&LT[n])) n--;
+        if (n<0) return false;
+        memmove(LT+n,LT+n+1,(size_t)(NLT-n-1)*sizeof *LT); NLT--;
+    }
     memmove(&LT[1], &LT[0], sizeof(lt_t) * NLT);
     memset(&LT[0], 0, sizeof LT[0]); snprintf(LT[0].t, 64, "%s", t); take_src(src, LT[0].src, sizeof LT[0].src);
     LT[0].pending = true; LT[0].ts = (int64_t)time(NULL);
@@ -426,9 +438,34 @@ static lv_obj_t *s_ll;
 static void lt_draw(void);
 static void lt_sw(lv_event_t *e) { g_set.ltm_on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); kui_settings_save(); }
 static void lt_del(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); memmove(&LT[i], &LT[i + 1], sizeof(lt_t) * (NLT - i - 1)); NLT--; lt_save(); lt_draw(); }
-static void lt_ok(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); LT[i].pending = false; lt_save(); lt_draw(); }
+static void accept_memory(int idx,bool edited)
+{
+    lt_t x=LT[idx]; x.pending=false; x.ts=time(NULL);
+    if (edited) snprintf(x.src,sizeof x.src,"手动编辑");
+    bool name=!strncmp(x.t,"用户叫",9),city=!strncmp(x.t,"常在",6);
+    int n=0;
+    for (int i=0;i<NLT;i++) {
+        if (i==idx || !strcmp(x.t,LT[i].t)) continue;
+        if (!LT[i].pending && ((name && !strncmp(LT[i].t,"用户叫",9)) || (city && !strncmp(LT[i].t,"常在",6)))) continue;
+        LT[n++]=LT[i];
+    }
+    memmove(LT+1,LT,(size_t)n*sizeof *LT);
+    LT[0]=x; NLT=n+1; lt_save(); if (s_ll) lt_draw();
+}
+static void lt_ok(lv_event_t *e)
+{
+    int i=(int)(intptr_t)lv_event_get_user_data(e);
+    if (i>=0 && i<NLT && !lt_expired(&LT[i])) accept_memory(i,false);
+}
 static int s_lt_edit;
-static void lt_edit_done(const char *t, void *ud) { (void)ud; if (t && *t) { snprintf(LT[s_lt_edit].t, 64, "%s", t); LT[s_lt_edit].pending = false; snprintf(LT[s_lt_edit].src, 64, "手动编辑"); lt_save(); } if (s_ll) lt_draw(); }
+static void lt_edit_done(const char *t,void *ud)
+{
+    (void)ud;
+    if (!t || !*t || s_lt_edit<0 || s_lt_edit>=NLT) return;
+    if (strlen(t)>=sizeof LT[0].t) {kui_toast("记忆内容过长");return;}
+    snprintf(LT[s_lt_edit].t,sizeof LT[0].t,"%s",t);
+    accept_memory(s_lt_edit,true);
+}
 static void lt_edit(lv_event_t *e) { s_lt_edit = (int)(intptr_t)lv_event_get_user_data(e); kui_keyboard_open("编辑记忆", LT[s_lt_edit].t, false, lt_edit_done, NULL); }
 static void lt_draw(void)
 {
@@ -437,15 +474,15 @@ static void lt_draw(void)
     kui_switch(r, g_set.ltm_on, lt_sw, NULL);
     lv_obj_t *gap = kui_obj(s_ll); lv_obj_set_size(gap, 10, 6);
     for (int i = 0; i < NLT; i++) {
-        char sub[96]; snprintf(sub, sizeof sub, "%s来自：%s", LT[i].pending ? "待确认 · " : "", LT[i].src[0] ? LT[i].src : "—");
+        char sub[96]; snprintf(sub, sizeof sub, "%s来自：%s", lt_expired(&LT[i])?"已过期 · ":LT[i].pending ? "待确认 · " : "", LT[i].src[0] ? LT[i].src : "—");
         lv_obj_t *row = kui_row(s_ll, NULL, LT[i].t, NULL, false, lt_edit, (void *)(intptr_t)i);
         lv_obj_set_height(row, 46);
         lv_obj_t *sl = kui_label(row, sub, &kobi_font_r11, LT[i].pending ? T.primary : T.on_surface_var);
         lv_obj_add_flag(sl, LV_OBJ_FLAG_IGNORE_LAYOUT); lv_obj_align(sl, LV_ALIGN_BOTTOM_LEFT, 0, -4); lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT); lv_obj_set_width(sl, 190);
-        if (LT[i].pending) { lv_obj_t *ok = kui_ibtn(row, "check", 18, IB_TONAL, lt_ok, (void *)(intptr_t)i); lv_obj_set_size(ok, 32, 32); }
+        if (LT[i].pending && !lt_expired(&LT[i])) { lv_obj_t *ok = kui_ibtn(row, "check", 18, IB_TONAL, lt_ok, (void *)(intptr_t)i); lv_obj_set_size(ok, 32, 32); }
         lv_obj_t *d = kui_ibtn(row, "del", 18, IB_PLAIN, lt_del, (void *)(intptr_t)i); lv_obj_set_size(d, 32, 32);
     }
-    if (!NLT) { lv_obj_t *l = kui_label(s_ll, "  还没有记忆。Kobi 从对话里记下的事会先放在这里等你确认。", F_BODY_S, T.on_surface_var); lv_obj_set_width(l, lv_pct(100)); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); }
+    if (!NLT) { lv_obj_t *l = kui_label(s_ll, "  还没有记忆。候选保留 30 天。确认新姓名或常住地后会替换旧值。", F_BODY_S, T.on_surface_var); lv_obj_set_width(l, lv_pct(100)); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); }
 }
 static void ltm_create(lv_obj_t *root, void *p) { (void)p; lt_load(); kui_bar(root, "长期记忆", NULL); s_ll = kui_scroll_body(root, 40); lt_draw(); }
 static void ltm_destroy(void) { s_ll = NULL; }

@@ -266,6 +266,7 @@ static void take_until(const char *s, const char *stops, char *o, size_t cap, in
         bool stop = false;
         for (const char *q = stops; *q; q += u8len((unsigned char)*q)) if (!strncmp(s, q, u8len((unsigned char)*q)) && u8len((unsigned char)*q) == l) { stop = true; break; }
         if (stop) break;
+        if (strnlen(s,(size_t)l)<(size_t)l) break;
         memcpy(o + n, s, l); n += l; s += l; ch++;
     }
     o[n] = 0;
@@ -277,6 +278,8 @@ int ltm_rules(const char *q, char (*out)[64], int max)
     /* 疑问 / 假设 / 转述的句子不当作事实 */
     static const char *const Q[] = {"吗", "？", "?", "如果", "假如", "要是", "是不是", "谁", "什么", NULL};
     for (int i = 0; Q[i]; i++) if (strstr(q, Q[i])) return 0;
+    static const char *const quote[]={"他说","她说","听说","告诉我","说我","问我","“","转述","比如","例如","曾经住在","以前我住在",NULL};
+    for (int i=0;quote[i];i++) if (strstr(q,quote[i])) return 0;
     const char *P = "，。！？,.!?；;、 ";
     const char *p; char v[64];
     if ((p = strstr(q, "我叫")) || (p = strstr(q, "我的名字是"))) {
@@ -298,7 +301,9 @@ int ltm_rules(const char *q, char (*out)[64], int max)
         break;
     }
     if ((p = strstr(q, "我住在")) && !strstr(q, "不住在")) {
-        take_until(p + 9, "工作上学生活住，。！,.! ", v, sizeof v, 6);
+        take_until(p+9,P,v,sizeof v,12);
+        static const char *const stop[]={"工作","上学","生活","读书","上班","出差","但是","准备",NULL};
+        for (int i=0;stop[i];i++) {char *at=strstr(v,stop[i]); if (at) *at=0;}
         if (v[0] && n < max) snprintf(out[n++], 64, "常在%s", v);
     }
     return n;

@@ -21,7 +21,7 @@ def main():
     with ZipFile(args.output, 'x') as out:
         for name, blob in [('kobi_os_fw.bin', data), ('app.sha256', (args.digest+'  kobi_os_fw.bin\n').encode()),
                            ('README.md', (ROOT/'README.md').read_bytes()), ('upgrade.py', (ROOT/'upgrade.py').read_bytes())]:
-            info = ZipInfo(name, (2026, 12, 22, 0, 0, 0))
+            info = ZipInfo(name, (2026, 12, 24, 0, 0, 0))
             info.compress_type = ZIP_DEFLATED
             out.writestr(info, blob)
 

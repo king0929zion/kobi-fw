@@ -1088,10 +1088,25 @@ const kui_page_def_t PAGE_ABOUT = {"about", about_create, NULL, false};
 static lv_obj_t *s_ub; static lv_timer_t *s_ut;
 static int s_ust = -2, s_upct; static char s_umsg[96];
 static void upd_draw(bool checking);
+static uint32_t shown_ticket, ui_check;
+void kui_update_source_changed(void)
+{
+    hal_ota_invalidate(); shown_ticket=0;
+    if (s_ust==1) return;
+    ui_check++;
+    if (s_ut) {lv_timer_delete(s_ut); s_ut=NULL;}
+    s_ust=-2; s_upct=0;
+    if (s_ub) upd_draw(false);
+}
 static void upd_found(lv_timer_t *t) { (void)t; s_ut = NULL; upd_draw(false); }
-static void ota_cb(int stage, int pct, const char *msg, void *ud) { (void)ud; s_ust = stage; s_upct = pct; snprintf(s_umsg, sizeof s_umsg, "%s", msg ? msg : ""); if (s_ub && !s_ut) upd_draw(false); }
+static void ota_cb(int stage, int pct, const char *msg, void *ud) {
+    if (ud && (uint32_t)(uintptr_t)ud!=ui_check) return;
+    shown_ticket=(stage==0 && pct==100)?hal_ota_ticket():0;
+    s_ust = stage; s_upct = pct; snprintf(s_umsg, sizeof s_umsg, "%s", msg ? msg : ""); if (s_ub && !s_ut) upd_draw(false); }
 static void upd_check(lv_event_t *e) { (void)e; upd_draw(true); }
-static void upd_install(lv_event_t *e) { (void)e; s_ust = 1; s_upct = 0; snprintf(s_umsg, sizeof s_umsg, "准备下载"); upd_draw(false); hal_ota_install_async(ota_cb, NULL); }
+static void upd_install(lv_event_t *e) { (void)e;
+    if (!shown_ticket || shown_ticket!=hal_ota_ticket()) {upd_draw(true); return;}
+    ui_check++; s_ust = 1; s_upct = 0; snprintf(s_umsg, sizeof s_umsg, "准备下载"); upd_draw(false); hal_ota_install_async(ota_cb,NULL); }
 static void url_done(const char *t, void *ud)
 {
     (void)ud;
@@ -1100,11 +1115,12 @@ static void url_done(const char *t, void *ud)
         else if (strncmp(t, "https://", 8)) { kui_toast("更新地址必须以 https:// 开头"); if (s_ub) upd_draw(false); return; }
         else snprintf(g_set.ota_url, sizeof g_set.ota_url, "%s", t);
         kui_settings_save();
+        kui_update_source_changed(); return;
     }
     if (s_ub) upd_draw(false);
 }
 static void upd_url(lv_event_t *e) { (void)e; kui_keyboard_open_ex("更新清单地址（https，留空恢复默认）", g_set.ota_url, KB_URL, 159, url_done, NULL); }
-static void upd_reset(lv_event_t *e) { (void)e; g_set.ota_url[0] = 0; kui_settings_save(); s_ust = -2; upd_draw(false); }
+static void upd_reset(lv_event_t *e) { (void)e; g_set.ota_url[0] = 0; kui_settings_save(); kui_update_source_changed(); }
 static void upd_draw(bool checking)
 {
     if (!s_ub) return;
@@ -1116,9 +1132,9 @@ static void upd_draw(bool checking)
         kui_icon(c, "refresh", 30, T.primary);
         kui_label(c, "正在检查更新", F_BODY_M, T.on_surface_var);
         if (s_ut) lv_timer_delete(s_ut);
-        s_ut = lv_timer_create(upd_found, 1300, NULL); lv_timer_set_repeat_count(s_ut, 1);
+        s_ut = lv_timer_create(upd_found, 1300, NULL); if (s_ut) lv_timer_set_repeat_count(s_ut, 1);
         s_ust = -2;
-        hal_ota_check_async(kapi_ota_url(), ota_cb, NULL);   /* r4.2：总有更新源（未设置时用默认占位源） */
+        shown_ticket=0; hal_ota_check_async(kapi_ota_url(),ota_cb,(void*)(uintptr_t)++ui_check);   /* r4.2：总有更新源（未设置时用默认占位源） */
         return;
     }
     const bool def = !strcmp(kapi_ota_url(), KOBI_OTA_DEFAULT_URL);
@@ -1161,7 +1177,7 @@ static void update_create(lv_obj_t *root, void *p)
     kui_bar(root, "系统更新", NULL);
     s_ub = kui_scroll_body(root, 40);
     lv_obj_set_style_pad_hor(s_ub, 16, 0);
-    upd_draw(true);
+    upd_draw(s_ust!=1);
 }
 static void update_destroy(void) { if (s_ut) { lv_timer_delete(s_ut); s_ut = NULL; } s_ub = NULL; }
 const kui_page_def_t PAGE_UPDATE = {"update", update_create, update_destroy, false};

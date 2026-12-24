@@ -16,7 +16,9 @@ typedef struct {
     void  (*set_i32)(const char *key, int32_t v);
     void  (*erase)(const char *key);      /* r3：可为空 */
     void  (*commit)(void);                /* r3：批量提交，可为空 */
+    uint32_t (*failures)(void);  /* Monotonic count of failed writes/commits. Optional on host. */
 } kv_backend_t;
+static inline uint32_t kv_failures(const kv_backend_t *kv) { return kv && kv->failures ? kv->failures() : 0; }
 
 typedef struct {
     int  theme;           /* 0 浅色 1 深色 */

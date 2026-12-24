@@ -23,7 +23,22 @@ static uint32_t s_hreq;              /* HAL 请求序号（取消用） */
 static uint32_t s_seq;               /* 08：本页请求代次，回调 ud 带上；不等于当前代次的迟到回调一律丢弃 */
 static int s_gen_idx = -1;           /* 正在生成的消息 */
 static char *s_raw;                  /* 原始流（含情绪标记） */
-static size_t s_raw_len;
+static size_t s_raw_len, s_raw_cap, s_live_cap;
+static bool s_lost;
+static bool grow_text(char **p,size_t *cap,size_t need)
+{
+    if (need<=*cap && *p) return true;
+    size_t n=(need+255u)&~(size_t)255;
+    if (n<need) return false;
+    if (*cap && n<*cap+*cap/2) n=*cap+*cap/2;
+    char *next=realloc(*p,n);
+    if (!next) return false;
+    *p=next; *cap=n; return true;
+}
+static void drop_stream(void)
+{
+    free(s_raw); s_raw=NULL; s_raw_len=s_raw_cap=s_live_cap=0; s_lost=false;
+}
 static bool s_gen_voice;
                    /* 已送去播报的位置 */
 static char s_listen[160];
@@ -44,9 +59,19 @@ static void aik_tick(lv_timer_t *t)
 {
     (void)t;
     if (!aik_active || !KOBI) return;
-    aik_t += .05f;
+    static int prev=-1;
+    if (!aik_t) prev=-1;
+    aik_t+=.05f;
+    if (aik_t>628.31853f) {aik_t-=628.31853f; aik_lt=aik_st=aik_rl=0;}
+    if (prev!=(int)ST) {
+        if (ST==S_LISTEN) kobi_set_base(KOBI,"listen");
+        else if (prev==S_LISTEN) {kobi_set_base(KOBI,"calm");kobi_blink(KOBI);}
+        if (ST==S_THINK) aik_lt=0;
+        if (ST==S_REPLY) aik_rl=0;
+        prev=ST;
+    }
     kobi_phys_t p = kobi_phys(KOBI);
-    if (ST == S_LISTEN) { kobi_set_base(KOBI, "listen"); p.rot->t = 4; p.inflate->t = 1.03f; }
+    if (ST == S_LISTEN) { p.rot->t = 4; p.inflate->t = 1.03f; }
     else if (ST == S_THINK) {
         p.rot->t = sinf(aik_t * .9f) * 2; p.inflate->t = 1;
         if (!aik_lt || aik_t - aik_lt > 1.4f) {
@@ -65,7 +90,7 @@ static void aik_tick(lv_timer_t *t)
 void aik_enter(void)
 {
     if (aik_active) return;
-    aik_active = true;
+    aik_active = true; aik_t=aik_lt=aik_st=aik_rl=0;
     kobi_set_base(KOBI, "calm");
     if (!s_aik_timer) s_aik_timer = lv_timer_create(aik_tick, 50, NULL);
     else lv_timer_resume(s_aik_timer);
@@ -92,7 +117,7 @@ static void aik_settle_later(void)
 {
     if (aik_settle) lv_timer_delete(aik_settle);
     aik_settle = lv_timer_create(settle_cb, (uint32_t)kui_rnd(2500, 4500), NULL);
-    lv_timer_set_repeat_count(aik_settle, 1);
+    if (aik_settle) lv_timer_set_repeat_count(aik_settle, 1);
 }
 
 static void log_msg(bool ai, const char *t, bool cut);
@@ -215,7 +240,7 @@ static void flush_cb(lv_timer_t *t)
 static void live_update(void)
 {
     if (!s_live) { render(); return; }
-    if (!s_flush) { s_flush = lv_timer_create(flush_cb, 80, NULL); lv_timer_set_repeat_count(s_flush, 1); }
+    if (!s_flush) { s_flush = lv_timer_create(flush_cb,s_raw_len>2048?130:65,NULL); if (s_flush) lv_timer_set_repeat_count(s_flush, 1); else flush_cb(NULL); }
 }
 
 /* ================= TTS ================= */
@@ -309,7 +334,7 @@ static void tl_tool_note(msg_t *m, const char *why)
     const char *old = m->text ? m->text : "";
     size_t n = strlen(old) + strlen(note) + 3;
     char *txt = malloc(n);
-    if (txt) { snprintf(txt, n, "%s%s%s", old, *old ? "\n\n" : "", note); free(m->text); m->text = txt; }
+    if (txt) { s_live_cap=0; snprintf(txt, n, "%s%s%s", old, *old ? "\n\n" : "", note); free(m->text); m->text = txt; }
 }
 static void tools_cb(kp_stream_t *ks, int st, const char *eb, void *ud)
 {
@@ -346,7 +371,7 @@ static bool tl_fallback_step(msg_t *m)
     memmove(s_raw + a, s_raw + b, strlen(s_raw + b) + 1); s_raw_len = strlen(s_raw);
     const char *vis; bool pend;
     ai_strip_emo(s_raw, &vis, &pend);
-    free(m->text); m->text = strdup(pend ? "" : vis);
+    s_live_cap=0; free(m->text); m->text = strdup(pend ? "" : vis);
     if (m->text) { char *j = strstr(m->text, "<<"); if (j) *j = 0; }
     if (s_tround >= KP_TOOL_ROUNDS) { s_tnote = "已到本轮工具调用上限，未执行额外操作。"; free(said); free(args); return false; }
     if (!tl_tools_on(tl_prov())) { s_tnote = "工具未启用，未执行操作。"; free(said); free(args); return false; }
@@ -377,22 +402,24 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
     if (!done && err == HAL_CHAT_THINKING) { m->thinking = true; live_update(); return; }
     if (delta && *delta) {
         size_t dl = strlen(delta);
-        char *next = realloc(s_raw, s_raw_len + dl + 1);
-        if (!next) return;
-        s_raw = next;
+        if (s_lost || !grow_text(&s_raw,&s_raw_cap,s_raw_len+dl+1)) {s_lost=true;return;}
         memcpy(s_raw + s_raw_len, delta, dl + 1); s_raw_len += dl;
         const char *vis; bool pend;
         const char *emo = ai_strip_emo(s_raw, &vis, &pend);
         static bool emo_done;
         if (s_raw_len == dl) emo_done = false;
         if (emo && !emo_done) { emo_done = true; aik_emotion(emo); }
-        free(m->text); m->text = strdup(pend ? "" : vis);
+        const char *shown=pend?"":vis;
+        size_t bytes=strlen(shown)+1;
+        if (!grow_text(&m->text,&s_live_cap,bytes)) {s_lost=true;return;}
+        memcpy(m->text,shown,bytes);
         if (s_tfb && m->text) { char *c = strstr(m->text, "<<"); if (c) *c = 0; }   /* 降级协议的工具行不显示、不朗读 */
         if (ST == S_THINK) ST = S_REPLY;
 
         live_update();
     }
     if (done) {
+        if (s_lost) {err=AE_CUT;s_tredo_fb=false;}
         /* r4.2：工具循环——本轮以工具调用结束（或降级行）→ 带结果续一轮；模型不支持 tools → 降级重发 */
         if (s_tredo_fb) { s_tredo_fb = false; s_tfb = true; char *x = tl_with_fb_prompt(s_tmsgs); free(s_tmsgs); s_tmsgs = x; tl_send(); return; }
         if (!err && (s_tnext || tl_fallback_step(m))) {
@@ -419,7 +446,7 @@ static void chat_cb(const char *delta, bool done, int err, void *ud)
         else if (err) m->err = err;
         else { log_msg(true, m->text, false); extern void r43_after_reply(void); r43_after_reply(); }
         if (!err && s_gen_voice && s_visible) read_reply(m->text);
-        tl_reset();
+        tl_reset(); drop_stream();
         if (ST != S_SPEAK) ST = S_IDLE;
         s_gen_idx = -1;
         if (s_flush) { lv_timer_delete(s_flush); s_flush = NULL; }
@@ -441,7 +468,8 @@ static void cut_gen(void)
         log_msg(true, m->text, false);
     } else if (!m->text[0]) { free(m->text); m->text = strdup("…"); }
     else log_msg(true, m->text, true);
-    tl_reset();
+    tl_reset(); drop_stream();
+    if (s_flush) {lv_timer_delete(s_flush);s_flush=NULL;}
     s_gen_idx = -1;
 }
 /* ---------- 聊天记录持久化（r3：按会话文件写入，只写当前会话） ---------- */
@@ -500,7 +528,7 @@ static void ask2(const char *q, bool voice, bool retry)
     msg_t *m = push(true, "");
     m->streaming = true;
     s_gen_idx = NM - 1; s_gen_voice = voice;
-    free(s_raw); s_raw = NULL; s_raw_len = 0;
+    drop_stream();
     if (!kobi_settings_ai_ready(&g_set)) {
         m->streaming = false;
         free(m->text); m->text = strdup("AI 服务未配置。请在「设置 › AI 服务 › 模型与 API」里填写 Base URL、API Key 和模型，或用「手机配网」在手机上填写。");
@@ -800,8 +828,19 @@ static void mic_ev(lv_event_t *e)
         if (!in) { if (REC.on) rec_finish(true); return; }
         lv_indev_get_point(in, &p);
     }
+    /* A short tap stops playback. A held mic starts only after the old session has exited. */
+    static bool rearm;
+    static uint32_t pressed;
+    if (c==LV_EVENT_RELEASED || c==LV_EVENT_PRESS_LOST || c==LV_EVENT_INDEV_RESET) rearm=false;
+    if (c==LV_EVENT_PRESSED) {rearm=false;pressed=lv_tick_get();}
+    if (c==LV_EVENT_PRESSING && rearm) {
+        uint32_t held=lv_tick_get()-pressed;
+        if (held>1500 || !s_visible || kui_screen_is_off()) {rearm=false;return;}
+        if (held<220 || kv_busy()) return;
+        rearm=false; c=LV_EVENT_PRESSED;
+    }
     if (c == LV_EVENT_PRESSED && kvui_available() && kvui_ready()) {   /* r4：语音已配置 → 流式识别的按住说话 */
-        if (kv_busy()) { kv_interrupt(); return; }
+        if (kv_busy()) {rearm=ST==S_SPEAK || s_speaking;kv_interrupt();return;}
         cut_gen(); tts_stop_all();
         kv_err_t r = kvui_start(true);
         if (r) { v_err_now(r); return; }
@@ -822,8 +861,8 @@ static void mic_ev(lv_event_t *e)
             lv_obj_set_style_bg_color(s_mic, cc ? T.error : T.primary, 0);
             lv_label_set_text(s_mic_l, cc ? "松开取消" : "");
         }
-    } else if ((c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) && REC.on) {
-        rec_finish(REC.cancel || c == LV_EVENT_PRESS_LOST);
+    } else if ((c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST || c==LV_EVENT_INDEV_RESET) && REC.on) {
+        rec_finish(REC.cancel || c!=LV_EVENT_RELEASED);
     }
 }
 /* 第 4 节：页面不可见或熄屏时暂停动画与波形定时器 */
@@ -909,6 +948,7 @@ static void create(lv_obj_t *root, void *param)
     lv_obj_add_event_cb(s_mic, mic_ev, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_mic, mic_ev, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_mic, mic_ev, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(s_mic,mic_ev,LV_EVENT_INDEV_RESET,NULL);
     lv_obj_add_flag(s_mic, LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_t *pb = kui_ibtn(s_bot, "play", 20, IB_TONAL, play_cb, NULL);
     s_play_ic = lv_obj_get_child(pb, 0);
