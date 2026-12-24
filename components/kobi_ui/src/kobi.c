@@ -35,8 +35,6 @@ struct kobi_s {
     float clock;
     uint32_t phase_us, active_until;
     bool boost, quiet;
-    uint32_t *tiles;
-    int old_x,old_y;
     float x, y, s;
     bool running, visible;
     spring_t ox, oy, sx, sy, rot, inflate;
@@ -199,7 +197,6 @@ static kobi_t *make_kobi(lv_obj_t *parent, int size, int shape, float cx, float 
     k->running = live; k->visible = true;
     k->bbox_prev[0] = 9999;
     k->last_ms = lv_tick_get();
-    if (live && cs<=176) k->tiles=calloc(121,sizeof(uint32_t));
     if (live && !(k->tick = lv_timer_create(tick_cb, 33, k))) goto fail;
     render(k);
     if (!live) rz_free(&k->rz);
@@ -227,7 +224,6 @@ void kobi_destroy(kobi_t *k)
     lv_image_cache_drop(&k->dsc);
     rz_free(&k->rz);
     lv_free(k->buf);
-    free(k->tiles);
     free(k);
 }
 
@@ -596,9 +592,6 @@ static void render_body(kobi_t *k)
     }
 #undef TX
     lv_image_cache_drop(&k->dsc);
-    bool fixed=k->tiles && !k->cached && !memcmp(k->bbox_prev,bb,sizeof bb) &&
-               ix==k->old_x && iy==k->old_y && k->last_scale==256;
-    k->old_x=ix; k->old_y=iy;
     memcpy(k->bbox_prev, bb, sizeof bb);
     if (bb[0] > bb[2] || bb[1] > bb[3]) {
         lv_obj_set_size(k->clip, 0, 0);
@@ -606,25 +599,6 @@ static void render_body(kobi_t *k)
     }
     k->raster_scale = k->s;
     place(k);
-    if (!k->tiles) {lv_obj_invalidate(k->clip);return;}
-    /* One 16 px band per invalidation. Moving/resizing the clip always repaints fully. */
-    lv_area_t pos; lv_obj_get_coords(k->clip,&pos);
-    for (int y=bb[1];y<=bb[3];y+=16) {
-        int bot=LV_MIN(y+15,bb[3]), first=k->cs,last=-1;
-        for (int x=bb[0];x<=bb[2];x+=16) {
-            int end=LV_MIN(x+15,bb[2]);
-            uint32_t sig=2166136261u;
-            for (int j=y;j<=bot;j++) {
-                const uint32_t *row=k->buf+j*k->cs;
-                for (int z=x;z<=end;z++) sig=(sig^row[z])*16777619u;
-            }
-            uint32_t *prev=&k->tiles[((y-bb[1])/16)*11+(x-bb[0])/16];
-            if (*prev!=sig) {first=LV_MIN(first,x);last=end;*prev=sig;}
-        }
-        if (fixed && last>=first) {
-            lv_area_t dirty={pos.x1+first-bb[0],pos.y1+y-bb[1],pos.x1+last-bb[0],pos.y1+bot-bb[1]};
-            lv_obj_invalidate_area(k->clip,&dirty);
-        }
-    }
-    if (!fixed) lv_obj_invalidate(k->clip);
+    /* Invalidate the clipped sprite once. Slicing it into bands multiplies SPI transactions. */
+    lv_obj_invalidate(k->clip);
 }

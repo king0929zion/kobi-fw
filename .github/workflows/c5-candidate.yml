@@ -73,6 +73,8 @@ jobs:
           python tests/sim_tool_turn.py
           bash tests/run_ota.sh
           python tests/sim_render_stress.py
+          python tests/sim_r435.py
+          python tests/sim_idle_budget.py
       - name: Validate the r4.4.0 USB package and report app size
         shell: bash
         run: |
